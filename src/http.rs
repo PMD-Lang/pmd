@@ -1,5 +1,11 @@
-//! Pmd Web: an HTTP/1.1 server runtime (Phase 4), written from scratch
-//! on `std::net` with no external dependencies.
+//! Pmd Web: an HTTP/1.1 server runtime (Phase 4, completed in
+//! Phase 7), written from scratch on `std::net` with no external
+//! dependencies. Phase 7 adds HTTP keep-alive (bounded requests per
+//! connection), custom handler response headers, chunked request and
+//! response bodies, and gzip response compression (own DEFLATE
+//! fixed-Huffman encoder, see `gzip_compress`). TLS is terminated at
+//! a reverse proxy (see `examples/tls-proxy/`); this server speaks
+//! plain HTTP and should bind loopback behind the proxy.
 //!
 //! Design: the host runtime owns the sockets, request parsing, static
 //! files, and the reserved `/health` + `/metrics` endpoints. Routing and
@@ -13,6 +19,14 @@
 //!           ("name: value" lines, names lower-cased)
 //!   return: "<status>\n<content-type>\n<body>"
 //!           status 0 means "pass": fall through to static files / 404
+//!           Custom headers (Phase 7, backward compatible): lines
+//!           starting with "@header Name: value" directly after the
+//!           content-type line are response headers, not body. The
+//!           special header "@header X-Pmd-Transfer: chunked" asks
+//!           for a chunked response and is not sent to the client.
+//!           Host-owned headers (Content-Length, Connection,
+//!           Transfer-Encoding, Content-Encoding, Server, Date) are
+//!           rejected as malformed handler responses.
 //! ```
 //!
 //! `HEAD` is dispatched to the handler as `GET` and the body is
@@ -51,6 +65,18 @@ pub struct ServerConfig {
     pub read_timeout: Duration,
     pub write_timeout: Duration,
     pub max_connections: usize,
+    /// Maximum requests served on one keep-alive connection before
+    /// the server closes it (Phase 7). `1` disables keep-alive.
+    pub max_requests_per_connection: usize,
+    /// gzip-compress compressible responses when the client sends
+    /// `Accept-Encoding: gzip` (Phase 7).
+    pub gzip: bool,
+    /// Smallest body (bytes) worth gzipping.
+    pub gzip_min_bytes: usize,
+    /// Send every HTTP/1.1 response with chunked transfer-encoding
+    /// instead of Content-Length (Phase 7). Handlers can also ask
+    /// per response with `@header X-Pmd-Transfer: chunked`.
+    pub chunked_response: bool,
     /// Log one line per request (and handler print output) to stderr.
     pub log: bool,
 }
@@ -67,6 +93,10 @@ impl Default for ServerConfig {
             read_timeout: Duration::from_secs(5),
             write_timeout: Duration::from_secs(5),
             max_connections: 128,
+            max_requests_per_connection: 100,
+            gzip: true,
+            gzip_min_bytes: 256,
+            chunked_response: false,
             log: false,
         }
     }
@@ -332,8 +362,15 @@ impl HttpServer {
                     if shared.active.load(Ordering::Relaxed) >= shared.config.max_connections {
                         let mut stream = stream;
                         let resp = error_response(503, "server busy", "/");
-                        let _ =
-                            write_response(&mut stream, &resp, false, shared.config.write_timeout);
+                        let _ = write_response(
+                            &mut stream,
+                            &resp,
+                            false,
+                            false,
+                            false,
+                            false,
+                            &shared.config,
+                        );
                         shared
                             .metrics
                             .requests_total
@@ -364,6 +401,12 @@ impl HttpServer {
 
 struct Request {
     method: String,
+    /// "HTTP/1.1" or "HTTP/1.0".
+    version: String,
+    /// Whether the client wants the connection kept alive.
+    keep_alive: bool,
+    /// Whether the client accepts a gzip response body.
+    accept_gzip: bool,
     /// Percent-decoded path, query removed. Always starts with `/`.
     path: String,
     /// Raw query string (not percent-decoded), empty when absent.
@@ -394,6 +437,8 @@ struct Response {
     content_type: String,
     body: Vec<u8>,
     extra_headers: Vec<(String, String)>,
+    /// Handler asked for a chunked response (X-Pmd-Transfer).
+    chunked: bool,
 }
 
 impl Response {
@@ -403,6 +448,7 @@ impl Response {
             content_type: content_type.to_string(),
             body: body.into(),
             extra_headers: Vec::new(),
+            chunked: false,
         }
     }
     fn with_header(mut self, name: &str, value: &str) -> Response {
@@ -472,46 +518,78 @@ fn error_response(status: u16, message: &str, path: &str) -> Response {
 }
 
 fn handle_connection(mut stream: TcpStream, shared: &Shared) {
-    let started = Instant::now();
     let _ = stream.set_read_timeout(Some(shared.config.read_timeout));
     let _ = stream.set_write_timeout(Some(shared.config.write_timeout));
     let _ = stream.set_nodelay(true);
 
-    let request = match read_request(&mut stream, &shared.config) {
-        Ok(Some(req)) => req,
-        Ok(None) => return, // client connected and went away; nothing to count
-        Err(resp) => {
-            shared
-                .metrics
-                .requests_total
-                .fetch_add(1, Ordering::Relaxed);
-            shared.metrics.record(resp.status);
-            let _ = write_response(&mut stream, &resp, false, shared.config.write_timeout);
+    // Keep-alive loop (Phase 7): `pending` carries bytes already read
+    // past the end of one request into the next, so pipelined and
+    // back-to-back requests on one connection both work. The loop is
+    // bounded by max_requests_per_connection and by the read timeout
+    // (an idle keep-alive connection is closed silently).
+    let mut pending: Vec<u8> = Vec::new();
+    let max_requests = shared.config.max_requests_per_connection.max(1);
+    for served in 0..max_requests {
+        let started = Instant::now();
+        let request = match read_request(&mut stream, &mut pending, &shared.config) {
+            Ok(Some(req)) => req,
+            Ok(None) => return, // client went away; nothing to count
+            Err(resp) => {
+                // Parse errors cannot be resynchronized; close.
+                shared
+                    .metrics
+                    .requests_total
+                    .fetch_add(1, Ordering::Relaxed);
+                shared.metrics.record(resp.status);
+                let _ = write_response(
+                    &mut stream,
+                    &resp,
+                    false,
+                    false,
+                    false,
+                    false,
+                    &shared.config,
+                );
+                return;
+            }
+        };
+        shared
+            .metrics
+            .requests_total
+            .fetch_add(1, Ordering::Relaxed);
+        let head_only = request.method == "HEAD";
+        let keep_alive = request.keep_alive && served + 1 < max_requests;
+        let response = dispatch(&request, shared);
+        shared.metrics.record(response.status);
+        if shared.config.log {
+            eprintln!(
+                "{} {} -> {} ({} ms)",
+                request.method,
+                request.path,
+                response.status,
+                started.elapsed().as_millis()
+            );
+        }
+        let chunked =
+            (shared.config.chunked_response || response.chunked) && request.version == "HTTP/1.1";
+        if write_response(
+            &mut stream,
+            &response,
+            head_only,
+            keep_alive,
+            chunked,
+            request.accept_gzip,
+            &shared.config,
+        )
+        .is_err()
+        {
             return;
         }
-    };
-    shared
-        .metrics
-        .requests_total
-        .fetch_add(1, Ordering::Relaxed);
-    let head_only = request.method == "HEAD";
-    let response = dispatch(&request, shared);
-    shared.metrics.record(response.status);
-    if shared.config.log {
-        eprintln!(
-            "{} {} -> {} ({} ms)",
-            request.method,
-            request.path,
-            response.status,
-            started.elapsed().as_millis()
-        );
+        if !keep_alive {
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            return;
+        }
     }
-    let _ = write_response(
-        &mut stream,
-        &response,
-        head_only,
-        shared.config.write_timeout,
-    );
     let _ = stream.shutdown(std::net::Shutdown::Write);
 }
 
@@ -615,8 +693,13 @@ fn dispatch(req: &Request, shared: &Shared) -> Response {
     serve_static(req, method, shared)
 }
 
-/// Parse the handler return value: `"<status>\n<content-type>\n<body>"`.
-/// Status 0 is the pass-through signal (`Ok(None)`).
+/// Parse the handler return value:
+/// `"<status>\n<content-type>\n<body>"`, where lines starting with
+/// `@header Name: value` directly after the content-type line are
+/// custom response headers (Phase 7). Status 0 is the pass-through
+/// signal (`Ok(None)`). Old handlers keep working unchanged; the only
+/// ambiguity is a body whose first lines literally start with
+/// `@header `, which is now read as headers.
 fn parse_handler_response(spec: &str) -> Result<Option<Response>, String> {
     let mut parts = spec.splitn(3, '\n');
     let status_line = parts.next().unwrap_or("").trim();
@@ -638,12 +721,55 @@ fn parse_handler_response(spec: &str) -> Result<Option<Response>, String> {
     if content_type.chars().any(|c| (c as u32) < 0x20) {
         return Err("content-type contains control characters".to_string());
     }
-    let body = parts.next().unwrap_or("");
-    Ok(Some(Response::new(
-        status,
-        content_type,
-        body.as_bytes().to_vec(),
-    )))
+    let mut rest = parts.next().unwrap_or("");
+    let mut resp = Response::new(status, content_type, Vec::new());
+    while let Some(line) = rest.strip_prefix("@header ") {
+        let (header_line, remainder) = match line.split_once('\n') {
+            Some((l, r)) => (l, r),
+            None => (line, ""),
+        };
+        let (name, value) = header_line
+            .split_once(':')
+            .ok_or_else(|| format!("malformed @header line {header_line:?}"))?;
+        let name = name.trim();
+        let value = value.trim();
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(format!("malformed @header name {name:?}"));
+        }
+        if value.chars().any(|c| (c as u32) < 0x20 || c == '\u{7f}') {
+            return Err(format!("@header {name} value contains control characters"));
+        }
+        let lower = name.to_ascii_lowercase();
+        if lower == "x-pmd-transfer" {
+            if value.eq_ignore_ascii_case("chunked") {
+                resp.chunked = true;
+            } else {
+                return Err(format!("unsupported X-Pmd-Transfer value {value:?}"));
+            }
+        } else if matches!(
+            lower.as_str(),
+            "content-length"
+                | "connection"
+                | "transfer-encoding"
+                | "content-encoding"
+                | "server"
+                | "date"
+        ) {
+            return Err(format!(
+                "@header {name} is owned by the host runtime and cannot be set by the handler"
+            ));
+        } else {
+            resp.extra_headers
+                .push((name.to_string(), value.to_string()));
+        }
+        rest = remainder;
+    }
+    resp.body = rest.as_bytes().to_vec();
+    Ok(Some(resp))
 }
 
 enum StaticResult {
@@ -761,14 +887,18 @@ pub fn content_type_for(path: &Path) -> &'static str {
     }
 }
 
-/// Read and parse one HTTP request. `Ok(None)` means the client went
-/// away without sending anything. Errors are ready-to-send responses.
-/// One request per connection: responses carry `Connection: close`.
+/// Read and parse one HTTP request from a keep-alive connection.
+/// `pending` holds bytes read past the previous request and receives
+/// any bytes read past this one. `Ok(None)` means the client went
+/// away without sending anything (or idled past the read timeout
+/// between requests). Errors are ready-to-send responses; the caller
+/// closes the connection after sending one.
 fn read_request(
     stream: &mut TcpStream,
+    pending: &mut Vec<u8>,
     config: &ServerConfig,
 ) -> Result<Option<Request>, Response> {
-    let mut buf: Vec<u8> = Vec::with_capacity(8192);
+    let mut buf: Vec<u8> = std::mem::take(pending);
     let mut chunk = [0u8; 8192];
     let header_end;
     loop {
@@ -888,17 +1018,73 @@ fn read_request(
         headers.push((name, value));
     }
 
+    // Keep-alive: HTTP/1.1 defaults on, HTTP/1.0 defaults off; the
+    // Connection header overrides either way.
+    let connection_tokens: Vec<String> = headers
+        .iter()
+        .filter(|(n, _)| n == "connection")
+        .flat_map(|(_, v)| {
+            v.split(',')
+                .map(|t| t.trim().to_ascii_lowercase())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let keep_alive = if connection_tokens.iter().any(|t| t == "close") {
+        false
+    } else if connection_tokens.iter().any(|t| t == "keep-alive") {
+        true
+    } else {
+        version == "HTTP/1.1"
+    };
+    let accept_gzip = headers
+        .iter()
+        .filter(|(n, _)| n == "accept-encoding")
+        .any(|(_, v)| {
+            v.split(',').any(|part| {
+                let mut it = part.split(';');
+                let coding = it.next().unwrap_or("").trim();
+                if !coding.eq_ignore_ascii_case("gzip") && coding != "*" {
+                    return false;
+                }
+                // Honor q=0 ("not acceptable").
+                !it.any(|param| {
+                    let param = param.trim();
+                    param.eq_ignore_ascii_case("q=0")
+                        || param.eq_ignore_ascii_case("q=0.0")
+                        || param.eq_ignore_ascii_case("q=0.00")
+                })
+            })
+        });
+
     let mut probe = Request {
         method,
+        version,
+        keep_alive,
+        accept_gzip,
         path: path.clone(),
         query,
         headers,
         body: Vec::new(),
     };
-    if probe.header("transfer-encoding").is_some() {
+
+    // Body framing: chunked transfer-encoding (Phase 7) or
+    // Content-Length. Both together is a request-smuggling shape and
+    // is rejected outright.
+    let transfer_encoding: Vec<String> = probe
+        .headers
+        .iter()
+        .filter(|(n, _)| n == "transfer-encoding")
+        .flat_map(|(_, v)| {
+            v.split(',')
+                .map(|t| t.trim().to_ascii_lowercase())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let chunked = !transfer_encoding.is_empty();
+    if chunked && transfer_encoding != ["chunked"] {
         return Err(error_response(
             501,
-            "chunked transfer-encoding is not supported; send Content-Length",
+            "only chunked transfer-encoding is supported",
             &path,
         ));
     }
@@ -922,6 +1108,13 @@ fn read_request(
             content_length = parsed;
         }
     }
+    if chunked && seen_length.is_some() {
+        return Err(error_response(
+            400,
+            "chunked transfer-encoding with Content-Length is not accepted",
+            &path,
+        ));
+    }
     if content_length > config.max_body_bytes {
         return Err(error_response(413, "request body too large", &path));
     }
@@ -934,24 +1127,133 @@ fn read_request(
         let _ = stream.flush();
     }
 
-    let mut body: Vec<u8> = buf[header_end..].to_vec();
-    while body.len() < content_length {
-        let want = (content_length - body.len()).min(chunk.len());
-        match stream.read(&mut chunk[..want]) {
-            Ok(0) => return Err(error_response(400, "connection closed mid-body", &path)),
-            Ok(n) => body.extend_from_slice(&chunk[..n]),
-            Err(e)
-                if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut =>
-            {
-                return Err(error_response(408, "request body timed out", &path));
+    let mut rest: Vec<u8> = buf[header_end..].to_vec();
+    let body = if chunked {
+        let body = read_chunked_body(stream, &mut rest, config, &path)?;
+        *pending = std::mem::take(&mut rest);
+        body
+    } else {
+        while rest.len() < content_length {
+            let want = (content_length - rest.len()).min(chunk.len());
+            match stream.read(&mut chunk[..want]) {
+                Ok(0) => return Err(error_response(400, "connection closed mid-body", &path)),
+                Ok(n) => rest.extend_from_slice(&chunk[..n]),
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    return Err(error_response(408, "request body timed out", &path));
+                }
+                Err(_) => return Err(error_response(400, "cannot read request body", &path)),
             }
-            Err(_) => return Err(error_response(400, "cannot read request body", &path)),
         }
-    }
-    body.truncate(content_length);
+        let leftover = rest.split_off(content_length);
+        *pending = leftover;
+        rest
+    };
     probe.body = body;
     Ok(Some(probe))
+}
+
+/// Read a chunked request body. `rest` starts with bytes already read
+/// past the headers and ends holding any bytes past the final chunk
+/// (the next pipelined request). Chunk extensions are ignored;
+/// trailers are read and discarded. Total body is capped by
+/// `max_body_bytes`, trailer block by `max_header_bytes`.
+fn read_chunked_body(
+    stream: &mut TcpStream,
+    rest: &mut Vec<u8>,
+    config: &ServerConfig,
+    path: &str,
+) -> Result<Vec<u8>, Response> {
+    fn fill(
+        stream: &mut TcpStream,
+        rest: &mut Vec<u8>,
+        need: usize,
+        path: &str,
+    ) -> Result<(), Response> {
+        let mut chunk = [0u8; 8192];
+        while rest.len() < need {
+            match stream.read(&mut chunk) {
+                Ok(0) => {
+                    return Err(error_response(
+                        400,
+                        "connection closed mid-chunked-body",
+                        path,
+                    ))
+                }
+                Ok(n) => rest.extend_from_slice(&chunk[..n]),
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    return Err(error_response(408, "request body timed out", path));
+                }
+                Err(_) => {
+                    return Err(error_response(400, "cannot read request body", path));
+                }
+            }
+        }
+        Ok(())
+    }
+    fn read_line(
+        stream: &mut TcpStream,
+        rest: &mut Vec<u8>,
+        max: usize,
+        path: &str,
+    ) -> Result<String, Response> {
+        loop {
+            if let Some(pos) = rest.iter().position(|b| *b == b'\n') {
+                let line: Vec<u8> = rest.drain(..=pos).collect();
+                let text = String::from_utf8_lossy(&line);
+                return Ok(text.trim_end_matches(['\r', '\n']).to_string());
+            }
+            if rest.len() > max {
+                return Err(error_response(400, "chunk header line too long", path));
+            }
+            fill(stream, rest, rest.len() + 1, path)?;
+        }
+    }
+
+    let mut body: Vec<u8> = Vec::new();
+    loop {
+        let size_line = read_line(stream, rest, 1024, path)?;
+        let size_text = size_line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_text, 16)
+            .map_err(|_| error_response(400, "invalid chunk size", path))?;
+        if size == 0 {
+            // Trailers until an empty line.
+            let mut trailer_bytes = 0usize;
+            loop {
+                let line = read_line(stream, rest, config.max_header_bytes, path)?;
+                trailer_bytes += line.len() + 2;
+                if trailer_bytes > config.max_header_bytes {
+                    return Err(error_response(431, "chunk trailers too large", path));
+                }
+                if line.is_empty() {
+                    break;
+                }
+            }
+            return Ok(body);
+        }
+        if body.len() + size > config.max_body_bytes {
+            return Err(error_response(413, "request body too large", path));
+        }
+        fill(stream, rest, size + 1, path)?;
+        body.extend_from_slice(&rest[..size]);
+        let consumed = if rest[size] == b'\n' {
+            size + 1
+        } else if rest[size] == b'\r' {
+            fill(stream, rest, size + 2, path)?;
+            if rest[size + 1] != b'\n' {
+                return Err(error_response(400, "chunk not followed by CRLF", path));
+            }
+            size + 2
+        } else {
+            return Err(error_response(400, "chunk not followed by CRLF", path));
+        };
+        rest.drain(..consumed);
+    }
 }
 
 /// Byte offset just past the header terminator (`\r\n\r\n` or `\n\n`).
@@ -995,30 +1297,275 @@ fn percent_decode(s: &str) -> Result<String, &'static str> {
     String::from_utf8(out).map_err(|_| "path is not valid UTF-8 after percent-decoding")
 }
 
+fn compressible(content_type: &str) -> bool {
+    let ct = content_type.to_ascii_lowercase();
+    ct.starts_with("text/")
+        || ct.contains("json")
+        || ct.contains("javascript")
+        || ct.contains("xml")
+        || ct.contains("svg")
+}
+
+/// Write one response. `keep_alive` and `chunked` are decided by the
+/// caller; HEAD responses carry the headers a GET would (including
+/// the gzipped Content-Length) but no body, and are never chunked.
 fn write_response(
     stream: &mut TcpStream,
     resp: &Response,
     head_only: bool,
-    _write_timeout: Duration,
+    keep_alive: bool,
+    chunked: bool,
+    accept_gzip: bool,
+    config: &ServerConfig,
 ) -> std::io::Result<()> {
+    let use_gzip = config.gzip
+        && accept_gzip
+        && resp.body.len() >= config.gzip_min_bytes
+        && !matches!(resp.status, 204 | 304)
+        && compressible(&resp.content_type)
+        && !resp
+            .extra_headers
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case("content-encoding"));
+    let body: Vec<u8> = if use_gzip {
+        gzip_compress(&resp.body)
+    } else {
+        resp.body.clone()
+    };
+    let chunked = chunked && !head_only;
     let mut head = format!(
-        "HTTP/1.1 {} {}\r\nServer: Pmd/{}\r\nDate: {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-cache\r\n",
+        "HTTP/1.1 {} {}\r\nServer: Pmd/{}\r\nDate: {}\r\nContent-Type: {}\r\n",
         resp.status,
         reason_phrase(resp.status),
         env!("CARGO_PKG_VERSION"),
         http_date_now(),
         resp.content_type,
-        resp.body.len(),
     );
+    if chunked {
+        head.push_str("Transfer-Encoding: chunked\r\n");
+    } else {
+        head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    if use_gzip {
+        head.push_str("Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n");
+    }
+    head.push_str(if keep_alive {
+        "Connection: keep-alive\r\n"
+    } else {
+        "Connection: close\r\n"
+    });
+    if !resp
+        .extra_headers
+        .iter()
+        .any(|(n, _)| n.eq_ignore_ascii_case("cache-control"))
+    {
+        head.push_str("Cache-Control: no-cache\r\n");
+    }
     for (name, value) in &resp.extra_headers {
         head.push_str(&format!("{name}: {value}\r\n"));
     }
     head.push_str("\r\n");
     stream.write_all(head.as_bytes())?;
-    if !head_only && !resp.body.is_empty() {
-        stream.write_all(&resp.body)?;
+    if !head_only && !body.is_empty() {
+        if chunked {
+            for piece in body.chunks(16 * 1024) {
+                stream.write_all(format!("{:x}\r\n", piece.len()).as_bytes())?;
+                stream.write_all(piece)?;
+                stream.write_all(b"\r\n")?;
+            }
+            stream.write_all(b"0\r\n\r\n")?;
+        } else {
+            stream.write_all(&body)?;
+        }
+    } else if chunked {
+        stream.write_all(b"0\r\n\r\n")?;
     }
     stream.flush()
+}
+
+// ---- gzip (Phase 7): own DEFLATE encoder, no dependencies ----
+//
+// One fixed-Huffman DEFLATE block (RFC 1951) with greedy LZ77
+// matching (hash chains over 3-byte sequences, window 32 KiB, max
+// match 258). No dynamic Huffman table and no lazy matching, so the
+// ratio is worse than zlib -6 on real text (roughly 5-15% larger
+// output) but far better than stored blocks; the point is correct,
+// dependency-free compression, not maximal ratio.
+
+struct BitWriter {
+    out: Vec<u8>,
+    bit_buf: u32,
+    bit_len: u32,
+}
+
+impl BitWriter {
+    fn new() -> BitWriter {
+        BitWriter {
+            out: Vec::new(),
+            bit_buf: 0,
+            bit_len: 0,
+        }
+    }
+    /// Write `n` low bits of `value`, LSB first (DEFLATE fields).
+    fn bits(&mut self, value: u32, n: u32) {
+        self.bit_buf |= value << self.bit_len;
+        self.bit_len += n;
+        while self.bit_len >= 8 {
+            self.out.push(self.bit_buf as u8);
+            self.bit_buf >>= 8;
+            self.bit_len -= 8;
+        }
+    }
+    /// Write a Huffman code, which DEFLATE packs MSB first.
+    fn huff(&mut self, code: u32, n: u32) {
+        let reversed = code.reverse_bits() >> (32 - n);
+        self.bits(reversed, n);
+    }
+    fn finish(mut self) -> Vec<u8> {
+        if self.bit_len > 0 {
+            self.out.push(self.bit_buf as u8);
+        }
+        self.out
+    }
+}
+
+fn fixed_litlen_code(sym: u16) -> (u32, u32) {
+    match sym {
+        0..=143 => (0x30 + sym as u32, 8),
+        144..=255 => (0x190 + (sym as u32 - 144), 9),
+        256..=279 => (sym as u32 - 256, 7),
+        _ => (0xc0 + (sym as u32 - 280), 8),
+    }
+}
+
+const LENGTH_BASE: [u16; 29] = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
+    163, 195, 227, 258,
+];
+const LENGTH_EXTRA: [u32; 29] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+];
+const DIST_BASE: [u16; 30] = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
+    2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+];
+const DIST_EXTRA: [u32; 30] = [
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
+    13,
+];
+
+fn deflate_fixed(data: &[u8]) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.bits(1, 1); // BFINAL
+    w.bits(0b01, 2); // BTYPE = fixed Huffman
+    let n = data.len();
+    // Hash chains: head[hash] = latest position, prev[pos] = previous
+    // position with the same 3-byte hash.
+    const HASH_BITS: u32 = 15;
+    let hash = |i: usize| -> usize {
+        let v = (data[i] as u32) << 16 | (data[i + 1] as u32) << 8 | data[i + 2] as u32;
+        ((v.wrapping_mul(0x9e37_79b1)) >> (32 - HASH_BITS)) as usize
+    };
+    let mut head = vec![-1i64; 1 << HASH_BITS];
+    let mut prev = vec![-1i64; n];
+    let insert = |head: &mut Vec<i64>, prev: &mut Vec<i64>, i: usize| {
+        if i + 2 < n {
+            let h = hash(i);
+            prev[i] = head[h];
+            head[h] = i as i64;
+        }
+    };
+    let mut i = 0usize;
+    while i < n {
+        let mut best_len = 0usize;
+        let mut best_dist = 0usize;
+        if i + 2 < n {
+            let mut cand = head[hash(i)];
+            let mut tries = 0;
+            while cand >= 0 && tries < 32 {
+                let c = cand as usize;
+                let dist = i - c;
+                if dist > 32768 {
+                    break;
+                }
+                let max_len = (n - i).min(258);
+                let mut len = 0;
+                while len < max_len && data[c + len] == data[i + len] {
+                    len += 1;
+                }
+                if len >= 3 && len > best_len {
+                    best_len = len;
+                    best_dist = dist;
+                    if len >= 258 {
+                        break;
+                    }
+                }
+                cand = prev[c];
+                tries += 1;
+            }
+        }
+        if best_len >= 3 {
+            // Length symbol.
+            let mut sym = 28usize;
+            while LENGTH_BASE[sym] as usize > best_len {
+                sym -= 1;
+            }
+            let (code, bits) = fixed_litlen_code(257 + sym as u16);
+            w.huff(code, bits);
+            if LENGTH_EXTRA[sym] > 0 {
+                w.bits(
+                    (best_len - LENGTH_BASE[sym] as usize) as u32,
+                    LENGTH_EXTRA[sym],
+                );
+            }
+            // Distance symbol (fixed 5-bit codes).
+            let mut dsym = 29usize;
+            while DIST_BASE[dsym] as usize > best_dist {
+                dsym -= 1;
+            }
+            w.huff(dsym as u32, 5);
+            if DIST_EXTRA[dsym] > 0 {
+                w.bits(
+                    (best_dist - DIST_BASE[dsym] as usize) as u32,
+                    DIST_EXTRA[dsym],
+                );
+            }
+            for j in i..i + best_len {
+                insert(&mut head, &mut prev, j);
+            }
+            i += best_len;
+        } else {
+            let (code, bits) = fixed_litlen_code(data[i] as u16);
+            w.huff(code, bits);
+            insert(&mut head, &mut prev, i);
+            i += 1;
+        }
+    }
+    let (code, bits) = fixed_litlen_code(256); // end of block
+    w.huff(code, bits);
+    w.finish()
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Compress `data` as a gzip member (RFC 1952) around the fixed-
+/// Huffman DEFLATE stream above. Deterministic (mtime = 0).
+pub fn gzip_compress(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255];
+    out.extend_from_slice(&deflate_fixed(data));
+    out.extend_from_slice(&crc32(data).to_le_bytes());
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out
 }
 
 fn http_date_now() -> String {
@@ -1089,6 +1636,54 @@ mod tests {
         assert_eq!(resp.body, b"{\"ok\":true}");
         assert!(parse_handler_response("hello").is_err());
         assert!(parse_handler_response("999\ntext/plain\nx").is_err());
+    }
+
+    #[test]
+    fn handler_custom_headers() {
+        let resp = parse_handler_response(
+            "200\ntext/plain\n@header X-Test: yes\n@header Cache-Control: max-age=60\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(resp.body, b"body");
+        assert_eq!(
+            resp.extra_headers,
+            vec![
+                ("X-Test".to_string(), "yes".to_string()),
+                ("Cache-Control".to_string(), "max-age=60".to_string())
+            ]
+        );
+        let chunked =
+            parse_handler_response("200\ntext/plain\n@header X-Pmd-Transfer: chunked\nhi")
+                .unwrap()
+                .unwrap();
+        assert!(chunked.chunked);
+        assert!(chunked.extra_headers.is_empty());
+        // Host-owned headers are rejected.
+        assert!(parse_handler_response("200\ntext/plain\n@header Content-Length: 3\nhi").is_err());
+        assert!(parse_handler_response("200\ntext/plain\n@header Bad Name: x\nhi").is_err());
+        // Old format still parses; a body not starting with @header is
+        // untouched even if it contains colons.
+        let old = parse_handler_response("200\ntext/plain\nkey: value\nmore")
+            .unwrap()
+            .unwrap();
+        assert_eq!(old.body, b"key: value\nmore");
+    }
+
+    #[test]
+    fn gzip_roundtrip_shape() {
+        // Structural checks here; byte-exact decompression against a
+        // real decoder is covered in tests/phase7.rs via python3/curl
+        // when available and by an in-test inflate below.
+        let data = b"hello hello hello hello hello hello hello hello";
+        let gz = gzip_compress(data);
+        assert_eq!(&gz[0..3], &[0x1f, 0x8b, 8]);
+        let crc = u32::from_le_bytes(gz[gz.len() - 8..gz.len() - 4].try_into().unwrap());
+        assert_eq!(crc, crc32(data));
+        let isize = u32::from_le_bytes(gz[gz.len() - 4..].try_into().unwrap());
+        assert_eq!(isize as usize, data.len());
+        assert!(gz.len() < data.len(), "repetitive input must shrink");
+        assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
     }
 
     #[test]

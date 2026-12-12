@@ -1,4 +1,4 @@
-# Pmd — Clean-Room Core (Phase 6)
+# Pmd — Clean-Room Core (Phase 7)
 
 A fixed-frame binary programming language for AI agents, designed and
 implemented from scratch.
@@ -50,38 +50,48 @@ cargo test
 Examples: `hello` / `loop` (Phase 1 dataflow), `functions` (recursion
 and mutual recursion), `strings`, `arrays`, `json`, `stdlib` (seeded
 random + time), `file_io` (capability-gated file read/write),
-`web_server/` (a full Pmd Web project: handler + static site),
+`closures` (closures/globals/result, Phase 7), `ffi` (C-ABI FFI
+against libc, Phase 7), `web_server/` (a full Pmd Web project:
+handler + static site), `tls-proxy/` (Nginx/Caddy/LiteSpeed TLS
+termination samples),
 `packages/` (`app` → `mathlib` → `base` local-path dependencies with
 a checked-in `pmd.lock`), and `lambda/` (bootstrap + handler for the
 AWS Lambda custom runtime).
 
-## Status — Phase 6
+## Status — Phase 7
 
-Working today: original `.pd` binary format v1.1 (Phase 1 v1.0 files
-still decode and run), 98 opcodes, verifier, assembler, interpreter,
+Working today: original `.pd` binary format v1.2 (v1.0/v1.1 files
+still decode and run), 112 opcodes, verifier, assembler, interpreter,
 functions with up to 8 typed parameters and bounded recursion
-(`limit call_depth` / `limit call_budget`), strings/bytes, bounded
+(`limit call_depth` / `limit call_budget`), closures with typed
+captures (fixed `fn(i64) -> i64` signature, passable/returnable),
+module globals/constants, `result_i64` with `result_try`
+propagation, capability-gated C-ABI FFI (`cap ffi`, dlopen/dlsym,
+integer/pointer-sized args and returns), strings/bytes, bounded
 copy-on-write arrays, JSON parse/stringify, time, seeded deterministic
 random, capability-gated file I/O, counted loops, forward jumps,
 vector dataflow, and CLI (`new`, `check`, `build`, `run`, `inspect`,
 `decompile`; decompile output re-assembles).
 
 - **AOT native compilation (full)**: `pmd build --target
-  x86_64|aarch64` emits a static ELF64 Linux executable (no dynamic
-  linker, no libc) covering **all 98 opcodes** on both targets. The
-  48-opcode numeric core (constants, arithmetic/comparison/select,
-  arena load and reductions, vector dataflow, arrays,
-  functions/recursion, counted loops, forward jumps,
-  `assert_finite`, `print_i`/`print_bool`) is emitted as inline
-  native code; the 50 host-operation opcodes (strings/bytes, JSON,
-  file/time/random, `print_str`, routing helpers — plus `print_f`
-  for exact f64 formatting) call an embedded native runtime library
+  x86_64|aarch64` emits an ELF64 Linux executable covering **all 112
+  opcodes** on both targets — static (no dynamic linker, no libc)
+  except FFI programs, which are dynamic ELFs needing the target's
+  `ld.so` + libc. The 60-opcode inline core (constants,
+  arithmetic/comparison/select, arena load and reductions, vector
+  dataflow, arrays, functions/recursion, closures, globals, result,
+  counted loops, forward jumps, `assert_finite`,
+  `print_i`/`print_bool`) is emitted as inline native code; the 52
+  host-operation opcodes (strings/bytes, JSON, file/time/random,
+  `print_str`, routing helpers, FFI — plus `print_f` for exact f64
+  formatting) call an embedded native runtime library
   (`runtime/pmd_rt.rs`, position-independent, direct syscalls,
-  embedded only when a program needs it: ~88 KiB; pure numeric
+  embedded only when a program needs it: ~89 KiB; pure numeric
   binaries stay a few KiB). Same call/step limits and deterministic
   runtime errors as the interpreter; output matches the interpreter
   byte-for-byte in tests, including AArch64 binaries executed under
-  qemu-aarch64. The default `pmd build` target stays `.pd` bytecode.
+  qemu-aarch64 when available. The default `pmd build` target stays
+  `.pd` bytecode.
 
   Measured 2026-12-12 on this machine (AMD EPYC 9D25, 4 vCPU,
   release build, best of 5 runs including process start;
@@ -105,7 +115,11 @@ vector dataflow, and CLI (`new`, `check`, `build`, `run`, `inspect`,
   Pmd itself — exact and prefix routes, JSON APIs, method handling —
   with host-served static files (content types, traversal/dotfile/
   symlink protection, custom 404), `GET /health`, and Prometheus
-  `GET /metrics`.
+  `GET /metrics`. Phase 7 completes HTTP: keep-alive (bounded
+  requests per connection), custom handler response headers
+  (`@header Name: value`), chunked request and response bodies, and
+  gzip responses (own fixed-Huffman DEFLATE encoder). No built-in
+  TLS — terminate it at a reverse proxy (`examples/tls-proxy/`).
 - **MCP server**: `pmd mcp` speaks the Model Context Protocol over
   stdio (JSON-RPC 2.0, one message per line) with tools `check`,
   `run`, `inspect`, and `fmt` — each takes `source` (.pds text) or
@@ -130,32 +144,34 @@ vector dataflow, and CLI (`new`, `check`, `build`, `run`, `inspect`,
   Verified against mock Runtime APIs in tests; not yet deployed to
   real AWS from this environment.
 
-Not yet: AOT-compiled web *serving* (handler programs compile
+Not yet: generic closure/result signatures (closures are
+`fn(i64) -> i64`, result is `result_i64` only), FFI floats/structs/
+callbacks, AOT-compiled web *serving* (handler programs compile
 natively like any program, but `pmd serve`, MCP, packages, and
 Lambda run on the interpreter/host runtime), SIMD vector codegen,
-TLS, HTTP
-keep-alive/HTTP/2/chunked bodies, binary handler bodies or custom
-response headers, FFI, closures or globals, a package registry or
-version ranges (local paths + exact pins only, one shared function
-namespace), MCP resources/prompts or HTTP transport, LSP
-completion/hover/definition, Lambda binary/streaming payloads. AArch64
-binaries are executed under qemu-aarch64 in tests; they have not yet
-run on physical ARM hardware in this environment. File access is
-capability-gated but not sandboxed to a directory. See `SPEC.md`.
-Phase 6 is a complete language + toolchain core to build on, not yet
-a full replacement for a mature toolchain.
+built-in TLS (reverse-proxy samples provided), HTTP/2/WebSockets,
+binary handler bodies, a package registry or version ranges (local
+paths + exact pins only, one shared function namespace), MCP
+resources/prompts or HTTP transport, LSP completion/hover/
+definition, Lambda binary/streaming payloads. AArch64 binaries are
+executed under qemu-aarch64 in tests when available (FFI ones also
+need an AArch64 dynamic linker); they have not yet run on physical
+ARM hardware in this environment. File access is capability-gated
+but not sandboxed to a directory. See `SPEC.md`. Phase 7 is a
+complete language + toolchain core to build on, not yet a full
+replacement for a mature toolchain.
 
 ## Roadmap
 
-Beyond Phase 6: SIMD vector codegen and a freeing allocator for
-AOT, a package registry with version ranges, LSP
-completion/hover/definition, MCP
+Beyond Phase 7: generic closure/result signatures, SIMD vector
+codegen and a freeing allocator for AOT, a package registry with
+version ranges, LSP completion/hover/definition, MCP
 resources/prompts and HTTP transport, Lambda streaming/binary
-payloads and real-AWS verification, HTTP TLS/keep-alive.
+payloads and real-AWS verification, HTTP/2 and WebSockets.
 
 ---
 
-# Pmd — Lõi Clean-Room (Giai đoạn 6)
+# Pmd — Lõi Clean-Room (Giai đoạn 7)
 
 Ngôn ngữ lập trình nhị phân frame cố định cho AI agent, được thiết kế và
 viết mới hoàn toàn từ đầu.
@@ -205,36 +221,43 @@ cargo test
 Ví dụ: `hello` / `loop` (dataflow giai đoạn 1), `functions` (đệ quy và
 đệ quy lẫn nhau), `strings`, `arrays`, `json`, `stdlib` (random có seed
 xác định + thời gian), `file_io` (đọc/ghi file theo capability),
-`web_server/` (project Pmd Web đầy đủ: handler + trang tĩnh),
+`closures` (closure/global/result, giai đoạn 7), `ffi` (FFI C-ABI gọi
+libc, giai đoạn 7), `web_server/` (project Pmd Web đầy đủ: handler +
+trang tĩnh), `tls-proxy/` (mẫu Nginx/Caddy/LiteSpeed kết thúc TLS),
 `packages/` (dependency local `app` → `mathlib` → `base` kèm
 `pmd.lock` đã commit), và `lambda/` (bootstrap + handler cho AWS
 Lambda custom runtime).
 
-## Trạng thái — Giai đoạn 6
+## Trạng thái — Giai đoạn 7
 
-Đã chạy được: format nhị phân `.pd` v1.1 tự thiết kế (file v1.0 của giai
-đoạn 1 vẫn đọc và chạy được), 98 opcode, verifier, assembler,
-interpreter, hàm tối đa 8 tham số có kiểu và đệ quy có giới hạn
-(`limit call_depth` / `limit call_budget`), chuỗi/bytes, mảng có giới
-hạn kiểu copy-on-write, JSON parse/stringify, thời gian, random xác
-định theo seed, đọc/ghi file theo capability, vòng lặp có giới hạn,
-nhảy có điều kiện, xử lý vector, và CLI đầy đủ lệnh cơ bản (decompile
-ra mã assemble lại được).
+Đã chạy được: format nhị phân `.pd` v1.2 tự thiết kế (file v1.0/v1.1
+vẫn đọc và chạy được), 112 opcode, verifier, assembler, interpreter,
+hàm tối đa 8 tham số có kiểu và đệ quy có giới hạn
+(`limit call_depth` / `limit call_budget`), closure có capture có kiểu
+(chữ ký cố định `fn(i64) -> i64`, truyền/trả về được), biến toàn
+cục/hằng số module, `result_i64` với lan truyền lỗi `result_try`, FFI
+C-ABI theo capability (`cap ffi`, dlopen/dlsym, tham số/trả về kiểu
+số nguyên/con trỏ), chuỗi/bytes, mảng có giới hạn kiểu copy-on-write,
+JSON parse/stringify, thời gian, random xác định theo seed, đọc/ghi
+file theo capability, vòng lặp có giới hạn, nhảy có điều kiện, xử lý
+vector, và CLI đầy đủ lệnh cơ bản (decompile ra mã assemble lại được).
 
 - **Biên dịch AOT native (đầy đủ)**: `pmd build --target
-  x86_64|aarch64` sinh executable ELF64 Linux tĩnh (không dynamic
-  linker, không libc) phủ **toàn bộ 98 opcode** trên cả hai kiến
-  trúc. Lõi số học 48 opcode (hằng số, số học/so sánh/select, load
-  arena và reduce, xử lý vector, mảng, hàm/đệ quy, vòng lặp đếm, nhảy
-  tiến, `assert_finite`, `print_i`/`print_bool`) được sinh mã native
-  inline; 50 opcode cần host (chuỗi/bytes, JSON, file/time/random,
-  `print_str`, routing helper — và `print_f` để format f64 chính xác)
-  gọi runtime native nhúng (`runtime/pmd_rt.rs`, position-independent,
-  syscall trực tiếp, chỉ nhúng khi chương trình cần: ~88 KiB; binary
-  thuần số vẫn chỉ vài KiB). Cùng giới hạn gọi hàm/bước chạy và lỗi
-  runtime xác định như interpreter; output khớp interpreter từng byte
-  trong test, gồm cả binary AArch64 chạy dưới qemu-aarch64. Target
-  mặc định của `pmd build` vẫn là bytecode `.pd`.
+  x86_64|aarch64` sinh executable ELF64 Linux phủ **toàn bộ 112
+  opcode** trên cả hai kiến trúc — tĩnh (không dynamic linker, không
+  libc) trừ chương trình FFI là ELF dynamic cần `ld.so` + libc của
+  kiến trúc đích. Lõi inline 60 opcode (hằng số, số học/so
+  sánh/select, load arena và reduce, xử lý vector, mảng, hàm/đệ quy,
+  closure, global, result, vòng lặp đếm, nhảy tiến, `assert_finite`,
+  `print_i`/`print_bool`) được sinh mã native inline; 52 opcode cần
+  host (chuỗi/bytes, JSON, file/time/random, `print_str`, routing
+  helper, FFI — và `print_f` để format f64 chính xác) gọi runtime
+  native nhúng (`runtime/pmd_rt.rs`, position-independent, syscall
+  trực tiếp, chỉ nhúng khi chương trình cần: ~89 KiB; binary thuần số
+  vẫn chỉ vài KiB). Cùng giới hạn gọi hàm/bước chạy và lỗi runtime xác
+  định như interpreter; output khớp interpreter từng byte trong test,
+  gồm cả binary AArch64 chạy dưới qemu-aarch64 khi có sẵn. Target mặc
+  định của `pmd build` vẫn là bytecode `.pd`.
 
   Số đo ngày 12/12/2026 trên máy này (AMD EPYC 9D25, 4 vCPU, bản
   release, tốt nhất trong 5 lần chạy gồm khởi động process;
@@ -250,7 +273,12 @@ ra mã assemble lại được).
   chính Pmd — route khớp chính xác và theo prefix, JSON API, xử lý
   method — kèm file tĩnh do host phục vụ (content-type, chặn
   traversal/dotfile/symlink, trang 404 tùy chỉnh), `GET /health`, và
-  `GET /metrics` dạng Prometheus.
+  `GET /metrics` dạng Prometheus. Giai đoạn 7 hoàn thiện HTTP:
+  keep-alive (giới hạn số request mỗi connection), header response tùy
+  chỉnh từ handler (`@header Name: value`), body chunked cả hai
+  chiều, và gzip response (encoder DEFLATE fixed-Huffman tự viết).
+  Không có TLS tích hợp — kết thúc TLS tại reverse proxy
+  (`examples/tls-proxy/`).
 - **MCP server**: `pmd mcp` nói giao thức Model Context Protocol qua
   stdio (JSON-RPC 2.0, mỗi dòng một message) với các tool `check`,
   `run`, `inspect`, `fmt` — mỗi tool nhận `source` (mã .pds) hoặc
@@ -275,25 +303,26 @@ ra mã assemble lại được).
   6 MiB). Đã kiểm chứng với mock Runtime API trong test; chưa deploy
   lên AWS thật từ môi trường này.
 
-Chưa có: phục vụ web bằng bản AOT (chương trình handler vẫn biên
-dịch native như mọi chương trình, nhưng `pmd serve`, MCP, package và
-Lambda chạy bằng interpreter/host runtime), codegen vector SIMD,
-TLS, keep-alive/HTTP/2/body dạng
-chunked, body nhị phân cho handler hay header response tùy chỉnh,
-FFI, closure/biến toàn cục, registry package hay version range (chỉ
-đường dẫn local + pin chính xác, dùng chung một namespace hàm), MCP
-resources/prompts hay HTTP transport, LSP completion/hover/definition,
-payload nhị phân/streaming cho Lambda. Binary AArch64 đã chạy thật
-dưới qemu-aarch64 trong test; chưa chạy trên phần cứng ARM vật lý
-trong môi trường này. Truy cập file được kiểm soát bằng capability
-nhưng chưa sandbox theo thư mục. Xem `SPEC.md`. Giai đoạn 6 là lõi ngôn
-ngữ + toolchain hoàn chỉnh để phát triển tiếp, chưa thay thế hoàn toàn
-một toolchain trưởng thành.
+Chưa có: chữ ký closure/result tổng quát (closure là
+`fn(i64) -> i64`, result chỉ có `result_i64`), FFI float/struct/
+callback, phục vụ web bằng bản AOT (chương trình handler vẫn biên dịch
+native như mọi chương trình, nhưng `pmd serve`, MCP, package và Lambda
+chạy bằng interpreter/host runtime), codegen vector SIMD, TLS tích
+hợp (có mẫu reverse proxy), HTTP/2/WebSocket, body nhị phân cho
+handler, registry package hay version range (chỉ đường dẫn local +
+pin chính xác, dùng chung một namespace hàm), MCP resources/prompts
+hay HTTP transport, LSP completion/hover/definition, payload nhị
+phân/streaming cho Lambda. Binary AArch64 chạy dưới qemu-aarch64 trong
+test khi có sẵn (bản FFI còn cần dynamic linker AArch64); chưa chạy
+trên phần cứng ARM vật lý trong môi trường này. Truy cập file được
+kiểm soát bằng capability nhưng chưa sandbox theo thư mục. Xem
+`SPEC.md`. Giai đoạn 7 là lõi ngôn ngữ + toolchain hoàn chỉnh để phát
+triển tiếp, chưa thay thế hoàn toàn một toolchain trưởng thành.
 
 ## Lộ trình
 
-Sau giai đoạn 6: codegen vector SIMD và allocator có giải phóng cho
-AOT, registry package với version range, LSP
-completion/hover/definition, MCP resources/prompts và HTTP
+Sau giai đoạn 7: chữ ký closure/result tổng quát, codegen vector SIMD
+và allocator có giải phóng cho AOT, registry package với version
+range, LSP completion/hover/definition, MCP resources/prompts và HTTP
 transport, payload streaming/nhị phân cho Lambda và kiểm chứng trên
-AWS thật, HTTP TLS/keep-alive.
+AWS thật, HTTP/2 và WebSocket.

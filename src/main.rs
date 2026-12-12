@@ -15,7 +15,7 @@ const VERSION: &str = concat!(
 
 fn usage() -> ! {
     eprintln!(
-        "{VERSION}\n\nUsage:\n  pmd new <dir>            create a new Pmd project\n  pmd new --web <dir>      create a Pmd Web project (handler + static site)\n  pmd serve [dir|.pds] [--port N] [--host IP] [--docroot DIR]\n                             run the HTTP server (default: current dir,\n                             127.0.0.1:8080; --host 0.0.0.0 exposes it)\n  pmd dev [dir] [...]      alias for pmd serve\n  pmd check <file.pds|.pd> verify a program\n  pmd build <file.pds|.pd> [-o out] [--target pd|x86_64|aarch64]\n                             build .pd bytecode (default) or a native\n                             Linux executable (x86_64 / aarch64)\n  pmd run <file.pds|.pd>   verify and run\n  pmd inspect <file>       show header summary\n  pmd decompile <file.pd>  print symbolic listing\n  pmd --version"
+        "{VERSION}\n\nUsage:\n  pmd new <dir>            create a new Pmd project\n  pmd new --web <dir>      create a Pmd Web project (handler + static site)\n  pmd serve [dir|.pds] [--port N] [--host IP] [--docroot DIR] [--no-gzip] [--chunked-response]\n                             run the HTTP server (default: current dir,\n                             127.0.0.1:8080; --host 0.0.0.0 exposes it)\n  pmd dev [dir] [...]      alias for pmd serve\n  pmd check <file.pds|.pd> verify a program\n  pmd build <file.pds|.pd> [-o out] [--target pd|x86_64|aarch64]\n                             build .pd bytecode (default) or a native\n                             Linux executable (x86_64 / aarch64)\n  pmd run <file.pds|.pd>   verify and run\n  pmd inspect <file>       show header summary\n  pmd decompile <file.pd>  print symbolic listing\n  pmd --version"
     );
     exit(2);
 }
@@ -330,6 +330,8 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
     let mut port_flag: Option<u16> = None;
     let mut host_flag: Option<String> = None;
     let mut docroot_flag: Option<PathBuf> = None;
+    let mut gzip = true;
+    let mut chunked_response = false;
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
@@ -352,6 +354,10 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
             docroot_flag = Some(PathBuf::from(take_value(&mut i, "--docroot")?));
         } else if let Some(v) = a.strip_prefix("--docroot=") {
             docroot_flag = Some(PathBuf::from(v));
+        } else if a == "--no-gzip" {
+            gzip = false;
+        } else if a == "--chunked-response" {
+            chunked_response = true;
         } else if a.starts_with('-') {
             return Err(format!("unknown serve option {a}"));
         } else if target.is_none() {
@@ -406,6 +412,8 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         port,
         docroot: docroot.clone(),
         log: true,
+        gzip,
+        chunked_response,
         ..ServerConfig::default()
     };
     let server = HttpServer::bind(config, program)?;
@@ -629,8 +637,11 @@ text). Sample API routes in the handler: `GET /api/hello`,
 `POST /api/echo` (validates and echoes a JSON body), `GET /api/time`;
 unknown `/api/*` paths return a JSON 404 from the handler.
 
-Notes: HTTP/1.1 with `Connection: close` (no keep-alive, no TLS, no
-chunked request bodies yet); request bodies must be UTF-8 text for the
+Notes: HTTP/1.1 with keep-alive, chunked request/response bodies,
+gzip, and custom handler headers (`@header Name: value` lines after
+the content-type line); no built-in TLS — terminate it at a reverse
+proxy (samples in examples/tls-proxy/ of the Pmd repository) and keep
+this server on loopback. Request bodies must be UTF-8 text for the
 handler; the handler runs in the interpreter with the program's
 declared call limits. See SPEC.md in the Pmd repository.
 "##;

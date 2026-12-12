@@ -1,4 +1,4 @@
-//! Pmd native runtime (Phase 6): the host-operation half of the AOT
+//! Pmd native runtime (Phase 6, FFI added Phase 7): the host-operation half of the AOT
 //! compiler, as position-independent native code embedded into every
 //! AOT binary that needs it.
 //!
@@ -32,6 +32,9 @@
 //!   [8] c          (pointer to operand slot C, or null)
 //!   [9] imm_ptr    (constant string/bytes pool pointer, or null)
 //!   [10] imm_len   (constant pool byte length)
+//!   [11] dlopen    (FFI only: GOT-resolved libc dlopen address)
+//!   [12] dlsym     (FFI only)
+//!   [13] dlerror   (FFI only)
 //! A slot is two u64 words: word0 = scalar bits / heap pointer,
 //! word1 = byte length for str/bytes (0 for scalars and JSON).
 //! On a runtime error this code writes
@@ -112,6 +115,8 @@ mod op {
     pub const STR_ENDS_WITH: u64 = 0xc2;
     pub const STR_INDEX_OF: u64 = 0xc3;
     pub const JSON_VALID: u64 = 0xc4;
+    pub const FFI_CALL_I64: u64 = 0xd1;
+    pub const FFI_CALL_STR: u64 = 0xd2;
     /// Internal code (not a language opcode): the AOT compiler
     /// routes `print_f` here for exact shortest-round-trip f64
     /// formatting, matching the interpreter digit for digit.
@@ -218,6 +223,9 @@ pub struct Ctx {
     c: *const u64,
     imm_ptr: *const u8,
     imm_len: u64,
+    dlopen: u64,
+    dlsym: u64,
+    dlerror: u64,
 }
 
 struct Rt {
@@ -1544,6 +1552,148 @@ fn exec_json_op(rt: &Rt, opcode: u64) {
     }
 }
 
+
+// ---- FFI (Phase 7) ----
+//
+// The AOT compiler emits FFI programs as dynamic ELFs whose GOT slots
+// the dynamic linker fills with libc's dlopen/dlsym/dlerror; their
+// addresses arrive in ctx[11..14]. The spec in imm_ptr/imm_len is
+// `library\0symbol\0ret:args` (see SPEC.md). Argument slot A points
+// at an argument list of 16-byte entries; `i` kinds pass word0 by
+// value, `s` kinds pass a NUL-terminated copy of the string bytes.
+
+fn exec_ffi_op(rt: &Rt, opcode: u64) {
+    let (spec_ptr, spec_len) = unsafe { ((*rt.ctx).imm_ptr, (*rt.ctx).imm_len as usize) };
+    let spec = unsafe { core::slice::from_raw_parts(spec_ptr, spec_len) };
+    let mut parts = spec.split(|b| *b == 0);
+    let (library, symbol, sig) = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(l), Some(s), Some(g), None) => (l, s, g),
+        _ => rt.fail(format_args!("invalid ffi spec")),
+    };
+    if sig.len() < 2 || sig[1] != b':' {
+        rt.fail(format_args!("invalid ffi signature"));
+    }
+    let ret_kind = sig[0];
+    let arg_kinds = &sig[2..];
+    let (dlopen_addr, dlsym_addr, dlerror_addr) =
+        unsafe { ((*rt.ctx).dlopen, (*rt.ctx).dlsym, (*rt.ctx).dlerror) };
+    if dlopen_addr == 0 || dlsym_addr == 0 {
+        rt.fail(format_args!(
+            "ffi is unavailable in this binary (no dynamic linker)"
+        ));
+    }
+    type Dlopen = unsafe extern "C" fn(*const u8, i64) -> *mut u8;
+    type Dlsym = unsafe extern "C" fn(*mut u8, *const u8) -> *mut u8;
+    type Dlerror = unsafe extern "C" fn() -> *const u8;
+    type FfiFn = unsafe extern "C" fn(i64, i64, i64, i64) -> i64;
+    let dlopen: Dlopen = unsafe { core::mem::transmute(dlopen_addr as usize) };
+    let dlsym: Dlsym = unsafe { core::mem::transmute(dlsym_addr as usize) };
+
+    let cstr = |bytes: &[u8]| -> *const u8 {
+        let p = rt.alloc(bytes.len() + 1);
+        unsafe {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+            *p.add(bytes.len()) = 0;
+        }
+        p
+    };
+    // SAFETY: dlopen/dlsym addresses came from the dynamic linker's
+    // GOT relocations against libc; name pointers are NUL-terminated
+    // copies on the bump heap. The resolved function is called with
+    // the argument kinds the verifier checked.
+    let handle = unsafe { dlopen(cstr(library), 2) }; // RTLD_NOW
+    if handle.is_null() {
+        let mut msg: &[u8] = b"unknown dlopen error";
+        if dlerror_addr != 0 {
+            let dlerror: Dlerror = unsafe { core::mem::transmute(dlerror_addr as usize) };
+            let err = unsafe { dlerror() };
+            if !err.is_null() {
+                let mut len = 0usize;
+                unsafe {
+                    while len < 4096 && *err.add(len) != 0 {
+                        len += 1;
+                    }
+                    msg = core::slice::from_raw_parts(err, len);
+                }
+            }
+        }
+        rt.fail(format_args!(
+            "ffi dlopen {:?} failed: {}",
+            core::str::from_utf8(library).unwrap_or("<library>"),
+            core::str::from_utf8(msg).unwrap_or("<dlerror>")
+        ));
+    }
+    let addr = unsafe { dlsym(handle, cstr(symbol)) };
+    if addr.is_null() {
+        rt.fail(format_args!(
+            "ffi symbol {:?} not found in {:?}",
+            core::str::from_utf8(symbol).unwrap_or("<symbol>"),
+            core::str::from_utf8(library).unwrap_or("<library>")
+        ));
+    }
+    let func: FfiFn = unsafe { core::mem::transmute(addr as usize) };
+
+    // Slot A holds (arg-list pointer, count); entries follow it.
+    let args_slot = unsafe { (*rt.ctx).a };
+    let args_ptr = if args_slot.is_null() {
+        core::ptr::null()
+    } else {
+        unsafe { *args_slot as *const u64 }
+    };
+    let mut words = [0i64; 4];
+    for (i, kind) in arg_kinds.iter().enumerate() {
+        if args_ptr.is_null() {
+            rt.fail(format_args!("ffi argument list missing"));
+        }
+        let (word0, word1) = unsafe { (*args_ptr.add(i * 2), *args_ptr.add(i * 2 + 1)) };
+        words[i] = match kind {
+            b'i' => word0 as i64,
+            b's' => {
+                let bytes =
+                    unsafe { core::slice::from_raw_parts(word0 as *const u8, word1 as usize) };
+                if bytes.contains(&0) {
+                    rt.fail(format_args!(
+                        "ffi string argument contains an interior NUL"
+                    ));
+                }
+                cstr(bytes) as i64
+            }
+            _ => rt.fail(format_args!("invalid ffi argument kind")),
+        };
+    }
+    let raw = unsafe { func(words[0], words[1], words[2], words[3]) };
+    match (opcode, ret_kind) {
+        (op::FFI_CALL_I64, b'i') => rt.set_dst_i64(raw),
+        (op::FFI_CALL_I64, b'w') => rt.set_dst_i64(raw as i32 as i64),
+        (op::FFI_CALL_I64, b'u') => rt.set_dst_i64(raw as u32 as i64),
+        (op::FFI_CALL_STR, b's') => {
+            if raw == 0 {
+                rt.fail(format_args!(
+                    "ffi {} returned a null char*",
+                    core::str::from_utf8(symbol).unwrap_or("<symbol>")
+                ));
+            }
+            let ptr = raw as *const u8;
+            let mut len = 0usize;
+            unsafe {
+                while len <= MAX_STRING_BYTES && *ptr.add(len) != 0 {
+                    len += 1;
+                }
+            }
+            if len > MAX_STRING_BYTES {
+                rt.fail(format_args!("ffi returned a string over the size limit"));
+            }
+            let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
+            if core::str::from_utf8(bytes).is_err() {
+                rt.fail(format_args!("ffi returned non-UTF-8 text"));
+            }
+            let copy = rt.alloc_copy(bytes);
+            rt.set_dst_bytes(copy, len);
+        }
+        _ => rt.fail(format_args!("ffi return kind does not match the opcode")),
+    }
+}
+
 // ---- entry point ----
 
 /// Single entry point called by AOT-generated code. See the module
@@ -1604,6 +1754,7 @@ pub extern "C" fn pmd_rt(ctx: *mut Ctx) {
         op::FILE_READ_STR | op::FILE_WRITE_STR | op::FILE_APPEND_STR | op::FILE_EXISTS => {
             exec_file_op(&rt, opcode)
         }
+        op::FFI_CALL_I64 | op::FFI_CALL_STR => exec_ffi_op(&rt, opcode),
         _ => unreachable_op(&rt, opcode),
     }
 }

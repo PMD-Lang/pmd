@@ -126,10 +126,10 @@ fn check_elf(bytes: &[u8], machine: u16) {
 // ---------- supported-opcode surface ----------
 
 #[test]
-fn aot_supports_all_98_opcodes() {
-    // Phase 6: full coverage on both targets (48 inline-codegen
-    // opcodes + 50 embedded-runtime host opcodes).
-    assert_eq!(Op::ALL.len(), 98);
+fn aot_supports_all_112_opcodes() {
+    // Phase 7: full coverage on both targets (60 inline-codegen
+    // opcodes + 52 embedded-runtime host opcodes).
+    assert_eq!(Op::ALL.len(), 112);
     for op in Op::ALL {
         assert!(aot_supported_op(*op), "{} must be AOT-supported", op.name());
     }

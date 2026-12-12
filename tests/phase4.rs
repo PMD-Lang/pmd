@@ -192,20 +192,23 @@ fn handler_routing_json_api_and_methods() {
 
     let echo = raw_request(
         addr,
-        "POST /api/echo HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 7\r\n\r\n{\"x\":1}",
+        "POST /api/echo HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 7\r\nConnection: close\r\n\r\n{\"x\":1}",
     );
     assert_eq!(echo.status, 200);
     assert_eq!(echo.body_text(), "{\"x\":1}");
 
     let bad_json = raw_request(
         addr,
-        "POST /api/echo HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nnope",
+        "POST /api/echo HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope",
     );
     assert_eq!(bad_json.status, 400);
     assert!(bad_json.body_text().contains("not valid JSON"));
 
     // Wrong method on a known API route: 405 decided by the .pds handler.
-    let del = raw_request(addr, "DELETE /api/hello HTTP/1.1\r\nHost: x\r\n\r\n");
+    let del = raw_request(
+        addr,
+        "DELETE /api/hello HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    );
     assert_eq!(del.status, 405);
     assert!(del.body_text().contains("method not allowed"));
 
@@ -220,13 +223,16 @@ fn handler_routing_json_api_and_methods() {
     // POST to a static file: host 405 with Allow.
     let post_static = raw_request(
         addr,
-        "POST /style.css HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n",
+        "POST /style.css HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
     );
     assert_eq!(post_static.status, 405);
     assert_eq!(post_static.header("allow"), Some("GET, HEAD"));
 
     // Unsupported method token: host 405.
-    let brew = raw_request(addr, "BREW / HTTP/1.1\r\nHost: x\r\n\r\n");
+    let brew = raw_request(
+        addr,
+        "BREW / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    );
     assert_eq!(brew.status, 405);
     assert!(brew.header("allow").unwrap().contains("GET"));
 }
@@ -244,13 +250,19 @@ fn health_metrics_404_and_head() {
     assert_eq!(missing.status, 404);
     assert!(missing.body_text().contains("custom 404"));
 
-    let head = raw_request(addr, "HEAD /style.css HTTP/1.1\r\nHost: x\r\n\r\n");
+    let head = raw_request(
+        addr,
+        "HEAD /style.css HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    );
     assert_eq!(head.status, 200);
     assert!(head.body.is_empty(), "HEAD must not return a body");
     let len: usize = head.header("content-length").unwrap().parse().unwrap();
     assert!(len > 0, "HEAD keeps the GET Content-Length");
 
-    let head_api = raw_request(addr, "HEAD /api/hello HTTP/1.1\r\nHost: x\r\n\r\n");
+    let head_api = raw_request(
+        addr,
+        "HEAD /api/hello HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    );
     assert_eq!(head_api.status, 200);
     assert!(head_api.body.is_empty());
 
@@ -310,11 +322,13 @@ fn request_limits_and_malformed_requests() {
     let malformed = raw_request(addr, "GARBAGE\r\n\r\n");
     assert_eq!(malformed.status, 400);
 
+    // Phase 7: chunked request bodies are decoded and reach the
+    // handler like Content-Length bodies.
     let chunked = raw_request(
         addr,
-        "POST /api/echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        "POST /api/echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n7\r\n{\"x\":1}\r\n0\r\n\r\n",
     );
-    assert_eq!(chunked.status, 501);
+    assert_eq!(chunked.status, 200);
 
     // Server is still alive after all of that.
     assert_eq!(get(addr, "/health").status, 200);
@@ -378,7 +392,7 @@ fn handle(str, str, str, str, str) -> str {
     let addr = handle.local_addr();
     let resp = raw_request(
         addr,
-        "GET /api/inspect?a=1&b=two HTTP/1.1\r\nHost: example.test\r\nX-Custom: yes\r\n\r\n",
+        "GET /api/inspect?a=1&b=two HTTP/1.1\r\nHost: example.test\r\nX-Custom: yes\r\nConnection: close\r\n\r\n",
     );
     assert_eq!(resp.status, 200);
     let body = resp.body_text();

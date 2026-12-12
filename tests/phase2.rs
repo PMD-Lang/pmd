@@ -586,7 +586,7 @@ fn binary_roundtrip_and_decompile_reassemble() {
         let prog = assemble(src).expect("assemble");
         let bytes = prog.encode();
         assert_eq!(&bytes[0..4], b"PMDC");
-        assert_eq!(bytes[6], 1, "minor version 1");
+        assert_eq!(bytes[6], 2, "minor version 2 (Phase 7)");
         let back = Program::decode(&bytes).expect("decode");
         assert_eq!(back, prog);
         assert_eq!(run(&back).unwrap().lines, run(&prog).unwrap().lines);
@@ -623,7 +623,7 @@ fn v10_binary_still_decodes_and_runs() {
 fn inspect_reports_phase2_metadata() {
     let prog = assemble(include_str!("../examples/functions.pds")).expect("assemble");
     let text = inspect(&prog);
-    assert!(text.contains("v1.1"), "got:\n{text}");
+    assert!(text.contains("v1.2"), "got:\n{text}");
     assert!(text.contains("functions: 4"));
     assert!(text.contains("fn fact(i64) -> i64"));
     assert!(text.contains("max_call_depth: 64"));
@@ -632,7 +632,7 @@ fn inspect_reports_phase2_metadata() {
 
 #[test]
 fn opcode_table_is_complete_and_unique() {
-    assert_eq!(Op::ALL.len(), 98); // 94 through Phase 3 + 4 routing helpers in Phase 4
+    assert_eq!(Op::ALL.len(), 112); // 98 through Phase 6 + 14 in Phase 7
     let mut codes: Vec<u8> = Op::ALL.iter().map(|op| op.code()).collect();
     codes.sort_unstable();
     codes.dedup();

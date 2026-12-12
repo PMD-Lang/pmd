@@ -1,4 +1,4 @@
-# Pmd Clean-Room Specification — Phase 6
+# Pmd Clean-Room Specification — Phase 7
 
 This is an original design created for the Pmd clean-room rewrite.
 The binary layout, opcode numbering, assembler syntax, and implementation
@@ -17,12 +17,13 @@ Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com>
 - Deterministic, bounded execution: forward jumps only, counted loops,
   bounded call depth and total call budget.
 
-## 2. File format (.pd), version 1.1
+## 2. File format (.pd), version 1.2
 
 All integers are little-endian. Version 1.1 extends 1.0 using previously
-reserved header fields; decoders accept both 1.0 and 1.1, and a 1.0 body
-is a valid 1.1 body with empty string/function pools. There is no
-breaking change for Phase 1 programs.
+reserved header fields; version 1.2 (Phase 7) uses the function-table
+reserved bytes for capture lanes and adds a globals table. Decoders
+accept 1.0, 1.1, and 1.2; older bodies decode with empty
+captures/globals. There is no breaking change for earlier programs.
 
 ### Header (64 bytes)
 
@@ -30,7 +31,7 @@ breaking change for Phase 1 programs.
 | --- | --- | --- |
 | 0 | 4 | Magic `PMDC` |
 | 4 | 2 | Major version (1) |
-| 6 | 2 | Minor version (1; 0 also accepted) |
+| 6 | 2 | Minor version (2; 0 and 1 also accepted) |
 | 8 | 4 | Frame count |
 | 12 | 4 | Constant count |
 | 16 | 4 | Arena count |
@@ -41,7 +42,8 @@ breaking change for Phase 1 programs.
 | 44 | 4 | Main entry frame (v1.1) |
 | 48 | 4 | Max call depth (v1.1; default 64) |
 | 52 | 4 | Call budget (v1.1; default 10000) |
-| 56 | 8 | Reserved (zero) |
+| 56 | 4 | Global count (v1.2) |
+| 60 | 4 | Reserved (zero) |
 
 ### Body
 
@@ -52,8 +54,13 @@ breaking change for Phase 1 programs.
    padding to a 4-byte boundary. Entries are at most 16 MiB.
 4. Function table: per entry 32 bytes — name string-pool index u32,
    entry frame u32, body length u32, parameter count u8, return lane u8,
-   8 parameter lane bytes, 10 reserved bytes.
-5. Frames: `frame count` × 16 bytes.
+   8 parameter lane bytes, capture count u8 (v1.2), 8 capture lane
+   bytes, 1 reserved byte.
+5. Globals table (v1.2): per entry 24 bytes — name string-pool index
+   u32, lane u8, is-const u8, reserved u16, initializer bits u64
+   (i64/f64/bool), initializer string-pool index u32 (str lane),
+   reserved u32. At most 128 globals.
+6. Frames: `frame count` × 16 bytes.
 
 ### Frame (16 bytes)
 
@@ -74,13 +81,16 @@ only reference earlier frames **of the same segment** (see §3).
 
 `0=f64`, `1=i64`, `2=bool`, `3=vec<f64>`, `4=vec<bool>`, `5=str`,
 `6=bytes`, `7=arr_i64`, `8=arr_f64`, `9=json`, `10=args` (call argument
-list, produced only by `arg`/`arg_push`). Scalar f64 broadcasts against
+list, produced only by `arg`/`arg_push`), `11=closure` (a
+`fn(i64) -> i64` plus captured values, Phase 7), `12=result_i64`
+(`Ok(i64)` / `Err(str)`, Phase 7). Scalar f64 broadcasts against
 vec<f64> in arithmetic and comparisons.
 
 ### Capabilities
 
 `stdio=1<<0`, `fs_read=1<<1`, `fs_write=1<<2`, `net=1<<3` (required of HTTP handler programs, §10),
-`clock=1<<4`, `random=1<<5`. A frame that needs a capability not granted
+`clock=1<<4`, `random=1<<5`, `ffi=1<<6` (C-ABI FFI, §5; a full
+native-code trust boundary). A frame that needs a capability not granted
 in the header is rejected by the verifier, and `run` always verifies
 first, so ungranted effects never execute. Capabilities gate access;
 they are not a filesystem sandbox — file paths are resolved with the
@@ -98,11 +108,12 @@ Function bodies occupy the first frames of the program, contiguously and
 in function-table order; main code starts at `main_entry`. Each function
 body and main is a **segment**: frames may only reference earlier frames
 of their own segment, jumps and loops stay inside their segment, and
-`param`/`return` are only valid inside a function. There are no closures
-or globals in Phase 2; values cross segment boundaries only as call
-arguments (at most 8, lanes checked against the callee signature) and as
-the single return value. Every function body must contain a `return`;
-falling off the end of a body at run time is a deterministic error.
+`param`/`return` are only valid inside a function. Values cross segment
+boundaries as call arguments (at most 8, lanes checked against the
+callee signature), as the single return value, as closure captures
+(Phase 7, below), and through module globals. Every function body must
+contain a `return`; falling off the end of a body at run time is a
+deterministic error.
 
 Recursion (including mutual recursion) is allowed and always bounded:
 the header declares `max_call_depth` (1..=256, default 64) and
@@ -115,6 +126,44 @@ what stops deep recursion.
 Calls build an argument list with `arg` (first argument) and `arg_push`
 (subsequent arguments); the assembler emits these automatically for
 `call name %a %b ...`.
+
+### Closures, globals, result, FFI (Phase 7)
+
+- **Closures**: a function may declare `captures(lanes)` (at most 8,
+  no `args` lane) after its return lane:
+  `fn add_cap(i64) -> i64 captures(i64, str) { ... %base = capture 0 ... }`.
+  `%cl = closure_new add_cap %base %tag` copies the capture values
+  into a `closure` value; `%r = call_closure %cl %x` invokes it.
+  Closure targets must have signature `fn(i64) -> i64` — the fixed
+  signature is what lets closures be passed as parameters, returned,
+  stored via `select`, and verified statically. A capturing function
+  cannot be invoked by plain `call` (verifier error); closure calls
+  count against the same depth/budget limits as plain calls.
+- **Globals/constants**: `global counter i64 10` /
+  `const greeting str "hi"` before all functions (lanes i64/f64/bool/
+  str, literal initializer, at most 128). `%v = global_get counter`,
+  `%s = global_set counter %v` (returns the stored value; setting a
+  `const` is a verifier error). Mutable globals are shared by every
+  function in one run and reset to their initializers for each `run`
+  and each host `call_function` — so each HTTP request starts fresh.
+- **Result**: `result_i64` is `Ok(i64)` or `Err(str)`:
+  `result_ok`, `result_err`, `result_is_ok`, `result_unwrap` (runtime
+  error carrying the message on Err), `result_unwrap_or %r %default`,
+  `result_err_msg` (empty string on Ok), and `result_try %r`, which
+  unwraps Ok or immediately returns the Err from the enclosing
+  function (the verifier requires it to return `result_i64`).
+- **FFI**: `%r = ffi_call_i64 "libc.so.6" "abs" "w:i" %x` and
+  `%s = ffi_call_str "libc.so.6" "strerror" "s:i" %errno`, gated by
+  the `ffi` capability. The signature is `ret:args`: return kind
+  `i` (i64/size_t), `w` (i32, sign-extended), `u` (u32,
+  zero-extended), or `s` (`char*` copied to a Pmd string, only with
+  `ffi_call_str`); 0..=4 argument kinds, `i` (i64 by value) or `s`
+  (str as a NUL-terminated `char*`; interior NULs are an error). No
+  floats, structs, or callbacks. Libraries are `dlopen`ed
+  (`RTLD_NOW`) and symbols `dlsym`ed; failures are deterministic
+  errors carrying the `dlerror` text. **`cap ffi` is a full
+  native-code trust boundary** — only enable it for programs trusted
+  exactly as much as native code. See `examples/ffi.pds`.
 
 ## 4. Strings, bytes, arrays
 
@@ -151,7 +200,7 @@ Calls build an argument list with `arg` (first argument) and `arg_push`
   `fs_write` and return the number of bytes written. Reads are capped
   at 16 MiB and must be valid UTF-8.
 
-## 6. Opcodes (98 total)
+## 6. Opcodes (112 total)
 
 Phase 1 (29): `const_f64` 0x01, `const_i64` 0x02, `load_arena` 0x03,
 `add_f`/`sub_f`/`mul_f`/`div_f` 0x10–0x13, `neg_f` 0x14,
@@ -199,6 +248,16 @@ Phase 4 routing helpers (4): `str_starts_with` 0xc1, `str_ends_with`
 absent), `json_valid` 0xc4 (bool; lets a handler reject a malformed
 JSON body with 400 instead of failing).
 
+Phase 7 closures/globals/result/FFI (14): `closure_new` 0xc5
+(immediate = function index, src_a = capture list or -1), `capture`
+0xc6 (immediate = capture index), `call_closure` 0xc7, `global_get`
+0xc8 / `global_set` 0xc9 (immediate = global index), `result_ok`
+0xca, `result_err` 0xcb, `result_is_ok` 0xcc, `result_unwrap` 0xcd,
+`result_unwrap_or` 0xce, `result_err_msg` 0xcf, `result_try` 0xd0,
+`ffi_call_i64` 0xd1, `ffi_call_str` 0xd2 (immediate = string-pool
+index of the `library\0symbol\0ret:args` spec, src_a = argument
+list or -1).
+
 Three-operand ops (`select`, `str_slice`, `bytes_slice`,
 `array_i64_set`, `array_f64_set`, `json_set`) store the third operand's
 frame index in the immediate field.
@@ -211,7 +270,12 @@ constant/string/arena/function bounds, capability grants, operand lanes
 `param`/`return` against the enclosing signature), function-table
 contiguity and naming, declared call limits, forward-only jumps within
 a segment, and properly nested counted loops that jumps cannot enter
-from outside. A program that fails verification never runs.
+from outside. Phase 7 adds: closure target signature and capture-lane
+checks, plain-`call` rejection for capturing functions, global
+name/lane/initializer checks and `const` write rejection,
+`result_try` enclosing-return check, and FFI spec/signature/argument
+checks plus the `ffi` capability. A program that fails verification
+never runs.
 
 ## 8. Assembler syntax (.pds)
 
@@ -249,7 +313,7 @@ per function/main. String literals support `\n \r \t \\ \" \0 \xNN
 line imports a local-path dependency (§12); it is expanded before
 assembly and is not part of the binary format.
 
-## 9. AOT native compilation (Phase 3 core, Phase 6 full coverage)
+## 9. AOT native compilation (Phase 3 core, Phase 6 full coverage, Phase 7 language completion)
 
 `pmd build` gains a target flag; the default stays `.pd` bytecode:
 
@@ -261,29 +325,40 @@ pmd build examples/hello.pds --target aarch64 -o hello_arm
 ./hello
 ```
 
-Input may be `.pds` source or a compiled `.pd` file. Native output is a
-static ELF64 Linux executable emitted directly by the compiler: no
-dynamic linker, no libc, only Linux syscalls (`write`, `mmap`, `exit`
-from generated code; the embedded runtime also uses `read`, `close`,
-`openat`, `newfstatat`, `clock_gettime`). It has two `PT_LOAD`
-segments (R+X code, R+W data) and no `PT_INTERP`. Aliases `amd64` /
+Input may be `.pds` source or a compiled `.pd` file. Native output is
+an ELF64 Linux executable emitted directly by the compiler. Programs
+without FFI are fully static: no dynamic linker, no libc, only Linux
+syscalls (`write`, `mmap`, `exit` from generated code; the embedded
+runtime also uses `read`, `close`, `openat`, `newfstatat`,
+`clock_gettime`), two `PT_LOAD` segments (R+X code, R+W data), no
+`PT_INTERP`. Programs using `ffi_call_*` are dynamic ELFs instead:
+`PT_INTERP` (the target's `ld.so`), `PT_DYNAMIC` with
+`DT_NEEDED libc.so.6`, and `GLOB_DAT` relocations filling GOT slots
+for `dlopen`/`dlsym`/`dlerror` in the data page; the embedded runtime
+then performs the actual `dlopen`/`dlsym`/call. An FFI binary
+therefore needs the target's dynamic linker and libc at run time. Aliases `amd64` /
 `arm64` are accepted for the target names. Without `-o`, the native
 output name is the input file stem.
 
-### Full coverage (98 of 98 opcodes, both targets)
+### Full coverage (112 of 112 opcodes, both targets)
 
-Phase 6 completes the compiler: every opcode compiles on both
+Phase 6 completed the compiler and Phase 7 kept coverage complete
+for its 14 new opcodes: every opcode compiles on both
 x86_64 and AArch64, in every lane, including function signatures
 with `str`/`bytes`/`json` parameters and returns. Two code paths:
 
-- **Inline code generation (48 opcodes)**: constants
+- **Inline code generation (60 opcodes)**: constants
   (`const_f64`, `const_i64`, `const_bool`), `load_arena`, functions
   (`param`, `arg`, `arg_push`, `call`, `return`), f64/i64 arithmetic
   (`add/sub/mul/div_f`, `neg_f`, checked `add/sub/mul/div_i`),
   comparisons (`cmp_gt/lt/eq_f`, `cmp_gt/lt/eq_i`), `select`,
   `select_zero`, `reduce_sum`, `reduce_count`, `assert_finite`,
   `print_i`, `print_bool`, `jump_if_false`, counted loops
-  (`loop_start`, `loop_end`, `loop_index`), bounded arrays
+  (`loop_start`, `loop_end`, `loop_index`), closures (`closure_new`,
+  `capture`, `call_closure`), globals (`global_get`, `global_set`),
+  `result_i64` (`result_ok`, `result_err`, `result_is_ok`,
+  `result_unwrap`, `result_unwrap_or`, `result_err_msg`,
+  `result_try`), bounded arrays
   (`array_i64/f64_new`, `array_len`, `array_i64/f64_get`,
   `array_i64/f64_set`, copy-on-write), and conversions/logic
   (`i64_to_f64`, `f64_to_i64`, `not_bool`, `and_bool`, `or_bool`).
@@ -291,7 +366,7 @@ with `str`/`bytes`/`json` parameters and returns. Two code paths:
   including scalar broadcast in vector arithmetic. `select` copies
   the full 16-byte slot, so it also selects `str`/`bytes`/`json`
   values.
-- **Embedded native runtime (50 opcodes)**: `const_str`,
+- **Embedded native runtime (52 opcodes)**: `const_str`,
   `const_bytes`, all string/bytes operations (`str_len`,
   `bytes_len`, `str_concat`, `bytes_concat`, `str_eq`, `str_cmp`,
   `bytes_eq`, `str_to_bytes`, `bytes_to_str`, `i64_to_str`,
@@ -304,8 +379,9 @@ with `str`/`bytes`/`json` parameters and returns. Two code paths:
   `json_set`, `json_valid`), the stdlib (`time_now_ms`,
   `random_seed`, `random_next_i64`, `random_range`, `random_f64`,
   `file_read_str`, `file_write_str`, `file_append_str`,
-  `file_exists`), and the Phase 4 routing helpers
-  (`str_starts_with`, `str_ends_with`, `str_index_of`). `print_f`
+  `file_exists`), the Phase 4 routing helpers
+  (`str_starts_with`, `str_ends_with`, `str_index_of`), and FFI
+  (`ffi_call_i64`, `ffi_call_str`). `print_f`
   also goes through the runtime (internal code, not a language
   opcode) for exact f64 formatting.
 
@@ -314,7 +390,7 @@ The runtime is a native library in the usual compiler sense
 (`no_std`, no writable static state, direct syscalls), compiled
 position-independent for each target by `runtime/build_runtime.py`
 and embedded from `src/rt_x86_64.bin` / `src/rt_aarch64.bin` only
-when a program uses a host-operation opcode or `print_f` (~88 KiB;
+when a program uses a host-operation opcode or `print_f` (~89 KiB;
 pure numeric binaries without `print_f` stay a few KiB and embed
 nothing). The build script verifies the only dynamic relocations
 are RELATIVE ones; the AOT compiler applies them for the load
@@ -322,9 +398,16 @@ address it chooses, page-aligning the image (AArch64 ADRP pairs
 require it). The runtime implements primitive operations; it does
 not interpret Pmd frames. Generated code fills a context block in
 the data page (heap cursor/end, RNG state, opcode, frame index,
-destination/operand slot addresses, constant-pool pointer) and
-calls the runtime entry point; capabilities were already checked by
-the verifier at compile time.
+destination/operand slot addresses, constant-pool pointer, and for
+FFI the GOT-resolved `dlopen`/`dlsym`/`dlerror` addresses) and calls
+the runtime entry point; capabilities were already checked by the
+verifier at compile time. Closures are heap objects
+`[fn_index, capture_count, captures...]` dispatched by a compare
+chain over closure-compatible functions, with captures passed in a
+second argument register (rsi/x1); globals live in the data page
+after the runtime context and are initialized by `_start`;
+`result_i64` is a heap object `[tag, value, err_ptr, err_len]`, and
+`result_try` on Err returns it directly from the enclosing segment.
 
 JSON values in native code are immutable 32-byte heap nodes
 (tag + payload; arrays/objects hold pointer/entry arrays);
@@ -335,7 +418,7 @@ constant pool in the code segment, slices point into their input.
 
 ### Native runtime semantics
 
-Semantics match the interpreter for all 98 opcodes: each SSA frame
+Semantics match the interpreter for all 112 opcodes: each SSA frame
 has a 16-byte slot plus a validity byte, so reading a value skipped
 by a jump is a deterministic runtime error; call depth, call budget,
 and the 100M step limit are enforced; checked i64 arithmetic,
@@ -355,7 +438,9 @@ shortest-round-trip f64 formatting (plain decimal, no exponent),
 matching the interpreter digit for digit.
 
 Verification: `tests/phase6.rs` runs group programs that
-collectively exercise all 98 opcodes (asserted against `Op::ALL`)
+collectively exercise the Phase 6 opcodes and `tests/phase7.rs` a
+program exercising all 14 Phase 7 opcodes (both asserted against
+`Op::ALL`, 112 total)
 plus every example, compiled for both targets, executed natively —
 x86_64 directly, AArch64 under qemu-aarch64 when available
 (`PMD_QEMU_AARCH64` overrides the binary) — with stdout compared
@@ -385,15 +470,15 @@ Vector dataflow is currently slower native: element loops are
 scalar (no SIMD codegen yet) while the Rust interpreter
 autovectorizes. Everything else measured is faster native.
 
-## 10. HTTP server and Pmd Web (Phase 4)
+## 10. HTTP server and Pmd Web (Phase 4, completed Phase 7)
 
 The HTTP runtime (`src/http.rs`) is written from scratch on `std::net`;
 there are no external dependencies. Design split: the host runtime
 owns sockets, request parsing, static files, and the reserved
 `/health` + `/metrics` endpoints, while **routing and handler logic
 live in the Pmd program**. This keeps the framework programmable in
-Pmd without forcing socket-level opcodes into a language that has no
-closures or unbounded loops; the `net` capability gates it instead.
+Pmd without forcing socket-level opcodes into the language; the `net`
+capability gates it instead.
 
 ### Handler contract
 
@@ -419,12 +504,23 @@ fn handle(str, str, str, str, str) -> str
 - Return status `0` means **pass**: fall through to static files, then
   404. Any other status must be 100..=599; a malformed return value
   or a handler runtime error becomes `500` (details logged by
-  `pmd serve`, not leaked to the client). The handler cannot set
-  extra response headers (no `Location`/`Set-Cookie`) in this phase.
+  `pmd serve`, not leaked to the client).
+- Custom response headers (Phase 7, backward compatible): lines
+  starting with `@header Name: value` directly after the content-type
+  line are response headers (`Location`, `Set-Cookie`,
+  `Cache-Control`, ...), not body. A handler `Cache-Control`
+  replaces the host default. Host-owned headers (`Content-Length`,
+  `Connection`, `Transfer-Encoding`, `Content-Encoding`, `Server`,
+  `Date`) and malformed names/values are rejected as malformed
+  handler responses (`500`). The special line
+  `@header X-Pmd-Transfer: chunked` asks for a chunked response and
+  is not sent to the client. The only ambiguity versus old handlers
+  is a body whose first lines literally start with `@header `.
 - Each request calls `handle` through `call_function` with a fresh
   executor: the program's declared call depth/budget and the
-  interpreter step limit apply per request, and the random generator
-  restarts from its default seed. There is no wall-clock handler
+  interpreter step limit apply per request, the random generator
+  restarts from its default seed, and module globals restart from
+  their initializers. There is no wall-clock handler
   timeout beyond those bounds. `pmd serve` verifies the program and
   the handler signature at startup and does **not** execute `main`
   (main is for `pmd run` smoke checks). Handler print output needs
@@ -454,24 +550,45 @@ fn handle(str, str, str, str, str) -> str
 
 ### Protocol behavior and limits
 
-HTTP/1.0 and 1.1 request lines, headers, and `Content-Length` bodies
-(including `Expect: 100-continue`). One request per connection;
-responses carry `Server`, `Date`, `Content-Type`, `Content-Length`,
-`Connection: close`, and `Cache-Control: no-cache`. Defaults, all
-configurable in `ServerConfig`: header block ≤ 16 KiB (`431`), body
-≤ 1 MiB (`413`), read/write timeouts 5 s (`408` on a stalled
-request), at most 128 concurrent connections (excess `503`),
-thread-per-connection so a disconnected or slow client never blocks
-others. Conflicting/duplicate `Content-Length` is `400`; chunked
-request bodies are `501` (send `Content-Length`).
+HTTP/1.0 and 1.1 request lines and headers, `Content-Length` and
+chunked request bodies (chunk extensions ignored, trailers read and
+discarded, `Expect: 100-continue` honored; chunked together with
+`Content-Length` is `400`, other transfer-encodings `501`).
+**Keep-alive** (Phase 7): HTTP/1.1 connections are reused by default
+(HTTP/1.0 defaults to close; the `Connection` header overrides),
+bounded by `max_requests_per_connection` (default 100) and the read
+timeout for idle connections; pipelined bytes are carried into the
+next request. Responses carry `Server`, `Date`, `Content-Type`,
+`Connection: keep-alive|close`, and `Cache-Control: no-cache`
+(unless the handler set its own), plus `Content-Length` or
+`Transfer-Encoding: chunked` (per-handler via `X-Pmd-Transfer`, or
+for every response with `chunked_response` / `--chunked-response`;
+HEAD is never chunked and keeps the GET Content-Length).
+**gzip** (Phase 7): compressible responses (text/*, JSON, JS, XML,
+SVG) of at least `gzip_min_bytes` (default 256) are gzipped when the
+client sends `Accept-Encoding: gzip` (honoring `q=0`), with
+`Content-Encoding: gzip` and `Vary: Accept-Encoding`; disable with
+`gzip: false` / `--no-gzip`. The encoder is an own fixed-Huffman
+DEFLATE implementation with greedy LZ77 matching — correct and
+dependency-free, with a ratio somewhat worse than zlib (no dynamic
+Huffman table, no lazy matching). Defaults, all configurable in
+`ServerConfig`: header block ≤ 16 KiB (`431`), body ≤ 1 MiB (`413`,
+chunked bodies included), read/write timeouts 5 s (`408` on a
+stalled request), at most 128 concurrent connections (excess
+`503`), thread-per-connection so a disconnected or slow client
+never blocks others. Conflicting/duplicate `Content-Length` is
+`400`.
 
-Not in this phase: TLS, keep-alive, HTTP/2, WebSockets, chunked
-request or response bodies, range requests, compression, directory
-listings, binary request/response bodies for the handler, custom
-response headers from the handler, and AOT-compiled web serving —
-**the web server runs on the interpreter/host runtime** (handler
-programs themselves compile natively since Phase 6, like any other
-program; socket serving is host code, not Pmd frames).
+**TLS**: not built in — adding a TLS stack would mean a large
+external dependency in a dependency-free toolchain. Terminate TLS
+at a reverse proxy on the same host (Nginx/Caddy/LiteSpeed samples
+in `examples/tls-proxy/`) and keep `pmd serve` on loopback.
+Not in this phase: HTTP/2 (the proxy can offer it), WebSockets,
+range requests, directory listings, binary request/response bodies
+for the handler, and AOT-compiled web serving — **the web server
+runs on the interpreter/host runtime** (handler programs themselves
+compile natively, like any other program; socket serving is host
+code, not Pmd frames).
 
 ### CLI and project layout
 
@@ -479,6 +596,7 @@ program; socket serving is host code, not Pmd frames).
 pmd new --web myapp        # scaffold (also: pmd new myapp --web)
 pmd serve myapp            # 127.0.0.1:8080 by default (loopback only)
 pmd serve myapp --port 3000 --host 0.0.0.0 --docroot public
+pmd serve myapp --no-gzip --chunked-response
 pmd dev myapp              # alias for pmd serve
 pmd serve src/main.pds     # serve a handler file directly
 ```
@@ -655,37 +773,49 @@ it has not been deployed to real AWS in this environment.
 
 ## 15. Overall status and roadmap
 
-Phase 6 completes the native compiler: language core (format v1.1,
-98 opcodes, verifier, assembler, interpreter), functions/recursion,
-strings/bytes/arrays, JSON/time/random/file stdlib, AOT native
-codegen for **all 98 opcodes on x86_64 and AArch64** (48 inline +
-50 via an embedded native runtime), Pmd Web (HTTP/1.1, handler
-routing in Pmd), MCP server, local-path package manager with
-checksum lockfile, formatter + minimal LSP, and a Lambda custom
-runtime. Toolchain version 0.6.0; no external dependencies (the
-embedded runtime blobs are built from `runtime/pmd_rt.rs` with
-rustc and committed; building Pmd itself needs only cargo).
+Phase 7 completes HTTP and the language core: format v1.2, 112
+opcodes, verifier, assembler, interpreter, AOT native codegen for
+**all 112 opcodes on x86_64 and AArch64** (60 inline + 52 via an
+embedded native runtime; static ELFs, dynamic only for FFI
+programs), closures with captures, module globals/constants,
+`result_i64` with `result_try`, capability-gated C-ABI FFI, Pmd Web
+(HTTP/1.1 keep-alive, custom handler headers, chunked bodies both
+ways, gzip; TLS via reverse proxy), MCP server, local-path package
+manager with checksum lockfile, formatter + minimal LSP, and a
+Lambda custom runtime. Toolchain version 0.7.0; no external
+dependencies (the embedded runtime blobs are built from
+`runtime/pmd_rt.rs` with rustc and committed; building Pmd itself
+needs only cargo).
 
-Honest limits, unchanged or new: AOT vector codegen is scalar (no
+Honest limits: closures have the fixed signature `fn(i64) -> i64`
+(captures themselves are fully typed); globals are i64/f64/bool/str
+with literal initializers and reset per run/request; `result_i64`
+is the only result type; FFI is integer/pointer-sized arguments and
+returns only (no floats/structs/callbacks), is a full native-code
+trust boundary behind `cap ffi`, and makes AOT output dynamic
+(needs the target's `ld.so` + libc; AArch64 FFI execution is
+verified only where an AArch64 dynamic linker is available — in
+this environment AArch64 FFI binaries are compile-checked, and
+non-FFI AArch64 binaries run under qemu-aarch64 when present, not
+yet on physical ARM hardware). AOT vector codegen is scalar (no
 SIMD; measured slower than the interpreter on vector dataflow) and
-the AOT heap is a never-freeing 1 GiB bump allocator; AArch64 is
-verified under qemu-aarch64, not yet on physical ARM hardware here;
-web serving, MCP, packages, and Lambda run on the
-interpreter/host runtime (their Pmd programs compile natively, the
-host loops are not AOT-compiled); HTTP has no
-TLS/keep-alive/HTTP/2/chunked bodies and the handler cannot set
-custom response headers; packages are local-path only with exact
-version pins and one shared function namespace; MCP is stdio-only
-with tools (no resources/prompts); LSP is diagnostics + formatting
-only; Lambda is JSON-text, 6 MiB, mock-verified only. There is
-still no FFI, no closures/globals, no mutable aliasing
-(arrays/JSON are copy-on-write), and file access is
-capability-gated but not sandboxed to a directory. Pmd is a working
-language + toolchain core to build on, not yet a full replacement
-for a mature toolchain.
+the AOT heap is a never-freeing 1 GiB bump allocator. Web serving,
+MCP, packages, and Lambda run on the interpreter/host runtime
+(their Pmd programs compile natively, the host loops are not
+AOT-compiled). HTTP has no built-in TLS (reverse-proxy samples
+provided), no HTTP/2/WebSockets/range requests, and handler bodies
+are UTF-8 text. Packages are local-path only with exact version
+pins and one shared function namespace; MCP is stdio-only with
+tools (no resources/prompts); LSP is diagnostics + formatting only;
+Lambda is JSON-text, 6 MiB, mock-verified only. There is no mutable
+aliasing (arrays/JSON are copy-on-write, captures are copies), and
+file access is capability-gated but not sandboxed to a directory.
+Pmd is a working language + toolchain core to build on, not yet a
+full replacement for a mature toolchain.
 
-Roadmap beyond Phase 6: SIMD vector codegen and a freeing allocator
-for AOT, AOT-compiled web serving, a package registry with version
-ranges, LSP completion/hover/definition, MCP resources/prompts and
-HTTP transport, Lambda streaming/binary payloads and real-AWS
-verification, HTTP TLS/keep-alive.
+Roadmap beyond Phase 7: generic closure/result signatures, SIMD
+vector codegen and a freeing allocator for AOT, AOT-compiled web
+serving, a package registry with version ranges, LSP
+completion/hover/definition, MCP resources/prompts and HTTP
+transport, Lambda streaming/binary payloads and real-AWS
+verification, HTTP/2 and WebSockets.

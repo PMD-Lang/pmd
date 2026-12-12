@@ -1,0 +1,72 @@
+# Phase 7: closures with captures, module globals/constants, and
+# structured result_i64 error handling with result_try propagation.
+cap stdio
+global counter i64 10
+const greeting str "hi"
+fn add_cap(i64) -> i64 captures(i64, str) {
+  %x = param 0
+  %base = capture 0
+  %tag = capture 1
+  %n = str_len %tag
+  %r = add_i %x %base
+  %r2 = add_i %r %n
+  %out = return %r2
+}
+fn apply(closure, i64) -> i64 {
+  %cl = param 0
+  %x = param 1
+  %r = call_closure %cl %x
+  %out = return %r
+}
+fn bump(i64) -> i64 {
+  %d = param 0
+  %cur = global_get counter
+  %next = add_i %cur %d
+  %set = global_set counter %next
+  %out = return %next
+}
+fn checked(i64) -> result_i64 {
+  %x = param 0
+  %zero = const_i64 0
+  %neg = cmp_lt_i %x %zero
+  %j = jump_if_false %neg ok_path
+  %msg = const_str "negative"
+  %err = result_err %msg
+  %r1 = return %err
+  label ok_path:
+  %two = const_i64 2
+  %v = mul_i %x %two
+  %ok = result_ok %v
+  %r2 = return %ok
+}
+fn chain(i64) -> result_i64 {
+  %x = param 0
+  %r = call checked %x
+  %v = result_try %r
+  %one = const_i64 1
+  %v2 = add_i %v %one
+  %ok = result_ok %v2
+  %out = return %ok
+}
+%g = global_get greeting
+%p0 = print_str %g
+%base = const_i64 40
+%cl = closure_new add_cap %base %g
+%two = const_i64 2
+%r = call apply %cl %two
+%p1 = print_i %r
+%b1 = call bump %two
+%p2 = print_i %b1
+%b2 = call bump %two
+%p3 = print_i %b2
+%five = const_i64 5
+%cr = call chain %five
+%cv = result_unwrap %cr
+%p4 = print_i %cv
+%neg = const_i64 -3
+%er = call chain %neg
+%em = result_err_msg %er
+%p5 = print_str %em
+%def = const_i64 99
+%uv = result_unwrap_or %er %def
+%p6 = print_i %uv

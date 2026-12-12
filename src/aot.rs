@@ -1,12 +1,13 @@
 //! AOT native code generation for Linux x86_64 and AArch64
-//! (Phase 3 core, Phase 6 full coverage).
+//! (Phase 3 core, Phase 6 full coverage, Phase 7 language completion).
 //!
 //! Original clean-room implementation. The compiler emits a static ELF64
 //! executable directly: no dynamic linker, no libc, only Linux syscalls.
 //! Instruction encodings and the ELF layout follow the public x86_64 /
 //! AArch64 and ELF specifications.
 //!
-//! Coverage is all 98 opcodes on both targets. The numeric core
+//! Coverage is all 112 opcodes on both targets (Phase 7 added
+//! closures, globals, `result_i64`, and FFI). The numeric core
 //! (constants, arithmetic, comparisons, select, conversions, arena
 //! load, vector ops, reductions, arrays, functions/recursion, loops,
 //! jumps, `assert_finite`, `print_i`/`print_bool`) is emitted
@@ -37,6 +38,17 @@
 //! - `print_f`, `f64_to_str`, and JSON number formatting use the
 //!   runtime's exact shortest-round-trip f64 formatting (plain
 //!   decimal, no exponent), matching the interpreter digit for digit.
+//! - Closures are heap objects `[fn_index, capture_count, captures...]`
+//!   dispatched by a compare chain over closure-compatible functions;
+//!   captures travel in a second argument register (rsi / x1).
+//!   Globals live in the writable data page after the runtime context
+//!   and are initialized by `_start`. `result_i64` is a heap object
+//!   `[tag, value, err_ptr, err_len]`.
+//! - FFI is the one exception to static binaries: a program using
+//!   `ffi_call_*` is emitted as a dynamic ELF (PT_INTERP + DT_NEEDED
+//!   libc.so.6 + GLOB_DAT relocations for dlopen/dlsym/dlerror), and
+//!   the embedded runtime performs the actual dlopen/dlsym/call.
+//!   Programs without FFI stay fully static.
 
 use std::collections::HashMap;
 
@@ -79,7 +91,7 @@ impl AotTarget {
     }
 }
 
-/// Whether the AOT compiler supports this opcode. Phase 6 covers
+/// Whether the AOT compiler supports this opcode. Phase 7 covers
 /// every opcode on both targets; the exhaustive match makes adding
 /// a new opcode a compile error here until AOT support is decided.
 pub fn aot_supported_op(op: Op) -> bool {
@@ -181,13 +193,27 @@ pub fn aot_supported_op(op: Op) -> bool {
         | Op::StrStartsWith
         | Op::StrEndsWith
         | Op::StrIndexOf
-        | Op::JsonValid => true,
+        | Op::JsonValid
+        | Op::ClosureNew
+        | Op::Capture
+        | Op::CallClosure
+        | Op::GlobalGet
+        | Op::GlobalSet
+        | Op::ResultOk
+        | Op::ResultErr
+        | Op::ResultIsOk
+        | Op::ResultUnwrap
+        | Op::ResultUnwrapOr
+        | Op::ResultErrMsg
+        | Op::ResultTry
+        | Op::FfiCallI64
+        | Op::FfiCallStr => true,
     }
 }
 
 /// Whether this opcode is implemented by the embedded native runtime
 /// (`runtime/pmd_rt.rs`) rather than inline code generation. These
-/// are the 50 host-operation opcodes; the other 48 are emitted as
+/// are the 52 host-operation opcodes; the other 60 are emitted as
 /// inline native instructions by both backends.
 fn aot_rt_op(op: Op) -> bool {
     matches!(
@@ -242,6 +268,8 @@ fn aot_rt_op(op: Op) -> bool {
             | Op::StrEndsWith
             | Op::StrIndexOf
             | Op::JsonValid
+            | Op::FfiCallI64
+            | Op::FfiCallStr
     )
 }
 
@@ -316,11 +344,11 @@ fn emit_rt_image(code: &mut Code, target: AotTarget, entry_label: u32) {
     // Page-align the image: AArch64 code inside it addresses its
     // rodata with ADRP+ADD page-relative pairs, which only resolve
     // correctly if the image keeps its linked page offsets.
-    while !(CODE_FILE_OFFSET + code.bytes.len()).is_multiple_of(4096) {
+    while !(code.code_offset + code.bytes.len()).is_multiple_of(4096) {
         code.bytes.push(0);
     }
     let blob_start = code.bytes.len();
-    let base_vaddr = BASE_VADDR + (CODE_FILE_OFFSET + blob_start) as u64;
+    let base_vaddr = BASE_VADDR + (code.code_offset + blob_start) as u64;
     code.emit(&image[..entry]);
     code.place(entry_label);
     code.emit(&image[entry..]);
@@ -339,6 +367,16 @@ const BASE_VADDR: u64 = 0x40_0000;
 const ELF_HEADER_LEN: usize = 64;
 const PHDR_LEN: usize = 56;
 const CODE_FILE_OFFSET: usize = ELF_HEADER_LEN + 2 * PHDR_LEN; // 176
+/// Code offset for dynamic (FFI) ELFs: PT_INTERP + PT_DYNAMIC +
+/// two PT_LOAD program headers.
+const DYN_CODE_OFFSET: usize = ELF_HEADER_LEN + 4 * PHDR_LEN; // 288
+/// Data-page layout after the runtime context (ctx is 14 u64 cells):
+/// globals at +128 (128 globals x 16 bytes), then the FFI GOT slots
+/// the dynamic linker fills with dlopen/dlsym/dlerror addresses.
+const GLOBALS_OFF: i32 = 128;
+const GOT_DLOPEN_OFF: i32 = GLOBALS_OFF + 128 * 16;
+const GOT_DLSYM_OFF: i32 = GOT_DLOPEN_OFF + 8;
+const GOT_DLERROR_OFF: i32 = GOT_DLSYM_OFF + 8;
 
 /// One code segment: a function body or main.
 struct Segment {
@@ -389,17 +427,23 @@ struct Plan {
     loop_index_depth: HashMap<usize, usize>,
     /// Whether any frame needs the embedded native runtime.
     needs_rt: bool,
+    /// Whether any frame is an FFI call (dynamic ELF required).
+    needs_ffi: bool,
 }
 
 fn build_plan(prog: &Program, _target: AotTarget) -> Result<Plan, String> {
     // Verification (including capability checks for print/file/time/
-    // random) is the only gate: Phase 6 AOT covers every opcode and
+    // random/ffi) is the only gate: Phase 7 AOT covers every opcode and
     // every lane on both targets.
     let lanes = verify(prog)?;
     let needs_rt = prog
         .frames
         .iter()
         .any(|f| aot_rt_op(f.op) || f.op == Op::PrintF);
+    let needs_ffi = prog
+        .frames
+        .iter()
+        .any(|f| matches!(f.op, Op::FfiCallI64 | Op::FfiCallStr));
 
     let mut segments: Vec<Segment> = Vec::new();
     for (fi, f) in prog.functions.iter().enumerate() {
@@ -451,6 +495,7 @@ fn build_plan(prog: &Program, _target: AotTarget) -> Result<Plan, String> {
         loop_end,
         loop_index_depth,
         needs_rt,
+        needs_ffi,
     })
 }
 
@@ -478,6 +523,9 @@ struct Fixup {
 
 struct Code {
     bytes: Vec<u8>,
+    /// File offset where code starts (larger for dynamic FFI ELFs,
+    /// which carry four program headers instead of two).
+    code_offset: usize,
     labels: HashMap<u32, usize>,
     /// Labels whose virtual address is not in the code segment
     /// (the writable data page).
@@ -490,6 +538,7 @@ impl Code {
     fn new() -> Code {
         Code {
             bytes: Vec::new(),
+            code_offset: CODE_FILE_OFFSET,
             labels: HashMap::new(),
             abs_labels: HashMap::new(),
             fixups: Vec::new(),
@@ -523,14 +572,14 @@ impl Code {
                 .labels
                 .get(&label)
                 .unwrap_or_else(|| panic!("AOT internal error: unplaced label {label}"));
-            BASE_VADDR + (CODE_FILE_OFFSET + off) as u64
+            BASE_VADDR + (self.code_offset + off) as u64
         }
     }
     fn resolve(&mut self) {
         let fixups = std::mem::take(&mut self.fixups);
         for fx in fixups {
             let target = self.target_vaddr(fx.label);
-            let instr_vaddr = BASE_VADDR + (CODE_FILE_OFFSET + fx.pos) as u64;
+            let instr_vaddr = BASE_VADDR + (self.code_offset + fx.pos) as u64;
             match fx.kind {
                 FixKind::X86Rel32 => {
                     let disp = target as i64 - (instr_vaddr as i64 + 4);
@@ -633,18 +682,135 @@ impl Pool {
     }
 }
 
-/// Assemble the final static ELF64 executable around the emitted code.
-/// `data_label` (heap-end cell on x86_64) is bound to the writable page.
-fn build_elf(target: AotTarget, code: &mut Code, data_label: u32) -> Vec<u8> {
+/// SysV ELF hash, for the DT_HASH table of dynamic (FFI) binaries.
+fn elf_hash(name: &[u8]) -> u32 {
+    let mut h: u32 = 0;
+    for &b in name {
+        h = (h << 4).wrapping_add(b as u32);
+        let g = h & 0xf000_0000;
+        if g != 0 {
+            h ^= g >> 24;
+        }
+        h &= !g;
+    }
+    h
+}
+
+/// Assemble the final ELF64 executable around the emitted code.
+/// `data_label` (heap-end cell / runtime context) is bound to the
+/// writable page. Static programs get two PT_LOADs; FFI programs
+/// (`dynamic`) additionally get PT_INTERP + PT_DYNAMIC, a DT_NEEDED
+/// on libc.so.6, and GLOB_DAT relocations that fill the dlopen /
+/// dlsym / dlerror GOT slots in the data page at load time.
+fn build_elf(target: AotTarget, code: &mut Code, data_label: u32, dynamic: bool) -> Vec<u8> {
     let align = target.page_align();
-    let code_end = CODE_FILE_OFFSET + code.bytes.len();
-    let data_offset = align_up(code_end, align);
+    let code_offset = code.code_offset;
+    let code_end = code_offset + code.bytes.len();
+
+    // Dynamic-linking structures appended after the code (FFI only).
+    let mut dyn_area: Vec<u8> = Vec::new();
+    let mut interp_off = 0usize;
+    let mut dynamic_off = 0usize;
+    let mut dyn_end = code_end;
+    if dynamic {
+        let interp: &[u8] = match target {
+            AotTarget::X86_64 => b"/lib64/ld-linux-x86-64.so.2\0",
+            AotTarget::AArch64 => b"/lib/ld-linux-aarch64.so.1\0",
+        };
+        // dynstr: \0 libc.so.6 \0 dlopen \0 dlsym \0 dlerror \0
+        let dynstr: &[u8] = b"\0libc.so.6\0dlopen\0dlsym\0dlerror\0";
+        let name_off = [0usize, 11, 18, 24]; // dlopen, dlsym, dlerror at 11/18/24
+        let place = |area: &mut Vec<u8>, align_to: usize, bytes: &[u8]| -> usize {
+            while !(code_end + area.len()).is_multiple_of(align_to) {
+                area.push(0);
+            }
+            let off = code_end + area.len();
+            area.extend_from_slice(bytes);
+            off
+        };
+        interp_off = place(&mut dyn_area, 1, interp);
+        let dynstr_off = place(&mut dyn_area, 1, dynstr);
+        // dynsym: null + dlopen/dlsym/dlerror (GLOBAL FUNC, undefined).
+        let mut dynsym = vec![0u8; 24];
+        for &no in &name_off[1..] {
+            dynsym.extend_from_slice(&(no as u32).to_le_bytes()); // st_name
+            dynsym.push(0x12); // st_info: GLOBAL | FUNC
+            dynsym.push(0); // st_other
+            dynsym.extend_from_slice(&0u16.to_le_bytes()); // st_shndx = UND
+            dynsym.extend_from_slice(&0u64.to_le_bytes()); // st_value
+            dynsym.extend_from_slice(&0u64.to_le_bytes()); // st_size
+        }
+        let dynsym_off = place(&mut dyn_area, 8, &dynsym);
+        // DT_HASH: nbucket=3, nchain=4, buckets, chains.
+        let symbols: [&[u8]; 3] = [b"dlopen", b"dlsym", b"dlerror"];
+        let mut bucket = [0u32; 3];
+        let mut chain = [0u32; 4];
+        for (i, name) in symbols.iter().enumerate() {
+            let b = (elf_hash(name) % 3) as usize;
+            chain[i + 1] = bucket[b];
+            bucket[b] = (i + 1) as u32;
+        }
+        let mut hash = Vec::new();
+        hash.extend_from_slice(&3u32.to_le_bytes());
+        hash.extend_from_slice(&4u32.to_le_bytes());
+        for v in bucket.iter().chain(chain.iter()) {
+            hash.extend_from_slice(&v.to_le_bytes());
+        }
+        let hash_off = place(&mut dyn_area, 4, &hash);
+        dyn_end = code_end + dyn_area.len();
+        // Data page placement must be known before relocations and
+        // dynamic entries can name GOT addresses; reserve the rela +
+        // dynamic space (3 relas, 11 dynamic entries) first.
+        let rela_off = align_up(dyn_end, 8);
+        dynamic_off = rela_off + 3 * 24;
+        dyn_end = dynamic_off + 11 * 16;
+        let data_offset = align_up(dyn_end, align);
+        let got = |off: i32| BASE_VADDR + (data_offset as i64 + off as i64) as u64;
+        let glob_dat: u64 = match target {
+            AotTarget::X86_64 => 6,     // R_X86_64_GLOB_DAT
+            AotTarget::AArch64 => 1025, // R_AARCH64_GLOB_DAT
+        };
+        let mut rela = Vec::new();
+        for (sym, off) in [
+            (1u64, GOT_DLOPEN_OFF),
+            (2, GOT_DLSYM_OFF),
+            (3, GOT_DLERROR_OFF),
+        ] {
+            rela.extend_from_slice(&got(off).to_le_bytes());
+            rela.extend_from_slice(&((sym << 32) | glob_dat).to_le_bytes());
+            rela.extend_from_slice(&0i64.to_le_bytes());
+        }
+        place(&mut dyn_area, 8, &rela);
+        let vaddr = |off: usize| BASE_VADDR + off as u64;
+        let dyn_entries: [(i64, u64); 11] = [
+            (1, 1),                    // DT_NEEDED "libc.so.6"
+            (4, vaddr(hash_off)),      // DT_HASH
+            (5, vaddr(dynstr_off)),    // DT_STRTAB
+            (6, vaddr(dynsym_off)),    // DT_SYMTAB
+            (10, dynstr.len() as u64), // DT_STRSZ
+            (11, 24),                  // DT_SYMENT
+            (7, vaddr(rela_off)),      // DT_RELA
+            (8, 3 * 24),               // DT_RELASZ
+            (9, 24),                   // DT_RELAENT
+            (0x6fff_fffb, 1),          // DT_FLAGS_1 = DF_1_NOW
+            (0, 0),                    // DT_NULL
+        ];
+        let mut dynamic_bytes = Vec::new();
+        for (tag, val) in dyn_entries {
+            dynamic_bytes.extend_from_slice(&tag.to_le_bytes());
+            dynamic_bytes.extend_from_slice(&val.to_le_bytes());
+        }
+        place(&mut dyn_area, 8, &dynamic_bytes);
+        dyn_end = code_end + dyn_area.len();
+    }
+    let data_offset = align_up(dyn_end, align);
     code.abs_labels
         .insert(data_label, BASE_VADDR + data_offset as u64);
     code.resolve();
 
-    let entry = BASE_VADDR + CODE_FILE_OFFSET as u64; // _start is first
-    let mut out = vec![0u8; CODE_FILE_OFFSET];
+    let entry = BASE_VADDR + code_offset as u64; // _start is first
+    let phnum: u16 = if dynamic { 4 } else { 2 };
+    let mut out = vec![0u8; code_offset];
     // ELF header
     out[0..4].copy_from_slice(b"\x7fELF");
     out[4] = 2; // ELFCLASS64
@@ -659,11 +825,17 @@ fn build_elf(target: AotTarget, code: &mut Code, data_label: u32) -> Vec<u8> {
     // e_shoff = 0, e_flags = 0
     out[52..54].copy_from_slice(&(ELF_HEADER_LEN as u16).to_le_bytes());
     out[54..56].copy_from_slice(&(PHDR_LEN as u16).to_le_bytes());
-    out[56..58].copy_from_slice(&2u16.to_le_bytes()); // two PT_LOADs
-                                                      // Program headers
-    let phdr = |out: &mut [u8], idx: usize, flags: u32, offset: u64, filesz: u64, memsz: u64| {
+    out[56..58].copy_from_slice(&phnum.to_le_bytes());
+    // Program headers
+    let phdr = |out: &mut [u8],
+                idx: usize,
+                p_type: u32,
+                flags: u32,
+                offset: u64,
+                filesz: u64,
+                memsz: u64| {
         let b = ELF_HEADER_LEN + idx * PHDR_LEN;
-        out[b..b + 4].copy_from_slice(&1u32.to_le_bytes()); // PT_LOAD
+        out[b..b + 4].copy_from_slice(&p_type.to_le_bytes());
         out[b + 4..b + 8].copy_from_slice(&flags.to_le_bytes());
         out[b + 8..b + 16].copy_from_slice(&offset.to_le_bytes());
         out[b + 16..b + 24].copy_from_slice(&(BASE_VADDR + offset).to_le_bytes());
@@ -672,17 +844,29 @@ fn build_elf(target: AotTarget, code: &mut Code, data_label: u32) -> Vec<u8> {
         out[b + 40..b + 48].copy_from_slice(&memsz.to_le_bytes());
         out[b + 48..b + 56].copy_from_slice(&(align as u64).to_le_bytes());
     };
-    phdr(&mut out, 0, 5, 0, code_end as u64, code_end as u64); // R+X
-    phdr(&mut out, 1, 6, data_offset as u64, 8, align as u64); // R+W
+    if dynamic {
+        let interp_len = match target {
+            AotTarget::X86_64 => 28u64,
+            AotTarget::AArch64 => 27u64,
+        };
+        phdr(&mut out, 0, 3, 4, interp_off as u64, interp_len, interp_len); // PT_INTERP
+        phdr(&mut out, 1, 1, 5, 0, dyn_end as u64, dyn_end as u64); // PT_LOAD R+X
+        phdr(&mut out, 2, 2, 6, dynamic_off as u64, 11 * 16, 11 * 16); // PT_DYNAMIC
+        phdr(&mut out, 3, 1, 6, data_offset as u64, 8, align as u64); // PT_LOAD R+W
+    } else {
+        phdr(&mut out, 0, 1, 5, 0, code_end as u64, code_end as u64); // R+X
+        phdr(&mut out, 1, 1, 6, data_offset as u64, 8, align as u64); // R+W
+    }
     out.extend_from_slice(&code.bytes);
+    out.extend_from_slice(&dyn_area);
     out.resize(data_offset, 0);
     out.extend_from_slice(&[0u8; 8]); // heap-end cell, set by _start
     out
 }
 
-/// Compile a verified program to a static native ELF executable.
-/// Covers all 98 opcodes on both targets; fails only if the program
-/// itself does not verify.
+/// Compile a verified program to a native ELF executable (static,
+/// or dynamic when the program uses FFI). Covers all 112 opcodes on
+/// both targets; fails only if the program itself does not verify.
 pub fn compile_aot(prog: &Program, target: AotTarget) -> Result<Vec<u8>, String> {
     let plan = build_plan(prog, target)?;
     match target {
@@ -737,7 +921,12 @@ mod x86 {
         }
         cx.emit_stubs();
         cx.pool.append_strings(&mut cx.code);
-        build_elf(AotTarget::X86_64, &mut cx.code, cx.data_label)
+        build_elf(
+            AotTarget::X86_64,
+            &mut cx.code,
+            cx.data_label,
+            plan.needs_ffi,
+        )
     }
 
     struct Cx<'a> {
@@ -773,6 +962,9 @@ mod x86 {
             let print_bool = code.label();
             let data_label = code.label();
             let rt = code.label();
+            if plan.needs_ffi {
+                code.code_offset = DYN_CODE_OFFSET;
+            }
             Cx {
                 prog,
                 plan,
@@ -1101,12 +1293,41 @@ mod x86 {
             self.modrm(0, RCX, RBP);
             self.code.fixup(self.data_label, FixKind::X86Rel32);
             self.code.emit_u32(0); // mov [rip+heap_end], rcx
+            self.emit_globals_init();
             self.xor_rr(RDI, RDI); // no argument list for main
+            self.xor_rr(RSI, RSI); // no captures for main
             let main = self.main_label();
             self.call(main);
             self.xor_rr(RDI, RDI);
             self.mov_imm64(RAX, 60); // exit(0)
             self.code.emit(&[0x0f, 0x05]);
+        }
+
+        /// Initialize module globals in the data page (Phase 7).
+        fn emit_globals_init(&mut self) {
+            if self.prog.globals.is_empty() {
+                return;
+            }
+            self.lea_label(RAX, self.data_label);
+            for (i, g) in self.prog.globals.iter().enumerate() {
+                let off = GLOBALS_OFF + (i as i32) * 16;
+                match g.lane {
+                    crate::Lane::Str => {
+                        let bytes = self.prog.strings[g.init_str_idx as usize].clone();
+                        let label = self.pool.blob(&mut self.code, &bytes);
+                        self.lea_label(RCX, label);
+                        self.store_base_disp(RCX, RAX, off);
+                        self.mov_imm64(RCX, bytes.len() as u64);
+                        self.store_base_disp(RCX, RAX, off + 8);
+                    }
+                    _ => {
+                        self.mov_imm64(RCX, g.init_bits);
+                        self.store_base_disp(RCX, RAX, off);
+                        self.xor_rr(RCX, RCX);
+                        self.store_base_disp(RCX, RAX, off + 8);
+                    }
+                }
+            }
         }
 
         fn emit_helpers(&mut self) {
@@ -1345,7 +1566,8 @@ mod x86 {
             self.sub_imm(RSP, frame_size);
             self.mov_rr(RBX, RSP);
             self.store_off(RDI, 0);
-            // Zero the validity bytes: rep stosb
+            self.store_off(RSI, 8); // capture list pointer
+                                    // Zero the validity bytes: rep stosb
             let valid_base = 16 + (self.seg(seg).len() * 16) as i32;
             self.rex(true, false, false, false);
             self.code.emit(&[0x8d]);
@@ -1483,6 +1705,7 @@ mod x86 {
                     } else {
                         self.load_operand(RDI, seg, pc, f.a);
                     }
+                    self.xor_rr(RSI, RSI); // plain calls have no captures
                     self.inc_reg(13);
                     let _ = entry;
                     let target = self.seg_entry_labels[f.imm as usize];
@@ -1494,6 +1717,232 @@ mod x86 {
                     self.load_operand(RAX, seg, pc, f.a);
                     self.load_operand_len(RDX, seg, f.a);
                     self.jmp(epilogue);
+                }
+                // Phase 7 inline ops (x86_64).
+                Op::Capture => {
+                    // cmp qword [rbx+8], 0 ; je fail
+                    self.rex(true, false, false, false);
+                    self.code.emit(&[0x83, 0x7b, 8, 0]);
+                    let stub = self.frame_fail(pc, "capture not supplied");
+                    self.jcc(CC_E, stub);
+                    self.load_off(RAX, 8);
+                    self.load_base_disp(RCX, RAX, f.imm * 16);
+                    self.load_base_disp(RDX, RAX, f.imm * 16 + 8);
+                    self.store_result2(seg, pc, RCX, RDX);
+                }
+                Op::ClosureNew => {
+                    let ncapt = self.prog.functions[f.imm as usize].captures.len();
+                    if ncapt > 0 {
+                        self.check_valid(seg, pc, f.a);
+                    }
+                    self.mov_imm64(RDI, (16 + ncapt * 16) as u64);
+                    self.call(self.alloc);
+                    let off = self.seg(seg).slot_off(pc);
+                    self.store_off(RAX, off);
+                    self.store_imm_off(off + 8, ncapt as i32);
+                    self.set_valid(seg, pc);
+                    self.mov_imm64(RCX, f.imm as u64);
+                    self.store_base_disp(RCX, RAX, 0);
+                    self.mov_imm64(RCX, ncapt as u64);
+                    self.store_base_disp(RCX, RAX, 8);
+                    if ncapt > 0 {
+                        let aoff = self.seg(seg).slot_off(f.a as usize);
+                        self.load_off(RSI, aoff); // capture list
+                        for i in 0..ncapt as i32 {
+                            self.load_base_disp(RCX, RSI, i * 16);
+                            self.load_base_disp(RDX, RSI, i * 16 + 8);
+                            self.store_base_disp(RCX, RAX, 16 + i * 16);
+                            self.store_base_disp(RDX, RAX, 16 + i * 16 + 8);
+                        }
+                    }
+                }
+                Op::CallClosure => {
+                    self.check_valid(seg, pc, f.a);
+                    self.check_valid(seg, pc, f.b);
+                    self.cmp_imm(13, self.prog.max_call_depth as i32);
+                    let stub = self.frame_fail(
+                        pc,
+                        &format!(
+                            "call depth limit exceeded (max_call_depth={}) calling closure",
+                            self.prog.max_call_depth
+                        ),
+                    );
+                    self.jcc(CC_AE, stub);
+                    self.inc_reg(14);
+                    self.cmp_imm(14, self.prog.call_budget as i32);
+                    let stub = self.frame_fail(
+                        pc,
+                        &format!(
+                            "call budget exceeded (call_budget={}) calling closure",
+                            self.prog.call_budget
+                        ),
+                    );
+                    self.jcc(CC_A, stub);
+                    // Argument list with the single i64 argument.
+                    self.mov_imm64(RDI, 128);
+                    self.call(self.alloc);
+                    let boff = self.seg(seg).slot_off(f.b as usize);
+                    self.load_off(RCX, boff);
+                    self.store_base_disp(RCX, RAX, 0);
+                    self.xor_rr(RCX, RCX);
+                    self.store_base_disp(RCX, RAX, 8);
+                    // Park closure ptr / arg ptr in the result slot
+                    // (rbx survives the call; registers do not).
+                    let off = self.seg(seg).slot_off(pc);
+                    let aoff = self.seg(seg).slot_off(f.a as usize);
+                    self.load_off(RCX, aoff);
+                    self.store_off(RCX, off);
+                    self.store_off(RAX, off + 8);
+                    self.set_valid(seg, pc);
+                    // Dispatch on the closure's function index.
+                    self.load_off(RAX, off);
+                    self.load_base_disp(RCX, RAX, 0);
+                    let done = self.code.label();
+                    for (fi, func) in self.prog.functions.iter().enumerate() {
+                        if func.params != [crate::Lane::I64] || func.ret != crate::Lane::I64 {
+                            continue;
+                        }
+                        let next = self.code.label();
+                        self.cmp_imm(RCX, fi as i32);
+                        self.jcc(CC_NE, next);
+                        self.load_off(RDI, off + 8);
+                        self.load_off(RSI, off);
+                        self.add_imm(RSI, 16); // captures follow the header
+                        self.inc_reg(13);
+                        let target = self.seg_entry_labels[fi];
+                        self.call(target);
+                        self.dec_reg(13);
+                        self.jmp(done);
+                        self.code.place(next);
+                    }
+                    let stub = self.frame_fail(pc, "invalid closure value");
+                    self.jmp(stub);
+                    self.code.place(done);
+                    self.store_result2(seg, pc, RAX, RDX);
+                }
+                Op::GlobalGet => {
+                    self.lea_label(RAX, self.data_label);
+                    let off = GLOBALS_OFF + f.imm * 16;
+                    self.load_base_disp(RCX, RAX, off);
+                    self.load_base_disp(RDX, RAX, off + 8);
+                    self.store_result2(seg, pc, RCX, RDX);
+                }
+                Op::GlobalSet => {
+                    self.check_valid(seg, pc, f.a);
+                    let aoff = self.seg(seg).slot_off(f.a as usize);
+                    self.load_off(RCX, aoff);
+                    self.load_off(RDX, aoff + 8);
+                    self.lea_label(RAX, self.data_label);
+                    let off = GLOBALS_OFF + f.imm * 16;
+                    self.store_base_disp(RCX, RAX, off);
+                    self.store_base_disp(RDX, RAX, off + 8);
+                    self.store_result2(seg, pc, RCX, RDX);
+                }
+                Op::ResultOk | Op::ResultErr => {
+                    self.check_valid(seg, pc, f.a);
+                    self.mov_imm64(RDI, 32);
+                    self.call(self.alloc);
+                    let off = self.seg(seg).slot_off(pc);
+                    self.store_off(RAX, off);
+                    self.store_imm_off(off + 8, 0);
+                    self.set_valid(seg, pc);
+                    let aoff = self.seg(seg).slot_off(f.a as usize);
+                    if f.op == Op::ResultOk {
+                        self.mov_imm64(RCX, 1);
+                        self.store_base_disp(RCX, RAX, 0);
+                        self.load_off(RCX, aoff);
+                        self.store_base_disp(RCX, RAX, 8);
+                        self.xor_rr(RCX, RCX);
+                        self.store_base_disp(RCX, RAX, 16);
+                        self.store_base_disp(RCX, RAX, 24);
+                    } else {
+                        self.xor_rr(RCX, RCX);
+                        self.store_base_disp(RCX, RAX, 0);
+                        self.store_base_disp(RCX, RAX, 8);
+                        self.load_off(RCX, aoff);
+                        self.load_off(RDX, aoff + 8);
+                        self.store_base_disp(RCX, RAX, 16);
+                        self.store_base_disp(RDX, RAX, 24);
+                    }
+                }
+                Op::ResultIsOk => {
+                    self.load_operand(RAX, seg, pc, f.a);
+                    self.load_base_disp(RCX, RAX, 0);
+                    self.store_result(seg, pc, RCX);
+                }
+                Op::ResultUnwrap => {
+                    self.load_operand(RAX, seg, pc, f.a);
+                    self.load_base_disp(RCX, RAX, 0);
+                    self.test_rr(RCX, RCX);
+                    let ok = self.code.label();
+                    self.jcc(CC_NE, ok);
+                    // Err: print prefix + message + newline, exit 1.
+                    self.load_base_disp(8, RAX, 16);
+                    self.load_base_disp(9, RAX, 24);
+                    let prefix = format!("pmd runtime error: frame {pc}: result_unwrap on Err: ");
+                    let label = self.pool.blob(&mut self.code, prefix.as_bytes());
+                    self.lea_label(RSI, label);
+                    self.mov_imm64(RDX, prefix.len() as u64);
+                    self.mov_imm64(RDI, 2);
+                    self.call(self.write_all);
+                    self.mov_rr(RSI, 8);
+                    self.mov_rr(RDX, 9);
+                    self.mov_imm64(RDI, 2);
+                    self.call(self.write_all);
+                    let nl = self.pool.blob(&mut self.code, b"\n");
+                    self.lea_label(RSI, nl);
+                    self.mov_imm64(RDX, 1);
+                    self.mov_imm64(RDI, 2);
+                    self.call(self.write_all);
+                    self.jmp(self.exit_fail);
+                    self.code.place(ok);
+                    self.load_base_disp(RCX, RAX, 8);
+                    self.store_result(seg, pc, RCX);
+                }
+                Op::ResultTry => {
+                    self.load_operand(RAX, seg, pc, f.a);
+                    self.load_base_disp(RCX, RAX, 0);
+                    self.test_rr(RCX, RCX);
+                    let ok = self.code.label();
+                    self.jcc(CC_NE, ok);
+                    self.xor_rr(RDX, RDX);
+                    self.jmp(epilogue); // return the Err result as-is
+                    self.code.place(ok);
+                    self.load_base_disp(RCX, RAX, 8);
+                    self.store_result(seg, pc, RCX);
+                }
+                Op::ResultUnwrapOr => {
+                    self.check_valid(seg, pc, f.b);
+                    self.load_operand(RAX, seg, pc, f.a);
+                    self.load_base_disp(RCX, RAX, 0);
+                    self.test_rr(RCX, RCX);
+                    let use_default = self.code.label();
+                    self.jcc(CC_E, use_default);
+                    self.load_base_disp(RCX, RAX, 8);
+                    let done = self.code.label();
+                    self.jmp(done);
+                    self.code.place(use_default);
+                    let boff = self.seg(seg).slot_off(f.b as usize);
+                    self.load_off(RCX, boff);
+                    self.code.place(done);
+                    self.store_result(seg, pc, RCX);
+                }
+                Op::ResultErrMsg => {
+                    self.load_operand(RAX, seg, pc, f.a);
+                    self.load_base_disp(RCX, RAX, 0);
+                    self.test_rr(RCX, RCX);
+                    let empty = self.code.label();
+                    self.jcc(CC_NE, empty);
+                    self.load_base_disp(RCX, RAX, 16);
+                    self.load_base_disp(RDX, RAX, 24);
+                    let done = self.code.label();
+                    self.jmp(done);
+                    self.code.place(empty);
+                    let label = self.pool.blob(&mut self.code, b"");
+                    self.lea_label(RCX, label);
+                    self.xor_rr(RDX, RDX);
+                    self.code.place(done);
+                    self.store_result2(seg, pc, RCX, RDX);
                 }
                 Op::AddF | Op::SubF | Op::MulF | Op::DivF => {
                     let opcode = match f.op {
@@ -1764,6 +2213,7 @@ mod x86 {
         fn emit_rt_call(&mut self, seg: usize, pc: usize) {
             let f = self.prog.frames[pc];
             let (use_a, use_b, use_c) = rt_operand_fields(f.op);
+            let use_a = use_a && f.a >= 0;
             if use_a {
                 self.check_valid(seg, pc, f.a);
             }
@@ -1803,7 +2253,10 @@ mod x86 {
             }
             // ctx[9..11] = constant pool pointer/length (const_str /
             // const_bytes only)
-            if matches!(f.op, Op::ConstStr | Op::ConstBytes) {
+            if matches!(
+                f.op,
+                Op::ConstStr | Op::ConstBytes | Op::FfiCallI64 | Op::FfiCallStr
+            ) {
                 let bytes = self.prog.strings[f.imm as usize].clone();
                 let label = self.pool.blob(&mut self.code, &bytes);
                 self.lea_label(RCX, label);
@@ -1814,6 +2267,23 @@ mod x86 {
                 self.xor_rr(RCX, RCX);
                 self.store_base_disp(RCX, RAX, 72);
                 self.store_base_disp(RCX, RAX, 80);
+            }
+            // ctx[11..14] = dlopen/dlsym/dlerror from the GOT (FFI
+            // dynamic binaries only; zero in static binaries).
+            if matches!(f.op, Op::FfiCallI64 | Op::FfiCallStr) {
+                for (ctx_off, got_off) in [
+                    (88, GOT_DLOPEN_OFF),
+                    (96, GOT_DLSYM_OFF),
+                    (104, GOT_DLERROR_OFF),
+                ] {
+                    self.load_base_disp(RCX, RAX, got_off);
+                    self.store_base_disp(RCX, RAX, ctx_off);
+                }
+            } else {
+                self.xor_rr(RCX, RCX);
+                self.store_base_disp(RCX, RAX, 88);
+                self.store_base_disp(RCX, RAX, 96);
+                self.store_base_disp(RCX, RAX, 104);
             }
             // pmd_rt(ctx). The runtime is compiled code expecting
             // SysV stack alignment; segment frames keep rsp at
@@ -2292,7 +2762,12 @@ mod arm {
         }
         cx.emit_stubs();
         cx.pool.append_strings(&mut cx.code);
-        build_elf(AotTarget::AArch64, &mut cx.code, cx.data_label)
+        build_elf(
+            AotTarget::AArch64,
+            &mut cx.code,
+            cx.data_label,
+            plan.needs_ffi,
+        )
     }
 
     struct Cx<'a> {
@@ -2328,6 +2803,9 @@ mod arm {
             let print_bool = code.label();
             let data_label = code.label();
             let rt = code.label();
+            if plan.needs_ffi {
+                code.code_offset = DYN_CODE_OFFSET;
+            }
             Cx {
                 prog,
                 plan,
@@ -2607,12 +3085,40 @@ mod arm {
             self.mov_reg(24, 0); // heap bump pointer
             self.mov_imm(25, HEAP_SIZE);
             self.add_reg(25, 25, 0); // heap end
+            self.emit_globals_init();
             self.mov_imm(0, 0); // no argument list for main
+            self.mov_imm(1, 0); // no captures for main
             let main = self.seg_entry_labels[self.plan.segments.len() - 1];
             self.bl(main);
             self.mov_imm(0, 0);
             self.mov_imm(8, 93); // exit
             self.svc();
+        }
+
+        /// Initialize module globals in the data page (Phase 7).
+        fn emit_globals_init(&mut self) {
+            if self.prog.globals.is_empty() {
+                return;
+            }
+            self.adrp_add(9, self.data_label);
+            for (i, g) in self.prog.globals.iter().enumerate() {
+                let off = GLOBALS_OFF + (i as i32) * 16;
+                match g.lane {
+                    crate::Lane::Str => {
+                        let bytes = self.prog.strings[g.init_str_idx as usize].clone();
+                        let label = self.pool.blob(&mut self.code, &bytes);
+                        self.adrp_add(10, label);
+                        self.str_off(10, 9, off);
+                        self.mov_imm(10, bytes.len() as u64);
+                        self.str_off(10, 9, off + 8);
+                    }
+                    _ => {
+                        self.mov_imm(10, g.init_bits);
+                        self.str_off(10, 9, off);
+                        self.str_off(XZR, 9, off + 8);
+                    }
+                }
+            }
         }
 
         fn emit_helpers(&mut self) {
@@ -2852,6 +3358,7 @@ mod arm {
             self.sub_imm(SP, SP, frame_size);
             self.add_imm(19, SP, 0); // mov x19,sp
             self.str_off(0, 19, 0); // argument list pointer
+            self.str_off(1, 19, 8); // capture list pointer
                                     // Zero the validity bytes.
             let valid_base = 16 + (self.seg(seg).len() * 16) as i64;
             self.add_imm(0, 19, valid_base);
@@ -2991,6 +3498,7 @@ mod arm {
                     } else {
                         self.load_operand(0, seg, pc, f.a);
                     }
+                    self.mov_imm(1, 0); // plain calls have no captures
                     self.add_imm(22, 22, 1);
                     let target = self.seg_entry_labels[f.imm as usize];
                     self.bl(target);
@@ -3001,6 +3509,221 @@ mod arm {
                     self.load_operand(0, seg, pc, f.a);
                     self.load_operand_len(1, seg, f.a);
                     self.b(epilogue);
+                }
+                // Phase 7 inline ops (AArch64).
+                Op::Capture => {
+                    self.load_off(0, 8);
+                    let stub = self.frame_fail(pc, "capture not supplied");
+                    self.cbz(0, stub);
+                    self.ldr_off(2, 0, f.imm * 16);
+                    self.ldr_off(3, 0, f.imm * 16 + 8);
+                    self.store_result2(seg, pc, 2, 3);
+                }
+                Op::ClosureNew => {
+                    let ncapt = self.prog.functions[f.imm as usize].captures.len();
+                    if ncapt > 0 {
+                        self.check_valid(seg, pc, f.a);
+                    }
+                    self.mov_imm(0, (16 + ncapt * 16) as u64);
+                    self.bl(self.alloc);
+                    self.mov_reg(11, 0);
+                    let off = self.seg(seg).slot_off(pc);
+                    self.store_off(11, off);
+                    self.mov_imm(2, ncapt as u64);
+                    self.store_off(2, off + 8);
+                    self.set_valid(seg, pc);
+                    self.mov_imm(2, f.imm as u64);
+                    self.str_off(2, 11, 0);
+                    self.mov_imm(2, ncapt as u64);
+                    self.str_off(2, 11, 8);
+                    if ncapt > 0 {
+                        let aoff = self.seg(seg).slot_off(f.a as usize);
+                        self.load_off(12, aoff);
+                        for i in 0..ncapt as i32 {
+                            self.ldr_off(2, 12, i * 16);
+                            self.ldr_off(3, 12, i * 16 + 8);
+                            self.str_off(2, 11, 16 + i * 16);
+                            self.str_off(3, 11, 16 + i * 16 + 8);
+                        }
+                    }
+                }
+                Op::CallClosure => {
+                    self.check_valid(seg, pc, f.a);
+                    self.check_valid(seg, pc, f.b);
+                    self.cmp_imm(22, self.prog.max_call_depth as i64);
+                    let stub = self.frame_fail(
+                        pc,
+                        &format!(
+                            "call depth limit exceeded (max_call_depth={}) calling closure",
+                            self.prog.max_call_depth
+                        ),
+                    );
+                    self.bcond(HS, stub);
+                    self.add_imm(23, 23, 1);
+                    self.cmp_imm(23, self.prog.call_budget as i64);
+                    let stub = self.frame_fail(
+                        pc,
+                        &format!(
+                            "call budget exceeded (call_budget={}) calling closure",
+                            self.prog.call_budget
+                        ),
+                    );
+                    self.bcond(HI, stub);
+                    self.mov_imm(0, 128);
+                    self.bl(self.alloc);
+                    self.mov_reg(11, 0);
+                    let boff = self.seg(seg).slot_off(f.b as usize);
+                    self.load_off(2, boff);
+                    self.str_off(2, 11, 0);
+                    self.str_off(XZR, 11, 8);
+                    let off = self.seg(seg).slot_off(pc);
+                    let aoff = self.seg(seg).slot_off(f.a as usize);
+                    self.load_off(2, aoff);
+                    self.store_off(2, off);
+                    self.store_off(11, off + 8);
+                    self.set_valid(seg, pc);
+                    self.load_off(0, off);
+                    self.ldr_off(2, 0, 0);
+                    let done = self.code.label();
+                    for (fi, func) in self.prog.functions.iter().enumerate() {
+                        if func.params != [crate::Lane::I64] || func.ret != crate::Lane::I64 {
+                            continue;
+                        }
+                        let next = self.code.label();
+                        self.cmp_imm(2, fi as i64);
+                        self.bcond(NE, next);
+                        self.load_off(0, off + 8);
+                        self.load_off(1, off);
+                        self.add_imm(1, 1, 16);
+                        self.add_imm(22, 22, 1);
+                        let target = self.seg_entry_labels[fi];
+                        self.bl(target);
+                        self.sub_imm(22, 22, 1);
+                        self.b(done);
+                        self.code.place(next);
+                    }
+                    let stub = self.frame_fail(pc, "invalid closure value");
+                    self.b(stub);
+                    self.code.place(done);
+                    self.store_result2(seg, pc, 0, 1);
+                }
+                Op::GlobalGet => {
+                    self.adrp_add(9, self.data_label);
+                    let off = GLOBALS_OFF + f.imm * 16;
+                    self.ldr_off(2, 9, off);
+                    self.ldr_off(3, 9, off + 8);
+                    self.store_result2(seg, pc, 2, 3);
+                }
+                Op::GlobalSet => {
+                    self.check_valid(seg, pc, f.a);
+                    let aoff = self.seg(seg).slot_off(f.a as usize);
+                    self.load_off(2, aoff);
+                    self.load_off(3, aoff + 8);
+                    self.adrp_add(9, self.data_label);
+                    let off = GLOBALS_OFF + f.imm * 16;
+                    self.str_off(2, 9, off);
+                    self.str_off(3, 9, off + 8);
+                    self.store_result2(seg, pc, 2, 3);
+                }
+                Op::ResultOk | Op::ResultErr => {
+                    self.check_valid(seg, pc, f.a);
+                    self.mov_imm(0, 32);
+                    self.bl(self.alloc);
+                    self.mov_reg(11, 0);
+                    let off = self.seg(seg).slot_off(pc);
+                    self.store_off(11, off);
+                    self.store_off(XZR, off + 8);
+                    self.set_valid(seg, pc);
+                    let aoff = self.seg(seg).slot_off(f.a as usize);
+                    if f.op == Op::ResultOk {
+                        self.mov_imm(2, 1);
+                        self.str_off(2, 11, 0);
+                        self.load_off(2, aoff);
+                        self.str_off(2, 11, 8);
+                        self.str_off(XZR, 11, 16);
+                        self.str_off(XZR, 11, 24);
+                    } else {
+                        self.str_off(XZR, 11, 0);
+                        self.str_off(XZR, 11, 8);
+                        self.load_off(2, aoff);
+                        self.load_off(3, aoff + 8);
+                        self.str_off(2, 11, 16);
+                        self.str_off(3, 11, 24);
+                    }
+                }
+                Op::ResultIsOk => {
+                    self.load_operand(0, seg, pc, f.a);
+                    self.ldr_off(2, 0, 0);
+                    self.store_result(seg, pc, 2);
+                }
+                Op::ResultUnwrap => {
+                    self.load_operand(0, seg, pc, f.a);
+                    self.ldr_off(2, 0, 0);
+                    let ok = self.code.label();
+                    self.cbnz(2, ok);
+                    self.ldr_off(11, 0, 16);
+                    self.ldr_off(12, 0, 24);
+                    let prefix = format!("pmd runtime error: frame {pc}: result_unwrap on Err: ");
+                    let label = self.pool.blob(&mut self.code, prefix.as_bytes());
+                    self.adrp_add(1, label);
+                    self.mov_imm(2, prefix.len() as u64);
+                    self.mov_imm(0, 2);
+                    self.bl(self.write_all);
+                    self.mov_reg(1, 11);
+                    self.mov_reg(2, 12);
+                    self.mov_imm(0, 2);
+                    self.bl(self.write_all);
+                    let nl = self.pool.blob(&mut self.code, b"\n");
+                    self.adrp_add(1, nl);
+                    self.mov_imm(2, 1);
+                    self.mov_imm(0, 2);
+                    self.bl(self.write_all);
+                    self.b(self.exit_fail);
+                    self.code.place(ok);
+                    self.ldr_off(2, 0, 8);
+                    self.store_result(seg, pc, 2);
+                }
+                Op::ResultTry => {
+                    self.load_operand(0, seg, pc, f.a);
+                    self.ldr_off(2, 0, 0);
+                    let ok = self.code.label();
+                    self.cbnz(2, ok);
+                    self.mov_imm(1, 0);
+                    self.b(epilogue);
+                    self.code.place(ok);
+                    self.ldr_off(2, 0, 8);
+                    self.store_result(seg, pc, 2);
+                }
+                Op::ResultUnwrapOr => {
+                    self.check_valid(seg, pc, f.b);
+                    self.load_operand(0, seg, pc, f.a);
+                    self.ldr_off(2, 0, 0);
+                    let use_default = self.code.label();
+                    self.cbz(2, use_default);
+                    self.ldr_off(2, 0, 8);
+                    let done = self.code.label();
+                    self.b(done);
+                    self.code.place(use_default);
+                    let boff = self.seg(seg).slot_off(f.b as usize);
+                    self.load_off(2, boff);
+                    self.code.place(done);
+                    self.store_result(seg, pc, 2);
+                }
+                Op::ResultErrMsg => {
+                    self.load_operand(0, seg, pc, f.a);
+                    self.ldr_off(2, 0, 0);
+                    let empty = self.code.label();
+                    self.cbnz(2, empty);
+                    self.ldr_off(2, 0, 16);
+                    self.ldr_off(3, 0, 24);
+                    let done = self.code.label();
+                    self.b(done);
+                    self.code.place(empty);
+                    let label = self.pool.blob(&mut self.code, b"");
+                    self.adrp_add(2, label);
+                    self.mov_imm(3, 0);
+                    self.code.place(done);
+                    self.store_result2(seg, pc, 2, 3);
                 }
                 Op::AddF | Op::SubF | Op::MulF | Op::DivF => {
                     if lane == Lane::F64 {
@@ -3284,6 +4007,7 @@ mod arm {
         fn emit_rt_call(&mut self, seg: usize, pc: usize) {
             let f = self.prog.frames[pc];
             let (use_a, use_b, use_c) = rt_operand_fields(f.op);
+            let use_a = use_a && f.a >= 0;
             if use_a {
                 self.check_valid(seg, pc, f.a);
             }
@@ -3316,7 +4040,10 @@ mod arm {
             }
             // ctx[9..11] = constant pool pointer/length (const_str /
             // const_bytes only)
-            if matches!(f.op, Op::ConstStr | Op::ConstBytes) {
+            if matches!(
+                f.op,
+                Op::ConstStr | Op::ConstBytes | Op::FfiCallI64 | Op::FfiCallStr
+            ) {
                 let bytes = self.prog.strings[f.imm as usize].clone();
                 let label = self.pool.blob(&mut self.code, &bytes);
                 self.adrp_add(10, label);
@@ -3327,6 +4054,20 @@ mod arm {
                 self.mov_imm(10, 0);
                 self.str_off(10, 9, 72);
                 self.str_off(10, 9, 80);
+            }
+            if matches!(f.op, Op::FfiCallI64 | Op::FfiCallStr) {
+                for (ctx_off, got_off) in [
+                    (88, GOT_DLOPEN_OFF),
+                    (96, GOT_DLSYM_OFF),
+                    (104, GOT_DLERROR_OFF),
+                ] {
+                    self.ldr_off(10, 9, got_off);
+                    self.str_off(10, 9, ctx_off);
+                }
+            } else {
+                self.str_off(XZR, 9, 88);
+                self.str_off(XZR, 9, 96);
+                self.str_off(XZR, 9, 104);
             }
             // pmd_rt(ctx); reload the heap cursor afterwards.
             self.mov_reg(0, 9);

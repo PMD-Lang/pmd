@@ -20,7 +20,11 @@
 //! 98 opcodes compile to native code on x86_64 and AArch64, with the
 //! 50 host-operation opcodes (strings/bytes, JSON, file/time/random,
 //! `print_str`, routing helpers) calling an embedded native runtime
-//! library (see `aot` and `runtime/pmd_rt.rs`). See SPEC.md.
+//! library (see `aot` and `runtime/pmd_rt.rs`). Phase 7 adds closures
+//! with captures, module globals/constants, structured `result_i64`
+//! error handling with `result_try` propagation, and capability-gated
+//! C-ABI FFI (`ffi` capability); the HTTP runtime gains keep-alive,
+//! custom handler headers, chunked bodies, and gzip. See SPEC.md.
 
 pub mod aot;
 #[path = "fmt.rs"]
@@ -43,9 +47,12 @@ use std::fmt;
 pub const MAGIC: &[u8; 4] = b"PMDC";
 pub const VERSION_MAJOR: u16 = 1;
 /// Format 1.1 adds a string pool, a function table, and call limits in
-/// previously reserved header fields. Decoders accept 1.0 and 1.1; a 1.0
-/// body is a valid 1.1 body with empty pools.
-pub const VERSION_MINOR: u16 = 1;
+/// previously reserved header fields. Format 1.2 (Phase 7) uses the
+/// function-descriptor reserved bytes for capture lanes, adds a globals
+/// table (count in the last header field), and new opcodes/lanes.
+/// Decoders accept 1.0, 1.1, and 1.2; older bodies decode with empty
+/// captures/globals.
+pub const VERSION_MINOR: u16 = 2;
 pub const HEADER_LEN: usize = 64;
 pub const FRAME_LEN: usize = 16;
 
@@ -58,6 +65,9 @@ pub const MAX_STRING_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_ARRAY_ELEMENTS: usize = 1_000_000;
 pub const MAX_ARENA_ELEMENTS: u64 = 16_777_216;
 pub const MAX_JSON_DEPTH: usize = 128;
+pub const MAX_CAPTURES: usize = 8;
+pub const MAX_GLOBALS: usize = 128;
+pub const MAX_FFI_ARGS: usize = 4;
 
 pub mod cap {
     pub const STDIO: u64 = 1 << 0;
@@ -66,7 +76,9 @@ pub mod cap {
     pub const NET: u64 = 1 << 3;
     pub const CLOCK: u64 = 1 << 4;
     pub const RANDOM: u64 = 1 << 5;
-    pub const ALL: u64 = STDIO | FS_READ | FS_WRITE | NET | CLOCK | RANDOM;
+    /// C-ABI FFI: full native-code trust boundary (dlopen/dlsym).
+    pub const FFI: u64 = 1 << 6;
+    pub const ALL: u64 = STDIO | FS_READ | FS_WRITE | NET | CLOCK | RANDOM | FFI;
 
     pub fn parse(name: &str) -> Option<u64> {
         match name {
@@ -76,6 +88,7 @@ pub mod cap {
             "net" => Some(NET),
             "clock" => Some(CLOCK),
             "random" => Some(RANDOM),
+            "ffi" => Some(FFI),
             _ => None,
         }
     }
@@ -100,6 +113,9 @@ pub mod cap {
         if mask & RANDOM != 0 {
             out.push("random");
         }
+        if mask & FFI != 0 {
+            out.push("ffi");
+        }
         out
     }
 }
@@ -118,6 +134,12 @@ pub enum Lane {
     Json,
     /// A call argument list built by `arg` / `arg_push` (max 8 entries).
     Args,
+    /// A closure value: a function `fn(i64) -> i64` plus captured
+    /// values (Phase 7). The fixed signature is what makes closures
+    /// passable as parameters/returns with static verification.
+    Closure,
+    /// Structured error value: `Ok(i64)` or `Err(str)` (Phase 7).
+    ResultI64,
 }
 
 impl Lane {
@@ -134,6 +156,8 @@ impl Lane {
             Lane::ArrF64 => 8,
             Lane::Json => 9,
             Lane::Args => 10,
+            Lane::Closure => 11,
+            Lane::ResultI64 => 12,
         }
     }
     pub fn from_code(c: u8) -> Option<Lane> {
@@ -149,6 +173,8 @@ impl Lane {
             8 => Some(Lane::ArrF64),
             9 => Some(Lane::Json),
             10 => Some(Lane::Args),
+            11 => Some(Lane::Closure),
+            12 => Some(Lane::ResultI64),
             _ => None,
         }
     }
@@ -165,6 +191,8 @@ impl Lane {
             Lane::ArrF64 => "arr_f64",
             Lane::Json => "json",
             Lane::Args => "args",
+            Lane::Closure => "closure",
+            Lane::ResultI64 => "result_i64",
         }
     }
     /// Lane names accepted in `fn` signatures in the assembler.
@@ -180,6 +208,8 @@ impl Lane {
             "arr_i64" => Some(Lane::ArrI64),
             "arr_f64" => Some(Lane::ArrF64),
             "json" => Some(Lane::Json),
+            "closure" => Some(Lane::Closure),
+            "result_i64" => Some(Lane::ResultI64),
             _ => None,
         }
     }
@@ -303,6 +333,21 @@ pub enum Op {
     StrEndsWith,
     StrIndexOf,
     JsonValid,
+    // Phase 7: closures / globals / result / FFI
+    ClosureNew,
+    Capture,
+    CallClosure,
+    GlobalGet,
+    GlobalSet,
+    ResultOk,
+    ResultErr,
+    ResultIsOk,
+    ResultUnwrap,
+    ResultUnwrapOr,
+    ResultErrMsg,
+    ResultTry,
+    FfiCallI64,
+    FfiCallStr,
 }
 
 impl Op {
@@ -405,6 +450,20 @@ impl Op {
         Op::StrEndsWith,
         Op::StrIndexOf,
         Op::JsonValid,
+        Op::ClosureNew,
+        Op::Capture,
+        Op::CallClosure,
+        Op::GlobalGet,
+        Op::GlobalSet,
+        Op::ResultOk,
+        Op::ResultErr,
+        Op::ResultIsOk,
+        Op::ResultUnwrap,
+        Op::ResultUnwrapOr,
+        Op::ResultErrMsg,
+        Op::ResultTry,
+        Op::FfiCallI64,
+        Op::FfiCallStr,
     ];
 
     pub fn code(self) -> u8 {
@@ -507,6 +566,20 @@ impl Op {
             Op::StrEndsWith => 0xc2,
             Op::StrIndexOf => 0xc3,
             Op::JsonValid => 0xc4,
+            Op::ClosureNew => 0xc5,
+            Op::Capture => 0xc6,
+            Op::CallClosure => 0xc7,
+            Op::GlobalGet => 0xc8,
+            Op::GlobalSet => 0xc9,
+            Op::ResultOk => 0xca,
+            Op::ResultErr => 0xcb,
+            Op::ResultIsOk => 0xcc,
+            Op::ResultUnwrap => 0xcd,
+            Op::ResultUnwrapOr => 0xce,
+            Op::ResultErrMsg => 0xcf,
+            Op::ResultTry => 0xd0,
+            Op::FfiCallI64 => 0xd1,
+            Op::FfiCallStr => 0xd2,
         }
     }
     pub fn from_code(c: u8) -> Option<Op> {
@@ -612,6 +685,20 @@ impl Op {
             Op::StrEndsWith => "str_ends_with",
             Op::StrIndexOf => "str_index_of",
             Op::JsonValid => "json_valid",
+            Op::ClosureNew => "closure_new",
+            Op::Capture => "capture",
+            Op::CallClosure => "call_closure",
+            Op::GlobalGet => "global_get",
+            Op::GlobalSet => "global_set",
+            Op::ResultOk => "result_ok",
+            Op::ResultErr => "result_err",
+            Op::ResultIsOk => "result_is_ok",
+            Op::ResultUnwrap => "result_unwrap",
+            Op::ResultUnwrapOr => "result_unwrap_or",
+            Op::ResultErrMsg => "result_err_msg",
+            Op::ResultTry => "result_try",
+            Op::FfiCallI64 => "ffi_call_i64",
+            Op::FfiCallStr => "ffi_call_str",
         }
     }
     pub fn from_name(s: &str) -> Option<Op> {
@@ -631,6 +718,7 @@ impl Op {
             Op::FileWriteStr | Op::FileAppendStr => cap::FS_WRITE,
             Op::TimeNowMs => cap::CLOCK,
             Op::RandomSeed | Op::RandomNextI64 | Op::RandomRange | Op::RandomF64 => cap::RANDOM,
+            Op::FfiCallI64 | Op::FfiCallStr => cap::FFI,
             _ => 0,
         }
     }
@@ -695,8 +783,10 @@ impl ArenaDesc {
 /// A function: a contiguous frame range `[entry, entry + len)` plus a
 /// typed signature. Functions are isolated: frames inside a function may
 /// only reference frames of the same function (parameters arrive via the
-/// `param` op), and main frames may only reference main frames. There are
-/// no closures or globals in Phase 2.
+/// `param` op, captured values via the `capture` op), and main frames
+/// may only reference main frames. A function with captures can only be
+/// invoked through a closure value (`closure_new` + `call_closure`),
+/// never by a plain `call` (verifier-enforced).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct FunctionDesc {
     /// Index into the string pool holding the function name.
@@ -705,6 +795,25 @@ pub struct FunctionDesc {
     pub len: u32,
     pub params: Vec<Lane>,
     pub ret: Lane,
+    /// Lanes of values captured when this function is turned into a
+    /// closure (Phase 7, max 8). Empty for plain functions.
+    pub captures: Vec<Lane>,
+}
+
+/// A module-level global or constant (Phase 7). Lanes are restricted to
+/// `i64` / `f64` / `bool` / `str` with a literal initializer. Mutable
+/// globals are shared by every function in one run; each `run` /
+/// `call_function` (hence each HTTP request) starts from the
+/// initializer again. Constants reject `global_set` in the verifier.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct GlobalDesc {
+    pub name_idx: u32,
+    pub lane: Lane,
+    pub is_const: bool,
+    /// Initializer bits for i64/f64/bool lanes.
+    pub init_bits: u64,
+    /// String-pool index of the initializer for the str lane.
+    pub init_str_idx: u32,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -719,6 +828,8 @@ pub struct Program {
     /// Function table. Function bodies occupy the first frames of the
     /// program, contiguously and in table order; main code follows.
     pub functions: Vec<FunctionDesc>,
+    /// Module globals/constants (Phase 7, max 128).
+    pub globals: Vec<GlobalDesc>,
     /// First frame of main code (== total length of all function bodies).
     pub main_entry: usize,
     /// Maximum call-stack depth (verifier-checked, 1..=256).
@@ -736,6 +847,7 @@ impl Default for Program {
             arenas: Vec::new(),
             strings: Vec::new(),
             functions: Vec::new(),
+            globals: Vec::new(),
             main_entry: 0,
             max_call_depth: DEFAULT_CALL_DEPTH,
             call_budget: DEFAULT_CALL_BUDGET,
@@ -750,6 +862,31 @@ impl Program {
             .get(f.name_idx as usize)
             .and_then(|b| std::str::from_utf8(b).ok())
             .unwrap_or("<unnamed>")
+    }
+
+    pub fn global_name(&self, g: &GlobalDesc) -> &str {
+        self.strings
+            .get(g.name_idx as usize)
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .unwrap_or("<unnamed>")
+    }
+
+    /// Fresh initializer values for all globals, in table order.
+    pub fn global_inits(&self) -> Vec<Value> {
+        self.globals
+            .iter()
+            .map(|g| match g.lane {
+                Lane::F64 => Value::F64(f64::from_bits(g.init_bits)),
+                Lane::Bool => Value::Bool(g.init_bits != 0),
+                Lane::Str => Value::Str(
+                    self.strings
+                        .get(g.init_str_idx as usize)
+                        .and_then(|b| String::from_utf8(b.clone()).ok())
+                        .unwrap_or_default(),
+                ),
+                _ => Value::I64(g.init_bits as i64),
+            })
+            .collect()
     }
 
     /// Encode to the .pd binary format described in SPEC.md (v1.1).
@@ -780,7 +917,22 @@ impl Program {
             for i in 0..MAX_PARAMS {
                 body.push(f.params.get(i).map(|l| l.code()).unwrap_or(0));
             }
-            body.extend(std::iter::repeat_n(0u8, 10)); // reserved
+            // Format 1.2: capture count + up to 8 capture lanes +
+            // one reserved byte (was 10 reserved bytes in 1.1).
+            body.push(f.captures.len() as u8);
+            for i in 0..MAX_CAPTURES {
+                body.push(f.captures.get(i).map(|l| l.code()).unwrap_or(0));
+            }
+            body.push(0); // reserved
+        }
+        for g in &self.globals {
+            body.extend_from_slice(&g.name_idx.to_le_bytes());
+            body.push(g.lane.code());
+            body.push(g.is_const as u8);
+            body.extend_from_slice(&0u16.to_le_bytes());
+            body.extend_from_slice(&g.init_bits.to_le_bytes());
+            body.extend_from_slice(&g.init_str_idx.to_le_bytes());
+            body.extend_from_slice(&0u32.to_le_bytes()); // reserved
         }
         for f in &self.frames {
             body.push(f.op.code());
@@ -805,6 +957,7 @@ impl Program {
         out[44..48].copy_from_slice(&(self.main_entry as u32).to_le_bytes());
         out[48..52].copy_from_slice(&self.max_call_depth.to_le_bytes());
         out[52..56].copy_from_slice(&self.call_budget.to_le_bytes());
+        out[56..60].copy_from_slice(&(self.globals.len() as u32).to_le_bytes());
         out.extend_from_slice(&body);
         out
     }
@@ -839,6 +992,7 @@ impl Program {
         } else {
             DEFAULT_CALL_BUDGET
         };
+        let global_count = if minor >= 2 { rd32(56) } else { 0 };
         let caps = u64::from_le_bytes(bytes[24..32].try_into().unwrap());
         let checksum = u64::from_le_bytes(bytes[32..40].try_into().unwrap());
         let body = &bytes[HEADER_LEN..];
@@ -917,14 +1071,46 @@ impl Program {
                         .ok_or_else(|| format!("function {i}: unknown parameter lane"))?,
                 );
             }
+            let capture_count = if minor >= 2 { f[22] as usize } else { 0 };
+            if capture_count > MAX_CAPTURES {
+                return Err(format!("function {i}: too many captures ({capture_count})"));
+            }
+            let mut captures = Vec::with_capacity(capture_count);
+            for c in 0..capture_count {
+                captures.push(
+                    Lane::from_code(f[23 + c])
+                        .ok_or_else(|| format!("function {i}: unknown capture lane"))?,
+                );
+            }
             functions.push(FunctionDesc {
                 name_idx: u32::from_le_bytes(f[0..4].try_into().unwrap()),
                 entry: u32::from_le_bytes(f[4..8].try_into().unwrap()),
                 len: u32::from_le_bytes(f[8..12].try_into().unwrap()),
                 params,
                 ret,
+                captures,
             });
             off += 32;
+        }
+        need(
+            off,
+            global_count
+                .checked_mul(24)
+                .ok_or("global count overflow")?,
+        )?;
+        let mut globals = Vec::with_capacity(global_count.min(MAX_GLOBALS + 1));
+        for i in 0..global_count {
+            let g = &body[off..off + 24];
+            let lane = Lane::from_code(g[4])
+                .ok_or_else(|| format!("global {i}: unknown lane {}", g[4]))?;
+            globals.push(GlobalDesc {
+                name_idx: u32::from_le_bytes(g[0..4].try_into().unwrap()),
+                lane,
+                is_const: g[5] != 0,
+                init_bits: u64::from_le_bytes(g[8..16].try_into().unwrap()),
+                init_str_idx: u32::from_le_bytes(g[16..20].try_into().unwrap()),
+            });
+            off += 24;
         }
         need(
             off,
@@ -962,6 +1148,7 @@ impl Program {
             arenas,
             strings,
             functions,
+            globals,
             main_entry,
             max_call_depth,
             call_budget,
@@ -977,6 +1164,59 @@ fn fnv1a(bytes: &[u8]) -> u64 {
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
     h
+}
+
+/// Parsed FFI call specification, stored in the string pool as
+/// `library\0symbol\0ret:args` where `ret` is one kind byte
+/// (`i` = i64/size_t, `w` = i32 sign-extended, `u` = u32
+/// zero-extended, `s` = `char*` copied to a Pmd string) and `args`
+/// is 0..=4 kind bytes (`i` = i64 passed by value, `s` = str passed
+/// as a NUL-terminated `char*`). This is the whole C-ABI surface:
+/// integer/pointer-sized arguments and returns only, no floats,
+/// structs, or callbacks.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct FfiSpec {
+    pub library: String,
+    pub symbol: String,
+    pub ret: u8,
+    pub args: Vec<u8>,
+}
+
+pub fn ffi_spec(prog: &Program, imm: i32) -> Result<FfiSpec, String> {
+    if imm < 0 || imm as usize >= prog.strings.len() {
+        return Err(format!("ffi spec index {imm} out of bounds"));
+    }
+    parse_ffi_spec(&prog.strings[imm as usize])
+}
+
+pub fn parse_ffi_spec(bytes: &[u8]) -> Result<FfiSpec, String> {
+    let parts: Vec<&[u8]> = bytes.split(|b| *b == 0).collect();
+    if parts.len() != 3 {
+        return Err("ffi spec must be library\\0symbol\\0ret:args".into());
+    }
+    let library = std::str::from_utf8(parts[0])
+        .map_err(|_| "ffi library name is not valid UTF-8".to_string())?;
+    let symbol = std::str::from_utf8(parts[1])
+        .map_err(|_| "ffi symbol name is not valid UTF-8".to_string())?;
+    if library.is_empty() || symbol.is_empty() {
+        return Err("ffi library and symbol names must not be empty".into());
+    }
+    let sig = parts[2];
+    if sig.len() < 2 || sig[1] != b':' || !matches!(sig[0], b'i' | b'w' | b'u' | b's') {
+        return Err("ffi signature must be ret:args with ret in i/w/u/s".into());
+    }
+    let args = &sig[2..];
+    if args.len() > MAX_FFI_ARGS || !args.iter().all(|k| matches!(k, b'i' | b's')) {
+        return Err(format!(
+            "ffi signature args must be 0..={MAX_FFI_ARGS} kinds of i/s"
+        ));
+    }
+    Ok(FfiSpec {
+        library: library.to_string(),
+        symbol: symbol.to_string(),
+        ret: sig[0],
+        args: args.to_vec(),
+    })
 }
 
 /// Static verifier. Checks, in one forward pass:
@@ -1025,6 +1265,54 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
             ));
         }
     }
+    if prog.globals.len() > MAX_GLOBALS {
+        return Err(format!(
+            "too many globals ({}, max {MAX_GLOBALS})",
+            prog.globals.len()
+        ));
+    }
+    {
+        let mut seen: HashSet<String> = HashSet::new();
+        for (gi, g) in prog.globals.iter().enumerate() {
+            if !matches!(g.lane, Lane::I64 | Lane::F64 | Lane::Bool | Lane::Str) {
+                return Err(format!(
+                    "global {gi}: lane {} is not allowed (i64/f64/bool/str only)",
+                    g.lane
+                ));
+            }
+            let name = prog
+                .strings
+                .get(g.name_idx as usize)
+                .ok_or_else(|| format!("global {gi}: name index out of bounds"))?;
+            let name = std::str::from_utf8(name)
+                .map_err(|_| format!("global {gi}: name is not valid UTF-8"))?;
+            if name.is_empty()
+                || name
+                    .chars()
+                    .next()
+                    .map(|c| c.is_ascii_digit())
+                    .unwrap_or(false)
+                || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                return Err(format!("global {gi}: invalid name {name:?}"));
+            }
+            if !seen.insert(name.to_string()) {
+                return Err(format!("duplicate global name {name}"));
+            }
+            if g.lane == Lane::Str {
+                let init = prog
+                    .strings
+                    .get(g.init_str_idx as usize)
+                    .ok_or_else(|| format!("global {name}: initializer index out of bounds"))?;
+                if std::str::from_utf8(init).is_err() {
+                    return Err(format!("global {name}: initializer is not valid UTF-8"));
+                }
+            }
+            if g.lane == Lane::Bool && g.init_bits > 1 {
+                return Err(format!("global {name}: bool initializer must be 0 or 1"));
+            }
+        }
+    }
     let n = prog.frames.len();
 
     // Segments: each function body, then main. Function bodies must be
@@ -1052,6 +1340,11 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
         if f.ret == Lane::Args || f.params.contains(&Lane::Args) {
             return Err(format!(
                 "function {fi}: args lane is not allowed in a signature"
+            ));
+        }
+        if f.captures.len() > MAX_CAPTURES || f.captures.contains(&Lane::Args) {
+            return Err(format!(
+                "function {fi}: invalid captures (max {MAX_CAPTURES}, no args lane)"
             ));
         }
         let name = prog
@@ -1273,6 +1566,12 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
                     ));
                 }
                 let callee = &prog.functions[f.imm as usize];
+                if !callee.captures.is_empty() {
+                    return Err(format!(
+                        "frame {pc}: {} captures values; call it through a closure (closure_new + call_closure), not call",
+                        prog.function_name(callee)
+                    ));
+                }
                 if callee.params.is_empty() {
                     if f.a != -1 {
                         return Err(format!(
@@ -1686,6 +1985,161 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
             Op::JsonValid => {
                 expect(f.a, "src_a", Lane::Str)?;
                 Lane::Bool
+            }
+            // Phase 7
+            Op::ClosureNew => {
+                if f.imm < 0 || f.imm as usize >= prog.functions.len() {
+                    return Err(format!(
+                        "frame {pc}: function index {} out of bounds",
+                        f.imm
+                    ));
+                }
+                let callee = &prog.functions[f.imm as usize];
+                if callee.params != [Lane::I64] || callee.ret != Lane::I64 {
+                    return Err(format!(
+                        "frame {pc}: closure target {} must have signature fn(i64) -> i64",
+                        prog.function_name(callee)
+                    ));
+                }
+                if callee.captures.is_empty() {
+                    if f.a != -1 {
+                        return Err(format!(
+                            "frame {pc}: {} captures nothing; closure_new takes no capture values",
+                            prog.function_name(callee)
+                        ));
+                    }
+                } else {
+                    let la = src(f.a, "captures")?;
+                    if la != Lane::Args {
+                        return Err(format!(
+                            "frame {pc}: closure_new needs a capture list, got {la}"
+                        ));
+                    }
+                    let types = arg_types[f.a as usize].clone().unwrap_or_default();
+                    if types != callee.captures {
+                        return Err(format!(
+                            "frame {pc}: closure_new capture lanes {:?} do not match captures {:?} of {}",
+                            types.iter().map(|l| l.name()).collect::<Vec<_>>(),
+                            callee.captures.iter().map(|l| l.name()).collect::<Vec<_>>(),
+                            prog.function_name(callee)
+                        ));
+                    }
+                }
+                Lane::Closure
+            }
+            Op::Capture => {
+                let fi = seg_fn.ok_or_else(|| format!("frame {pc}: capture outside a function"))?;
+                let captures = &prog.functions[fi].captures;
+                if f.imm < 0 || f.imm as usize >= captures.len() {
+                    return Err(format!(
+                        "frame {pc}: capture index {} out of bounds (function captures {})",
+                        f.imm,
+                        captures.len()
+                    ));
+                }
+                captures[f.imm as usize]
+            }
+            Op::CallClosure => {
+                expect(f.a, "closure", Lane::Closure)?;
+                expect(f.b, "argument", Lane::I64)?;
+                Lane::I64
+            }
+            Op::GlobalGet => {
+                if f.imm < 0 || f.imm as usize >= prog.globals.len() {
+                    return Err(format!("frame {pc}: global index {} out of bounds", f.imm));
+                }
+                prog.globals[f.imm as usize].lane
+            }
+            Op::GlobalSet => {
+                if f.imm < 0 || f.imm as usize >= prog.globals.len() {
+                    return Err(format!("frame {pc}: global index {} out of bounds", f.imm));
+                }
+                let g = &prog.globals[f.imm as usize];
+                if g.is_const {
+                    return Err(format!(
+                        "frame {pc}: {} is a const; global_set is not allowed",
+                        prog.global_name(g)
+                    ));
+                }
+                expect(f.a, "value", g.lane)?;
+                g.lane
+            }
+            Op::ResultOk => {
+                expect(f.a, "value", Lane::I64)?;
+                Lane::ResultI64
+            }
+            Op::ResultErr => {
+                expect(f.a, "error message", Lane::Str)?;
+                Lane::ResultI64
+            }
+            Op::ResultIsOk => {
+                expect(f.a, "result", Lane::ResultI64)?;
+                Lane::Bool
+            }
+            Op::ResultUnwrap | Op::ResultTry => {
+                expect(f.a, "result", Lane::ResultI64)?;
+                if f.op == Op::ResultTry {
+                    let fi = seg_fn
+                        .ok_or_else(|| format!("frame {pc}: result_try outside a function"))?;
+                    if prog.functions[fi].ret != Lane::ResultI64 {
+                        return Err(format!(
+                            "frame {pc}: result_try needs the enclosing function to return result_i64"
+                        ));
+                    }
+                }
+                Lane::I64
+            }
+            Op::ResultUnwrapOr => {
+                expect(f.a, "result", Lane::ResultI64)?;
+                expect(f.b, "default", Lane::I64)?;
+                Lane::I64
+            }
+            Op::ResultErrMsg => {
+                expect(f.a, "result", Lane::ResultI64)?;
+                Lane::Str
+            }
+            Op::FfiCallI64 | Op::FfiCallStr => {
+                let spec = ffi_spec(prog, f.imm).map_err(|e| format!("frame {pc}: {e}"))?;
+                if f.op == Op::FfiCallStr && spec.ret != b's' {
+                    return Err(format!(
+                        "frame {pc}: ffi_call_str needs an s return kind in its signature"
+                    ));
+                }
+                if f.op == Op::FfiCallI64 && spec.ret == b's' {
+                    return Err(format!(
+                        "frame {pc}: ffi_call_i64 cannot use an s return kind; use ffi_call_str"
+                    ));
+                }
+                if spec.args.is_empty() {
+                    if f.a != -1 {
+                        return Err(format!("frame {pc}: ffi call takes no arguments"));
+                    }
+                } else {
+                    let la = src(f.a, "arguments")?;
+                    if la != Lane::Args {
+                        return Err(format!(
+                            "frame {pc}: ffi call needs an argument list, got {la}"
+                        ));
+                    }
+                    let types = arg_types[f.a as usize].clone().unwrap_or_default();
+                    let want: Vec<Lane> = spec
+                        .args
+                        .iter()
+                        .map(|k| if *k == b's' { Lane::Str } else { Lane::I64 })
+                        .collect();
+                    if types != want {
+                        return Err(format!(
+                            "frame {pc}: ffi argument lanes {:?} do not match signature {:?}",
+                            types.iter().map(|l| l.name()).collect::<Vec<_>>(),
+                            want.iter().map(|l| l.name()).collect::<Vec<_>>()
+                        ));
+                    }
+                }
+                if f.op == Op::FfiCallStr {
+                    Lane::Str
+                } else {
+                    Lane::I64
+                }
             }
         };
         lanes.push(lane);
@@ -2102,6 +2556,14 @@ pub enum Value {
     ArrF64(Vec<f64>),
     Json(JsonValue),
     Args(Vec<Value>),
+    /// Closure value (Phase 7): target function index + captured
+    /// values, copied at `closure_new` time.
+    Closure {
+        func: usize,
+        captures: Vec<Value>,
+    },
+    /// `Ok(i64)` / `Err(message)` (Phase 7).
+    ResultI64(Result<i64, String>),
 }
 
 impl Value {
@@ -2118,6 +2580,8 @@ impl Value {
             Value::ArrF64(_) => Lane::ArrF64,
             Value::Json(_) => Lane::Json,
             Value::Args(_) => Lane::Args,
+            Value::Closure { .. } => Lane::Closure,
+            Value::ResultI64(_) => Lane::ResultI64,
         }
     }
 }
@@ -2299,8 +2763,18 @@ fn parse_string_literal(tok: &str, line: usize) -> Result<Vec<u8>, String> {
 ///   %res = mul_i %n %rec
 ///   %out = return %res
 /// }
+/// global counter i64 0
+/// const greeting str "hello"
+/// fn add_cap(i64) -> i64 captures(i64) {
+///   %x = param 0
+///   %base = capture 0
+///   %r = add_i %x %base
+///   %out = return %r
+/// }
 /// %five = const_i64 5
 /// %f = call fact %five
+/// %cl = closure_new add_cap %five
+/// %g = call_closure %cl %five
 /// %p = print_i %f
 /// %s = const_str "hello\n"
 /// ```
@@ -2316,6 +2790,8 @@ pub fn assemble(source: &str) -> Result<Program, String> {
     let mut labels: HashMap<String, i32> = HashMap::new();
     let mut pending_jumps: Vec<(usize, String)> = Vec::new();
     let mut pending_calls: Vec<(usize, String)> = Vec::new();
+    let mut pending_globals: Vec<(usize, String)> = Vec::new();
+    let mut global_names: HashMap<String, i32> = HashMap::new();
     let mut loop_stack: Vec<usize> = Vec::new();
     let mut fn_names: HashMap<String, i32> = HashMap::new();
     let mut cur_fn: Option<usize> = None;
@@ -2458,6 +2934,70 @@ pub fn assemble(source: &str) -> Result<Program, String> {
             });
             continue;
         }
+        if head == "global" || head == "const" {
+            if cur_fn.is_some() || main_started {
+                return Err(format!(
+                    "line {line}: global/const declarations must come before functions and main code"
+                ));
+            }
+            // global NAME lane literal | const NAME lane literal
+            if tokens.len() != 4 {
+                return Err(format!(
+                    "line {line}: expected: global|const NAME i64|f64|bool|str literal"
+                ));
+            }
+            let name = tokens[1].clone();
+            if global_names.contains_key(&name) {
+                return Err(format!("line {line}: duplicate global {name}"));
+            }
+            let lane = Lane::from_name(&tokens[2])
+                .ok_or_else(|| format!("line {line}: unknown lane {}", tokens[2]))?;
+            let (init_bits, init_str_idx) = match lane {
+                Lane::I64 => (
+                    tokens[3]
+                        .parse::<i64>()
+                        .map_err(|_| format!("line {line}: bad i64 initializer"))?
+                        as u64,
+                    0,
+                ),
+                Lane::F64 => (
+                    tokens[3]
+                        .parse::<f64>()
+                        .map_err(|_| format!("line {line}: bad f64 initializer"))?
+                        .to_bits(),
+                    0,
+                ),
+                Lane::Bool => (
+                    match tokens[3].as_str() {
+                        "true" | "1" => 1,
+                        "false" | "0" => 0,
+                        _ => return Err(format!("line {line}: bool initializer takes true/false")),
+                    },
+                    0,
+                ),
+                Lane::Str => {
+                    let bytes = parse_string_literal(&tokens[3], line)?;
+                    String::from_utf8(bytes.clone())
+                        .map_err(|_| format!("line {line}: str initializer is not valid UTF-8"))?;
+                    (0, intern(&mut prog, bytes) as u32)
+                }
+                _ => {
+                    return Err(format!(
+                        "line {line}: global/const lane must be i64, f64, bool, or str"
+                    ))
+                }
+            };
+            let name_idx = intern(&mut prog, name.clone().into_bytes()) as u32;
+            global_names.insert(name, prog.globals.len() as i32);
+            prog.globals.push(GlobalDesc {
+                name_idx,
+                lane,
+                is_const: head == "const",
+                init_bits,
+                init_str_idx,
+            });
+            continue;
+        }
         if head == "fn" {
             if cur_fn.is_some() {
                 return Err(format!("line {line}: nested function definition"));
@@ -2492,14 +3032,44 @@ pub fn assemble(source: &str) -> Result<Program, String> {
                     "line {line}: too many parameters (max {MAX_PARAMS})"
                 ));
             }
-            if tokens.get(close + 1).map(|t| t.as_str()) != Some("->")
-                || tokens.get(close + 3).map(|t| t.as_str()) != Some("{")
-                || tokens.len() != close + 4
-            {
-                return Err(format!("line {line}: expected: fn NAME(lanes) -> lane {{"));
+            if tokens.get(close + 1).map(|t| t.as_str()) != Some("->") {
+                return Err(format!(
+                    "line {line}: expected: fn NAME(lanes) -> lane [captures(lanes)] {{"
+                ));
             }
-            let ret = Lane::from_name(&tokens[close + 2])
-                .ok_or_else(|| format!("line {line}: unknown lane {}", tokens[close + 2]))?;
+            let ret = Lane::from_name(
+                tokens
+                    .get(close + 2)
+                    .ok_or_else(|| format!("line {line}: fn needs a return lane"))?,
+            )
+            .ok_or_else(|| format!("line {line}: unknown lane {}", tokens[close + 2]))?;
+            // Optional captures(lanes) between the return lane and `{`.
+            let mut captures: Vec<Lane> = Vec::new();
+            let rest = &tokens[close + 3..];
+            if rest.len() == 1 && rest[0] == "{" {
+                // plain function
+            } else if rest.len() >= 4
+                && rest[0] == "captures"
+                && rest[1] == "("
+                && rest[rest.len() - 2] == ")"
+                && rest[rest.len() - 1] == "{"
+            {
+                for t in rest[2..rest.len() - 2].iter().filter(|t| t.as_str() != ",") {
+                    captures.push(
+                        Lane::from_name(t)
+                            .ok_or_else(|| format!("line {line}: unknown lane {t}"))?,
+                    );
+                }
+                if captures.len() > MAX_CAPTURES {
+                    return Err(format!(
+                        "line {line}: too many captures (max {MAX_CAPTURES})"
+                    ));
+                }
+            } else {
+                return Err(format!(
+                    "line {line}: expected: fn NAME(lanes) -> lane [captures(lanes)] {{"
+                ));
+            }
             let name_idx = intern(&mut prog, name.clone().into_bytes()) as u32;
             fn_names.insert(name, prog.functions.len() as i32);
             prog.functions.push(FunctionDesc {
@@ -2508,6 +3078,7 @@ pub fn assemble(source: &str) -> Result<Program, String> {
                 len: 0,
                 params,
                 ret,
+                captures,
             });
             cur_fn = Some(prog.functions.len() - 1);
             names.clear();
@@ -2572,9 +3143,9 @@ pub fn assemble(source: &str) -> Result<Program, String> {
         };
         let r = |tok: &str| resolve(&names, tok, line);
 
-        if op == Op::Call {
+        if op == Op::Call || op == Op::ClosureNew {
             if args.is_empty() {
-                return Err(format!("line {line}: call needs a function name"));
+                return Err(format!("line {line}: {} needs a function name", op.name()));
             }
             let callee = args[0].to_string();
             let operands: Vec<i32> = args[1..].iter().map(|t| r(t)).collect::<Result<_, _>>()?;
@@ -2601,7 +3172,60 @@ pub fn assemble(source: &str) -> Result<Program, String> {
             };
             pending_calls.push((prog.frames.len(), callee));
             names.insert(name, prog.frames.len() as i32);
-            prog.frames.push(Frame::new(Op::Call, a, -1, -1));
+            prog.frames.push(Frame::new(op, a, -1, -1));
+            continue;
+        }
+
+        if op == Op::GlobalGet || op == Op::GlobalSet {
+            let want = if op == Op::GlobalGet { 1 } else { 2 };
+            need(want)?;
+            let value = if op == Op::GlobalSet { r(args[1])? } else { -1 };
+            pending_globals.push((prog.frames.len(), args[0].to_string()));
+            names.insert(name, prog.frames.len() as i32);
+            prog.frames.push(Frame::new(op, value, -1, -1));
+            continue;
+        }
+
+        if op == Op::FfiCallI64 || op == Op::FfiCallStr {
+            // %r = ffi_call_i64 "libc.so.6" "abs" "w:i" %x
+            if args.len() < 3 {
+                return Err(format!(
+                    "line {line}: expected: {} \"library\" \"symbol\" \"ret:args\" [operands]",
+                    op.name()
+                ));
+            }
+            let library = parse_string_literal(args[0], line)?;
+            let symbol = parse_string_literal(args[1], line)?;
+            let sig = parse_string_literal(args[2], line)?;
+            let mut spec = library;
+            spec.push(0);
+            spec.extend_from_slice(&symbol);
+            spec.push(0);
+            spec.extend_from_slice(&sig);
+            parse_ffi_spec(&spec).map_err(|e| format!("line {line}: {e}"))?;
+            let operands: Vec<i32> = args[3..].iter().map(|t| r(t)).collect::<Result<_, _>>()?;
+            let a = if operands.is_empty() {
+                -1
+            } else if operands.len() == 1
+                && matches!(
+                    prog.frames.get(operands[0] as usize).map(|f| f.op),
+                    Some(Op::Arg) | Some(Op::ArgPush)
+                )
+            {
+                operands[0]
+            } else {
+                let mut cur = prog.frames.len() as i32;
+                prog.frames.push(Frame::new(Op::Arg, operands[0], -1, -1));
+                for &operand in &operands[1..] {
+                    let next = prog.frames.len() as i32;
+                    prog.frames.push(Frame::new(Op::ArgPush, cur, operand, -1));
+                    cur = next;
+                }
+                cur
+            };
+            let idx = intern(&mut prog, spec);
+            names.insert(name, prog.frames.len() as i32);
+            prog.frames.push(Frame::new(op, a, -1, idx));
             continue;
         }
 
@@ -2645,11 +3269,11 @@ pub fn assemble(source: &str) -> Result<Program, String> {
                 let idx = intern(&mut prog, bytes);
                 Frame::new(op, -1, -1, idx)
             }
-            Op::Param => {
+            Op::Param | Op::Capture => {
                 need(1)?;
                 let idx: i32 = args[0]
                     .parse()
-                    .map_err(|_| format!("line {line}: param needs an index"))?;
+                    .map_err(|_| format!("line {line}: {} needs an index", op.name()))?;
                 Frame::new(op, -1, -1, idx)
             }
             Op::LoadArena => {
@@ -2718,7 +3342,13 @@ pub fn assemble(source: &str) -> Result<Program, String> {
             | Op::RandomRange
             | Op::FileReadStr
             | Op::FileExists
-            | Op::JsonValid => {
+            | Op::JsonValid
+            | Op::ResultOk
+            | Op::ResultErr
+            | Op::ResultIsOk
+            | Op::ResultUnwrap
+            | Op::ResultErrMsg
+            | Op::ResultTry => {
                 need(1)?;
                 Frame::new(op, r(args[0])?, -1, -1)
             }
@@ -2742,6 +3372,13 @@ pub fn assemble(source: &str) -> Result<Program, String> {
             .get(&label)
             .cloned()
             .ok_or_else(|| format!("unknown label {label}"))?;
+        prog.frames[idx].imm = target;
+    }
+    for (idx, gname) in pending_globals {
+        let target = global_names
+            .get(&gname)
+            .cloned()
+            .ok_or_else(|| format!("unknown global {gname}"))?;
         prog.frames[idx].imm = target;
     }
     for (idx, callee) in pending_calls {
@@ -2811,6 +3448,28 @@ pub fn decompile(prog: &Program) -> String {
         };
         out.push_str(&format!("arena a{i} f64 {} gen {gen}\n", a.count));
     }
+    for g in &prog.globals {
+        let kw = if g.is_const { "const" } else { "global" };
+        let init = match g.lane {
+            Lane::F64 => format!("{}", f64::from_bits(g.init_bits)),
+            Lane::Bool => {
+                if g.init_bits != 0 {
+                    "true".to_string()
+                } else {
+                    "false".to_string()
+                }
+            }
+            Lane::Str => escape_str_literal(
+                std::str::from_utf8(&prog.strings[g.init_str_idx as usize]).unwrap_or(""),
+            ),
+            _ => format!("{}", g.init_bits as i64),
+        };
+        out.push_str(&format!(
+            "{kw} {} {} {init}\n",
+            prog.global_name(g),
+            g.lane.name()
+        ));
+    }
     let jump_targets: HashSet<i32> = prog
         .frames
         .iter()
@@ -2835,7 +3494,53 @@ pub fn decompile(prog: &Program) -> String {
             }
             Op::ConstBytes => escape_bytes_literal(&prog.strings[f.imm as usize]),
             Op::LoadArena => format!("a{}", f.imm),
-            Op::Param => format!("{}", f.imm),
+            Op::Param | Op::Capture => format!("{}", f.imm),
+            Op::ClosureNew => {
+                let name = prog
+                    .functions
+                    .get(f.imm as usize)
+                    .map(|func| prog.function_name(func).to_string())
+                    .unwrap_or_else(|| format!("<fn {}>", f.imm));
+                if f.a >= 0 {
+                    format!("{name} %{}", f.a)
+                } else {
+                    name
+                }
+            }
+            Op::GlobalGet => prog
+                .globals
+                .get(f.imm as usize)
+                .map(|g| prog.global_name(g).to_string())
+                .unwrap_or_else(|| format!("<global {}>", f.imm)),
+            Op::GlobalSet => format!(
+                "{} %{}",
+                prog.globals
+                    .get(f.imm as usize)
+                    .map(|g| prog.global_name(g).to_string())
+                    .unwrap_or_else(|| format!("<global {}>", f.imm)),
+                f.a
+            ),
+            Op::FfiCallI64 | Op::FfiCallStr => match ffi_spec(prog, f.imm) {
+                Ok(spec) => {
+                    let sig = format!(
+                        "{}:{}",
+                        spec.ret as char,
+                        spec.args.iter().map(|k| *k as char).collect::<String>()
+                    );
+                    let base = format!(
+                        "{} {} {}",
+                        escape_str_literal(&spec.library),
+                        escape_str_literal(&spec.symbol),
+                        escape_str_literal(&sig)
+                    );
+                    if f.a >= 0 {
+                        format!("{base} %{}", f.a)
+                    } else {
+                        base
+                    }
+                }
+                Err(_) => "<bad ffi spec>".to_string(),
+            },
             Op::Call => {
                 let name = prog
                     .functions
@@ -2898,7 +3603,13 @@ pub fn decompile(prog: &Program) -> String {
             | Op::RandomRange
             | Op::FileReadStr
             | Op::FileExists
-            | Op::JsonValid => {
+            | Op::JsonValid
+            | Op::ResultOk
+            | Op::ResultErr
+            | Op::ResultIsOk
+            | Op::ResultUnwrap
+            | Op::ResultErrMsg
+            | Op::ResultTry => {
                 format!("%{}", f.a)
             }
             _ => format!("%{} %{}", f.a, f.b),
@@ -2945,8 +3656,20 @@ pub fn decompile(prog: &Program) -> String {
         let params: Vec<&str> = func.params.iter().map(|l| l.name()).collect();
         // Lane::name uses vec<f64> spelling; assembler accepts it, but the
         // tokenizer splits on nothing there, so it stays one token.
+        let captures = if func.captures.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " captures({})",
+                func.captures
+                    .iter()
+                    .map(|l| l.name())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
         out.push_str(&format!(
-            "fn {}({}) -> {} {{\n",
+            "fn {}({}) -> {}{captures} {{\n",
             prog.function_name(func),
             params.join(", "),
             func.ret.name()
@@ -2965,17 +3688,26 @@ pub fn decompile(prog: &Program) -> String {
 
 pub fn inspect(prog: &Program) -> String {
     let mut out = format!(
-        "Pmd clean-room .pd v{VERSION_MAJOR}.{VERSION_MINOR}\nframes: {}\nconstants: {}\nstrings: {}\narenas: {}\nfunctions: {}\nmain_entry: {}\nmax_call_depth: {}\ncall_budget: {}\ncapabilities: {}\n",
+        "Pmd clean-room .pd v{VERSION_MAJOR}.{VERSION_MINOR}\nframes: {}\nconstants: {}\nstrings: {}\narenas: {}\nfunctions: {}\nglobals: {}\nmain_entry: {}\nmax_call_depth: {}\ncall_budget: {}\ncapabilities: {}\n",
         prog.frames.len(),
         prog.consts.len(),
         prog.strings.len(),
         prog.arenas.len(),
         prog.functions.len(),
+        prog.globals.len(),
         prog.main_entry,
         prog.max_call_depth,
         prog.call_budget,
         if prog.caps == 0 { "(none)".to_string() } else { cap::names(prog.caps).join(",") }
     );
+    for g in &prog.globals {
+        out.push_str(&format!(
+            "{} {} {}\n",
+            if g.is_const { "const" } else { "global" },
+            prog.global_name(g),
+            g.lane.name()
+        ));
+    }
     for func in &prog.functions {
         let params: Vec<&str> = func.params.iter().map(|l| l.name()).collect();
         out.push_str(&format!(
@@ -3096,6 +3828,8 @@ struct Executor<'a> {
     /// SplitMix64 state. Default seed is 0, so an unseeded program is
     /// still deterministic; `random_seed` reseeds from the program.
     rng_state: u64,
+    /// Module globals, initialized fresh per run / host call.
+    globals: Vec<Value>,
 }
 
 impl<'a> Executor<'a> {
@@ -3117,6 +3851,7 @@ impl<'a> Executor<'a> {
         start: usize,
         end: usize,
         args: &[Value],
+        captures: &[Value],
         depth: u32,
     ) -> Result<Option<Value>, String> {
         let prog = self.prog;
@@ -3194,7 +3929,7 @@ impl<'a> Executor<'a> {
                     };
                     let (entry, len) = (callee.entry as usize, callee.len as usize);
                     let name = prog.function_name(callee).to_string();
-                    match self.exec_segment(entry, entry + len, &call_args, depth + 1)? {
+                    match self.exec_segment(entry, entry + len, &call_args, &[], depth + 1)? {
                         Some(v) => v,
                         None => {
                             return Err(format!(
@@ -3890,6 +4625,168 @@ impl<'a> Executor<'a> {
                     let s = as_str(get(&slots, start, f.a, pc)?, pc)?;
                     Value::Bool(parse_json(&s).is_ok())
                 }
+                // Phase 7: closures / globals / result / FFI.
+                Op::ClosureNew => {
+                    let captures: Vec<Value> = if f.a < 0 {
+                        Vec::new()
+                    } else {
+                        match get(&slots, start, f.a, pc)? {
+                            Value::Args(list) => list,
+                            other => {
+                                return Err(format!(
+                                    "frame {pc}: closure_new needs captures, got {}",
+                                    other.lane()
+                                ))
+                            }
+                        }
+                    };
+                    Value::Closure {
+                        func: f.imm as usize,
+                        captures,
+                    }
+                }
+                Op::Capture => captures
+                    .get(f.imm as usize)
+                    .cloned()
+                    .ok_or_else(|| format!("frame {pc}: capture {} not supplied", f.imm))?,
+                Op::CallClosure => {
+                    let (func, captured) = match get(&slots, start, f.a, pc)? {
+                        Value::Closure { func, captures } => (func, captures),
+                        other => {
+                            return Err(format!(
+                                "frame {pc}: call_closure needs a closure, got {}",
+                                other.lane()
+                            ))
+                        }
+                    };
+                    let arg = as_i64(get(&slots, start, f.b, pc)?, pc)?;
+                    let callee = prog.functions.get(func).ok_or_else(|| {
+                        format!("frame {pc}: closure target {func} out of bounds")
+                    })?;
+                    if depth + 1 > prog.max_call_depth {
+                        return Err(format!(
+                            "frame {pc}: call depth limit exceeded (max_call_depth={}) calling closure {}",
+                            prog.max_call_depth,
+                            prog.function_name(callee)
+                        ));
+                    }
+                    self.calls += 1;
+                    if self.calls > prog.call_budget as u64 {
+                        return Err(format!(
+                            "frame {pc}: call budget exceeded (call_budget={}) calling closure {}",
+                            prog.call_budget,
+                            prog.function_name(callee)
+                        ));
+                    }
+                    let (entry, len) = (callee.entry as usize, callee.len as usize);
+                    let name = prog.function_name(callee).to_string();
+                    match self.exec_segment(
+                        entry,
+                        entry + len,
+                        &[Value::I64(arg)],
+                        &captured,
+                        depth + 1,
+                    )? {
+                        Some(v) => v,
+                        None => {
+                            return Err(format!(
+                                "frame {pc}: function {name} ended without a return"
+                            ))
+                        }
+                    }
+                }
+                Op::GlobalGet => self
+                    .globals
+                    .get(f.imm as usize)
+                    .cloned()
+                    .ok_or_else(|| format!("frame {pc}: global {} out of bounds", f.imm))?,
+                Op::GlobalSet => {
+                    let v = get(&slots, start, f.a, pc)?;
+                    let slot = self
+                        .globals
+                        .get_mut(f.imm as usize)
+                        .ok_or_else(|| format!("frame {pc}: global {} out of bounds", f.imm))?;
+                    *slot = v.clone();
+                    v
+                }
+                Op::ResultOk => Value::ResultI64(Ok(as_i64(get(&slots, start, f.a, pc)?, pc)?)),
+                Op::ResultErr => Value::ResultI64(Err(as_str(get(&slots, start, f.a, pc)?, pc)?)),
+                Op::ResultIsOk => match get(&slots, start, f.a, pc)? {
+                    Value::ResultI64(r) => Value::Bool(r.is_ok()),
+                    other => {
+                        return Err(format!(
+                            "frame {pc}: result_is_ok needs result_i64, got {}",
+                            other.lane()
+                        ))
+                    }
+                },
+                Op::ResultUnwrap => match get(&slots, start, f.a, pc)? {
+                    Value::ResultI64(Ok(v)) => Value::I64(v),
+                    Value::ResultI64(Err(msg)) => {
+                        return Err(format!("frame {pc}: result_unwrap on Err: {msg}"))
+                    }
+                    other => {
+                        return Err(format!(
+                            "frame {pc}: result_unwrap needs result_i64, got {}",
+                            other.lane()
+                        ))
+                    }
+                },
+                Op::ResultTry => match get(&slots, start, f.a, pc)? {
+                    Value::ResultI64(Ok(v)) => Value::I64(v),
+                    // Propagate: return the Err from the enclosing
+                    // function immediately (verifier proved it returns
+                    // result_i64).
+                    Value::ResultI64(Err(msg)) => {
+                        return Ok(Some(Value::ResultI64(Err(msg))));
+                    }
+                    other => {
+                        return Err(format!(
+                            "frame {pc}: result_try needs result_i64, got {}",
+                            other.lane()
+                        ))
+                    }
+                },
+                Op::ResultUnwrapOr => {
+                    let default = as_i64(get(&slots, start, f.b, pc)?, pc)?;
+                    match get(&slots, start, f.a, pc)? {
+                        Value::ResultI64(Ok(v)) => Value::I64(v),
+                        Value::ResultI64(Err(_)) => Value::I64(default),
+                        other => {
+                            return Err(format!(
+                                "frame {pc}: result_unwrap_or needs result_i64, got {}",
+                                other.lane()
+                            ))
+                        }
+                    }
+                }
+                Op::ResultErrMsg => match get(&slots, start, f.a, pc)? {
+                    Value::ResultI64(Ok(_)) => Value::Str(String::new()),
+                    Value::ResultI64(Err(msg)) => Value::Str(msg),
+                    other => {
+                        return Err(format!(
+                            "frame {pc}: result_err_msg needs result_i64, got {}",
+                            other.lane()
+                        ))
+                    }
+                },
+                Op::FfiCallI64 | Op::FfiCallStr => {
+                    let spec = ffi_spec(prog, f.imm).map_err(|e| format!("frame {pc}: {e}"))?;
+                    let args: Vec<Value> = if f.a < 0 {
+                        Vec::new()
+                    } else {
+                        match get(&slots, start, f.a, pc)? {
+                            Value::Args(list) => list,
+                            other => {
+                                return Err(format!(
+                                    "frame {pc}: ffi call needs args, got {}",
+                                    other.lane()
+                                ))
+                            }
+                        }
+                    };
+                    ffi_call(&spec, &args, pc)?
+                }
             };
             self.out.last = Some(value.clone());
             slots[pc - start] = Some(value);
@@ -3897,6 +4794,149 @@ impl<'a> Executor<'a> {
         }
         Ok(None)
     }
+}
+
+/// C-ABI FFI (Phase 7), gated by the `ffi` capability in the verifier.
+///
+/// This is a full native-code trust boundary: a program with `cap ffi`
+/// can call any function in any shared library the process can load,
+/// with integer/pointer-sized arguments. Only enable it for programs
+/// you trust exactly as much as native code. Libraries are opened with
+/// `dlopen(RTLD_NOW)` and symbols resolved with `dlsym`, directly via
+/// the platform C library — no external crates. Handles are cached for
+/// the life of the process and never closed.
+#[cfg(unix)]
+fn ffi_call(spec: &FfiSpec, args: &[Value], pc: usize) -> Result<Value, String> {
+    use std::collections::HashMap;
+    use std::ffi::{c_char, c_void, CStr, CString};
+    use std::sync::{Mutex, OnceLock};
+
+    extern "C" {
+        fn dlopen(filename: *const c_char, flag: i32) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        fn dlerror() -> *mut c_char;
+    }
+    const RTLD_NOW: i32 = 2;
+
+    type FnPtr = unsafe extern "C" fn(i64, i64, i64, i64) -> i64;
+
+    fn resolve(spec: &FfiSpec, pc: usize) -> Result<FnPtr, String> {
+        static CACHE: OnceLock<Mutex<HashMap<(String, String), usize>>> = OnceLock::new();
+        let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        let key = (spec.library.clone(), spec.symbol.clone());
+        if let Some(addr) = cache.lock().unwrap().get(&key) {
+            // SAFETY: the address came from dlsym for this exact
+            // library/symbol and libraries are never unloaded.
+            return Ok(unsafe { std::mem::transmute::<usize, FnPtr>(*addr) });
+        }
+        let lib = CString::new(spec.library.as_str())
+            .map_err(|_| format!("frame {pc}: ffi library name contains NUL"))?;
+        let sym = CString::new(spec.symbol.as_str())
+            .map_err(|_| format!("frame {pc}: ffi symbol name contains NUL"))?;
+        // SAFETY: lib/sym are valid NUL-terminated strings; dlopen and
+        // dlsym only read them. The returned function pointer is
+        // called with the argument kinds the verifier checked.
+        unsafe {
+            let handle = dlopen(lib.as_ptr(), RTLD_NOW);
+            if handle.is_null() {
+                let err = dlerror();
+                let msg = if err.is_null() {
+                    "unknown dlopen error".to_string()
+                } else {
+                    CStr::from_ptr(err).to_string_lossy().into_owned()
+                };
+                return Err(format!(
+                    "frame {pc}: ffi dlopen {:?} failed: {msg}",
+                    spec.library
+                ));
+            }
+            let addr = dlsym(handle, sym.as_ptr());
+            if addr.is_null() {
+                return Err(format!(
+                    "frame {pc}: ffi symbol {:?} not found in {:?}",
+                    spec.symbol, spec.library
+                ));
+            }
+            cache.lock().unwrap().insert(key, addr as usize);
+            Ok(std::mem::transmute::<*mut c_void, FnPtr>(addr))
+        }
+    }
+
+    if args.len() != spec.args.len() {
+        return Err(format!(
+            "frame {pc}: ffi {} takes {} argument(s), got {}",
+            spec.symbol,
+            spec.args.len(),
+            args.len()
+        ));
+    }
+    // Keep CStrings alive for the duration of the call.
+    let mut cstrings: Vec<CString> = Vec::new();
+    let mut words = [0i64; MAX_FFI_ARGS];
+    for (i, (kind, arg)) in spec.args.iter().zip(args.iter()).enumerate() {
+        words[i] = match (kind, arg) {
+            (b'i', Value::I64(v)) => *v,
+            (b's', Value::Str(text)) => {
+                let cs = CString::new(text.as_str()).map_err(|_| {
+                    format!("frame {pc}: ffi string argument contains an interior NUL")
+                })?;
+                let ptr = cs.as_ptr() as i64;
+                cstrings.push(cs);
+                ptr
+            }
+            _ => {
+                return Err(format!(
+                    "frame {pc}: ffi argument {i} lane does not match its signature kind"
+                ))
+            }
+        };
+    }
+    let func = resolve(spec, pc)?;
+    // SAFETY: see resolve(); argument words match the declared kinds
+    // (i64 by value, char* to a live CString). Extra words are ignored
+    // by callees with fewer parameters under the SysV/AAPCS64 ABIs.
+    let raw = unsafe { func(words[0], words[1], words[2], words[3]) };
+    drop(cstrings);
+    match spec.ret {
+        b'i' => Ok(Value::I64(raw)),
+        b'w' => Ok(Value::I64(raw as i32 as i64)),
+        b'u' => Ok(Value::I64(raw as u32 as i64)),
+        b's' => {
+            if raw == 0 {
+                return Err(format!(
+                    "frame {pc}: ffi {} returned a null char*",
+                    spec.symbol
+                ));
+            }
+            // SAFETY: the signature declares a char* return; scan for
+            // the NUL terminator with a hard cap, then copy as UTF-8.
+            let ptr = raw as *const u8;
+            let mut len = 0usize;
+            unsafe {
+                while len <= MAX_STRING_BYTES && *ptr.add(len) != 0 {
+                    len += 1;
+                }
+            }
+            if len > MAX_STRING_BYTES {
+                return Err(format!(
+                    "frame {pc}: ffi {} returned a string over the size limit",
+                    spec.symbol
+                ));
+            }
+            let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+            let text = String::from_utf8(bytes.to_vec())
+                .map_err(|_| format!("frame {pc}: ffi {} returned non-UTF-8 text", spec.symbol))?;
+            Ok(Value::Str(text))
+        }
+        _ => Err(format!("frame {pc}: unknown ffi return kind")),
+    }
+}
+
+#[cfg(not(unix))]
+fn ffi_call(_spec: &FfiSpec, _args: &[Value], pc: usize) -> Result<Value, String> {
+    Err(format!(
+        "frame {pc}: ffi is only supported on Unix-like platforms"
+    ))
 }
 
 /// Interpreter. Verifies first; a program that fails verification never runs.
@@ -3919,8 +4959,9 @@ pub fn run(prog: &Program) -> Result<RunOutput, String> {
                     steps: 0,
                     calls: 0,
                     rng_state: 0,
+                    globals: prog.global_inits(),
                 };
-                exec.exec_segment(prog.main_entry, prog.frames.len(), &[], 0)?;
+                exec.exec_segment(prog.main_entry, prog.frames.len(), &[], &[], 0)?;
                 Ok(exec.out)
             })
             .map_err(|e| format!("cannot spawn interpreter thread: {e}"))?;
@@ -3942,7 +4983,8 @@ pub fn run(prog: &Program) -> Result<RunOutput, String> {
 /// thread like `run`. Returns the return value plus any lines the
 /// function printed (print ops still need the `stdio` capability).
 /// Each call gets a fresh executor, so the random generator restarts
-/// from its default seed per call.
+/// from its default seed and module globals restart from their
+/// initializers per call.
 pub fn call_function(
     prog: &Program,
     name: &str,
@@ -3954,6 +4996,11 @@ pub fn call_function(
         .iter()
         .find(|f| prog.function_name(f) == name)
         .ok_or_else(|| format!("program has no function named {name}"))?;
+    if !func.captures.is_empty() {
+        return Err(format!(
+            "function {name} captures values and can only be called through a closure"
+        ));
+    }
     if args.len() != func.params.len() {
         return Err(format!(
             "function {name} takes {} argument(s), got {}",
@@ -3981,9 +5028,10 @@ pub fn call_function(
                     steps: 0,
                     calls: 0,
                     rng_state: 0,
+                    globals: prog.global_inits(),
                 };
                 let value = exec
-                    .exec_segment(entry, entry + len, args, 0)?
+                    .exec_segment(entry, entry + len, args, &[], 0)?
                     .ok_or_else(|| format!("function {name} ended without a return"))?;
                 Ok((value, exec.out.lines))
             })

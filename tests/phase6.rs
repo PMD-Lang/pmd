@@ -1,4 +1,5 @@
-//! Phase 6: full AOT coverage — all 98 opcodes on x86_64 and
+//! Phase 6: full AOT coverage — all 98 Phase 6 opcodes on x86_64 and
+//! (Phase 7's 14 new opcodes are covered in tests/phase7.rs).
 //! AArch64. Group programs below collectively exercise every opcode
 //! (asserted against `Op::ALL`); each is compiled for both targets
 //! and executed natively (x86_64 directly, AArch64 under
@@ -157,7 +158,7 @@ fn assert_native_error(name: &str, src: &str, needle: &str) {
     }
 }
 
-// ---------- group programs (union must cover all 98 opcodes) ----------
+// ---------- group programs (union covers the 98 Phase 6 opcodes) ----------
 
 const NUMERIC: &str = r#"
 cap stdio
@@ -459,7 +460,7 @@ cap stdio, random, clock, fs_read, fs_write
 }
 
 #[test]
-fn group_programs_cover_all_98_opcodes() {
+fn group_programs_cover_phase6_opcodes() {
     let dir = temp_dir("coverage");
     let path = dir.join("data.txt");
     let progs = [
@@ -476,10 +477,28 @@ fn group_programs_cover_all_98_opcodes() {
         }
     }
     let all: HashSet<&'static str> = Op::ALL.iter().map(|op| op.name()).collect();
-    let missing: Vec<&&str> = all.difference(&covered).collect();
-    assert!(
-        missing.is_empty(),
-        "group programs must exercise every opcode; missing: {missing:?}"
+    let mut missing: Vec<&str> = all.difference(&covered).cloned().collect();
+    missing.sort();
+    // Exactly the 14 Phase 7 opcodes are not in the Phase 6 groups;
+    // tests/phase7.rs exercises those.
+    assert_eq!(
+        missing,
+        vec![
+            "call_closure",
+            "capture",
+            "closure_new",
+            "ffi_call_i64",
+            "ffi_call_str",
+            "global_get",
+            "global_set",
+            "result_err",
+            "result_err_msg",
+            "result_is_ok",
+            "result_ok",
+            "result_try",
+            "result_unwrap",
+            "result_unwrap_or",
+        ]
     );
     assert_eq!(covered.len(), 98);
     for op in Op::ALL {

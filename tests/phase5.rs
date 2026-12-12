@@ -411,7 +411,7 @@ fn mcp_protocol_and_tools() {
     assert_eq!(get(get(result, "serverInfo"), "name").as_str(), Some("pmd"));
     assert_eq!(
         get(get(result, "serverInfo"), "version").as_str(),
-        Some("0.6.0")
+        Some("0.7.0")
     );
 
     // Notifications get no response.
@@ -938,10 +938,10 @@ fn lambda_handler_validation() {
 }
 
 #[test]
-fn cli_version_is_phase6() {
+fn cli_version_is_phase7() {
     let out = Command::new(env!("CARGO_BIN_EXE_pmd"))
         .arg("--version")
         .output()
         .unwrap();
-    assert!(String::from_utf8_lossy(&out.stdout).contains("pmd 0.6.0"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("pmd 0.7.0"));
 }

@@ -1,0 +1,14 @@
+# Phase 7: C-ABI FFI. The ffi capability is a full native-code trust
+# boundary: only run programs you trust as much as native code.
+# Signature kinds: return i=i64, w=i32, u=u32, s=char* (ffi_call_str);
+# arguments i=i64 by value, s=str as NUL-terminated char*.
+cap stdio, ffi
+%neg = const_i64 -7
+%abs = ffi_call_i64 "libc.so.6" "abs" "w:i" %neg
+%p1 = print_i %abs
+%hello = const_str "hello pmd"
+%len = ffi_call_i64 "libc.so.6" "strlen" "i:s" %hello
+%p2 = print_i %len
+%err_no = const_i64 2
+%err_text = ffi_call_str "libc.so.6" "strerror" "s:i" %err_no
+%p3 = print_str %err_text
