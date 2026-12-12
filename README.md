@@ -22,11 +22,11 @@ linker.
 - Website: <https://pmdlang.com>
 - Source repository: <https://github.com/PMD-Lang/pmd>
 - Contact: <thuong@pmdlang.com>
-- Current release: **Pmd 1.0.7**
+- Current release: **Pmd 1.0.8**
 - License: **MIT OR Apache-2.0**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.7](https://img.shields.io/badge/Version-1.0.7-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.8](https://img.shields.io/badge/Version-1.0.8-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -285,7 +285,7 @@ toolchain binary is 3,131,864 B; a clean toolchain build takes
 
 ## Installation
 
-> **Status:** Pmd 1.0.7 is the current stable release. Pmd is **not yet in
+> **Status:** Pmd 1.0.8 is the current stable release. Pmd is **not yet in
 > the official Ubuntu package archive** — `sudo apt install pmd` does not
 > work today. The supported routes are the `.deb` package, the release
 > tarball, the install script, or building from source with Cargo. A
@@ -296,12 +296,12 @@ toolchain binary is 3,131,864 B; a clean toolchain build takes
 
 ### Ubuntu / Debian (`.deb` package)
 
-Download `pmd_1.0.7_amd64.deb` from the release page at
+Download `pmd_1.0.8_amd64.deb` from the release page at
 <https://github.com/PMD-Lang/pmd/releases> (or from <https://pmdlang.com>),
 then install it with APT so dependencies are resolved automatically:
 
 ```bash
-sudo apt install ./pmd_1.0.7_amd64.deb
+sudo apt install ./pmd_1.0.8_amd64.deb
 pmd --version
 ```
 
@@ -311,14 +311,14 @@ or a VPS.
 ### Linux tarball
 
 Release tarballs are published for `x86_64` and `AArch64`
-(`pmd-1.0.7-linux-x86_64.tar.gz`, `pmd-1.0.7-linux-aarch64.tar.gz`),
+(`pmd-1.0.8-linux-x86_64.tar.gz`, `pmd-1.0.8-linux-aarch64.tar.gz`),
 together with `SHA256SUMS` for verification. The archive extracts into a
-`pmd-1.0.7-linux-x86_64/` subdirectory containing the `pmd` binary, the
+`pmd-1.0.8-linux-x86_64/` subdirectory containing the `pmd` binary, the
 license files, and an install script:
 
 ```bash
-tar -xzf pmd-1.0.7-linux-x86_64.tar.gz
-cd pmd-1.0.7-linux-x86_64
+tar -xzf pmd-1.0.8-linux-x86_64.tar.gz
+cd pmd-1.0.8-linux-x86_64
 ./install.sh            # installs to ~/.local by default
 pmd --version
 ```
@@ -331,8 +331,8 @@ Releases:
 
 ```bash
 ./install.sh                          # from this directory / tarball
-PMD_DOWNLOAD=1 ./install.sh           # download Pmd 1.0.7 from GitHub
-PMD_VERSION=1.0.7 PMD_DOWNLOAD=1 ./install.sh ~/.local
+PMD_DOWNLOAD=1 ./install.sh           # download Pmd 1.0.8 from GitHub
+PMD_VERSION=1.0.8 PMD_DOWNLOAD=1 ./install.sh ~/.local
 ```
 
 The script is [`install.sh`](./install.sh) in this repository; read it
@@ -348,7 +348,7 @@ git clone https://github.com/PMD-Lang/pmd.git
 cd pmd
 cargo build --release
 ./target/release/pmd --version
-# pmd 1.0.7
+# pmd 1.0.8
 ```
 
 Building Pmd itself needs only Cargo — there are no external crates.
@@ -658,7 +658,7 @@ The cloud guide is on the website at <https://pmdlang.com/cloud/>.
 
 ## Project Status and Roadmap
 
-Pmd 1.0.7 is the current stable release: the language, verifier, native
+Pmd 1.0.8 is the current stable release: the language, verifier, native
 compiler, web framework, Lambda runtime, package manager, MCP/LSP servers,
 formatter, and debugger are complete and tested — 169 tests, with CI
 running format, clippy, the full test suite, and an AArch64 build check on

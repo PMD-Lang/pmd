@@ -4,7 +4,7 @@ on:
   push:
   pull_request:
 
-# 1.0.7: real per-OS matrix. The Windows and macOS legs execute
+# 1.0.8: real per-OS matrix. The Windows and macOS legs execute
 # the new PE / Mach-O core-subset backends natively
 # (tests/platform107.rs); the Linux ARM64 leg executes AArch64 ELF
 # natively instead of relying on qemu. fmt stays single-leg so a

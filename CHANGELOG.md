@@ -7,6 +7,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 for the toolchain. The `.pd` binary format is versioned separately; see
 `SPEC.md`.
 
+## [1.0.8] - 2026-12-12
+
+### Fixed
+
+- **CI clippy on ARM/macOS/Windows**: cfg-gated the x86_64-Linux-only
+  native test helpers in `tests/phase3.rs` (and their `run`/`Output`
+  imports) to `all(target_os = "linux", target_arch = "x86_64")`, and
+  moved the temp-dir creation in `tests/phase9.rs` inside the same cfg
+  block, so `cargo clippy --all-targets -- -D warnings` no longer
+  reports dead code / unused variables on AArch64, macOS, or Windows.
+  No backend execution test was skipped; the Windows/macOS/ARM CI legs
+  still execute their native outputs.
+
 ## [1.0.7] - 2026-12-12
 
 ### Added

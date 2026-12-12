@@ -1,7 +1,11 @@
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::Command;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use std::process::Output;
 
-use pmd::{aot_supported_op, assemble, compile_aot, run, AotTarget, Op, Program};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use pmd::run;
+use pmd::{aot_supported_op, assemble, compile_aot, AotTarget, Op, Program};
 
 fn temp_dir(name: &str) -> PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,6 +28,7 @@ fn temp_dir(name: &str) -> PathBuf {
 
 /// Compile to x86_64, write the binary, and run it. Only meaningful on
 /// an x86_64 host; the tests using it are cfg-gated.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn run_native_x86(name: &str, src: &str) -> Output {
     let prog = assemble(src).expect("assemble");
     let bytes = compile_aot(&prog, AotTarget::X86_64).expect("compile x86_64");
@@ -39,6 +44,7 @@ fn run_native_x86(name: &str, src: &str) -> Output {
 
 /// Run a just-written executable. Exec can transiently fail with
 /// ETXTBSY ("Text file busy") under parallel test load; retry briefly.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn run_executable(path: &std::path::Path) -> Output {
     for attempt in 0..50 {
         match Command::new(path).output() {
@@ -52,6 +58,7 @@ fn run_executable(path: &std::path::Path) -> Output {
     unreachable!()
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn stdout_lines(out: &Output) -> Vec<String> {
     String::from_utf8_lossy(&out.stdout)
         .lines()
@@ -60,6 +67,7 @@ fn stdout_lines(out: &Output) -> Vec<String> {
 }
 
 /// The native binary must print exactly what the interpreter prints.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn assert_matches_interpreter(name: &str, src: &str) {
     let prog = assemble(src).expect("assemble");
     let expected = run(&prog).expect("interpreter run").lines;
@@ -77,6 +85,7 @@ fn assert_matches_interpreter(name: &str, src: &str) {
     );
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn assert_native_error(name: &str, src: &str, needle: &str) {
     // The interpreter must reject it too (same deterministic error class).
     let prog = assemble(src).expect("assemble");

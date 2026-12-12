@@ -210,10 +210,12 @@ fn simd_assert_finite_rejects_inf() {
                %p = print_f %sum\n";
     let prog = assemble(src).expect("assemble");
     assert!(run(&prog).is_err(), "interpreter must reject inf");
-    let dir = temp_dir("finite");
     let bytes = compile_aot(&prog, AotTarget::X86_64).expect("compile x86_64");
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    let _ = &bytes;
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
+        let dir = temp_dir("finite");
         let path = dir.join("finite_native");
         std::fs::write(&path, &bytes).expect("write native");
         #[cfg(unix)]
