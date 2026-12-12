@@ -1,53 +1,37 @@
-# Pmd — 日本語
+<p align="center">
+  <img src="assets/pmd-banner-dark.png" alt="Pmd Language" width="100%">
+</p>
 
-![Pmd](assets/pmd-mark.svg)
+# Pmd (`.pd`) — AI エージェントのための 128 ビットバイナリプログラミング言語
 
-Pmd は AI エージェント向けの固定フレーム・バイナリプログラミング言語で、ゼロから設計・実装されています。プログラムは 16 バイト命令フレームのグラフであり、静的ベリファイアが実行前に SSA 順序、境界、型レーン、関数シグネチャ、呼び出し制限、ケイパビリティ付与を検査します。
+**Pmd は、AI エージェントが書き、検証し、実行するために設計されたバイナリプログラミング言語です。** プログラムは固定 16 バイトの命令フレームのグラフです。静的検証器が実行前に構造、境界、型、呼び出し制限、能力の許可を検査し、シンボリックアセンブリ形式（`.pds`）により人間にもエージェントにも読みやすくなっています。
 
-Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE-MIT)
+[![Version: 1.0.1](https://img.shields.io/badge/Version-1.0.1-informational.svg)](https://github.com/PMD-Lang/pmd/releases)
+[![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
 [en](README.md) · [vi](README.vi.md) · [zh](README.zh.md) · [ja](README.ja.md) · [ko](README.ko.md) · [ru](README.ru.md) · [de](README.de.md) · [fr](README.fr.md) · [es](README.es.md) · [pt](README.pt.md) · [it](README.it.md) · [nl](README.nl.md)
 
+## 主な機能
+
+- 112 個のオペコード、統一された固定フレーム形式（`.pd` v1.2）、実行前の検証
+- Linux x86_64 と AArch64 を完全にカバーするネイティブ AOT コンパイラ、SIMD ベクトルコード生成
+- Pmd Web：ハンドラを Pmd 自体で書く HTTP/1.1 サーバー
+- AWS Lambda カスタムランタイム、パッケージマネージャ、MCP・LSP サーバー、フォーマッタ、フレーム単位のデバッガ
+- 外部クレートなし。ビルドには Cargo のみが必要
+
 ## インストール
 
-リリース tarball、.deb パッケージ、または Cargo によるソースビルド（外部クレートなし）からインストールできます。
+[GitHub Releases](https://github.com/PMD-Lang/pmd/releases) から Pmd 1.0.1 をダウンロードしてください。Linux x86_64 / AArch64 向け tarball と Debian パッケージがあり、`SHA256SUMS` で検証できます。
 
 ```sh
-# release tarball / .deb: see GitHub Releases (PMD-Lang/pmd)
-./install.sh            # from an unpacked tarball (default prefix ~/.local)
-cargo build --release   # or build from source
+./install.sh
+pmd --version
+pmd run examples/functions.pds
+pmd new --web myweb
+pmd serve myweb
 ```
 
-## クイックスタート
+現在の安定版は 1.0.1 です。完全な仕様は [SPEC.md](SPEC.md)（英語）をご覧ください。本ページは要約です。
 
-```sh
-./target/release/pmd new myapp
-./target/release/pmd run examples/functions.pds
-./target/release/pmd build examples/functions.pds --target x86_64 -o functions
-./functions
-./target/release/pmd new --web myweb
-./target/release/pmd serve myweb        # http://127.0.0.1:8080/
-./target/release/pmd mcp                # MCP server over stdio
-cargo test
-```
-
-## 機能
-
-- 112 オペコード、ベリファイア、アセンブラ (.pds)、インタプリタ、デコンパイラ
-- Linux x86_64 / AArch64 向け AOT ネイティブコンパイラ（全 112 オペコード、SIMD ベクトル生成）
-- Pmd Web：ハンドラを Pmd 自身で書く HTTP/1.1 サーバ（keep-alive、chunked、gzip）
-- パッケージマネージャ：パス／レジストリディレクトリ／git 依存とチェックサム付きロックファイル
-- MCP サーバ（tools/resources/prompts）、LSP（補完/ホバー/定義）、フレームデバッガ
-- AWS Lambda カスタムランタイム
-
-## ステータス
-
-バージョン 0.9.0（フェーズ 9）。完全な仕様は SPEC.md（英語）です。本ページは要約です。
-
-## 既知の制限
-
-TLS 内蔵なし（リバースプロキシを使用）、HTTP/2/WebSocket なし、クロージャは fn(i64) -> i64 固定、パッケージは完全一致ピン、レジストリはディレクトリ（ホスト型サービスは未提供）。
-
-完全なドキュメント：リポジトリ直下の SPEC.md と README.md。
-
-注：本ページは機械翻訳の要約で、ネイティブレビューは未実施です。
+Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

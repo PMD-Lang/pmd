@@ -1,53 +1,37 @@
-# Pmd — Português
+<p align="center">
+  <img src="assets/pmd-banner-dark.png" alt="Pmd Language" width="100%">
+</p>
 
-![Pmd](assets/pmd-mark.svg)
+# Pmd (`.pd`) — Uma linguagem de programação binária de 128 bits para agentes de IA
 
-Pmd é uma linguagem de programação binária de frames fixos para agentes de IA, projetada e implementada do zero. Os programas são grafos de frames de instrução de 16 bytes; um verificador estático confere a ordem SSA, limites, lanes de tipos, assinaturas de funções, limites de chamada e capacidades concedidas antes de executar.
+**Pmd é uma linguagem de programação binária projetada para agentes de IA escreverem, verificarem e executarem.** Os programas são grafos de quadros de instruções fixos de 16 bytes. Um verificador estático confere estrutura, limites, tipos, limites de chamadas e permissões de capacidade antes da execução, e a forma de montagem simbólica (`.pds`) mantém os programas legíveis para humanos e agentes.
 
-Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE-MIT)
+[![Version: 1.0.1](https://img.shields.io/badge/Version-1.0.1-informational.svg)](https://github.com/PMD-Lang/pmd/releases)
+[![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
 [en](README.md) · [vi](README.vi.md) · [zh](README.zh.md) · [ja](README.ja.md) · [ko](README.ko.md) · [ru](README.ru.md) · [de](README.de.md) · [fr](README.fr.md) · [es](README.es.md) · [pt](README.pt.md) · [it](README.it.md) · [nl](README.nl.md)
 
-## Instalação
-
-A partir de um tarball de release, pacote .deb ou compilando o código-fonte com Cargo (sem crates externos).
-
-```sh
-# release tarball / .deb: see GitHub Releases (PMD-Lang/pmd)
-./install.sh            # from an unpacked tarball (default prefix ~/.local)
-cargo build --release   # or build from source
-```
-
-## Início rápido
-
-```sh
-./target/release/pmd new myapp
-./target/release/pmd run examples/functions.pds
-./target/release/pmd build examples/functions.pds --target x86_64 -o functions
-./functions
-./target/release/pmd new --web myweb
-./target/release/pmd serve myweb        # http://127.0.0.1:8080/
-./target/release/pmd mcp                # MCP server over stdio
-cargo test
-```
-
 ## Recursos
 
-- 112 opcodes, verificador, assembler (.pds), interpretador, descompilador
-- Compilador AOT nativo para Linux x86_64 e AArch64 (todos os 112 opcodes, geração vetorial SIMD)
-- Pmd Web: servidor HTTP/1.1 cujo handler é escrito no próprio Pmd (keep-alive, chunked, gzip)
-- Gerenciador de pacotes: dependências por caminho, registro-diretório e git, lockfile com checksums
-- Servidor MCP (tools/resources/prompts), LSP (completar/hover/definição), depurador por frame
-- Runtime personalizado da AWS Lambda
+- 112 opcodes, um único formato de quadro fixo (`.pd` v1.2), verificação antes da execução
+- Compilador AOT nativo com cobertura completa para Linux x86_64 e AArch64, geração de código vetorial SIMD
+- Pmd Web: servidor HTTP/1.1 cujos manipuladores são escritos no próprio Pmd
+- Runtime personalizado da AWS Lambda, gerenciador de pacotes, servidores MCP e LSP, formatador e depurador por quadros
+- Sem crates externos; para compilar basta o Cargo
 
-## Estado
+## Instalação
 
-Versão 0.9.0 (fase 9). A especificação completa é o SPEC.md (inglês); esta página é um resumo.
+Baixe o Pmd 1.0.1 em [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): pacotes tar para Linux x86_64 e AArch64 ou o pacote Debian, verificáveis com `SHA256SUMS`.
 
-## Limites conhecidos
+```sh
+./install.sh
+pmd --version
+pmd run examples/functions.pds
+pmd new --web myweb
+pmd serve myweb
+```
 
-Sem TLS embutido (use um proxy reverso), sem HTTP/2/WebSocket, closures com assinatura fixa fn(i64) -> i64, versões de pacotes fixadas exatamente, registros são diretórios (ainda sem serviço hospedado).
+A versão estável atual é 1.0.1. A especificação completa está em [SPEC.md](SPEC.md) (em inglês); esta página é um resumo.
 
-Documentação completa: SPEC.md e README.md na raiz do repositório.
-
-Nota: resumo traduzido por máquina, ainda sem revisão nativa.
+Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

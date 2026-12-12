@@ -919,7 +919,7 @@ resources + prompts, a package manager with path/registry/git
 dependencies and a checksum lockfile, formatter + LSP with
 diagnostics/formatting/completion/hover/definition, a frame
 debugger/tracer, and a Lambda custom runtime. Toolchain version
-0.9.0; no external crates (git dependencies use the system git CLI;
+1.0.1; no external crates (git dependencies use the system git CLI;
 the embedded runtime blobs are built from `runtime/pmd_rt.rs` with
 rustc and committed; building Pmd itself needs only cargo).
 

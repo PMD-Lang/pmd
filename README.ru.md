@@ -1,53 +1,37 @@
-# Pmd — Русский
+<p align="center">
+  <img src="assets/pmd-banner-dark.png" alt="Pmd Language" width="100%">
+</p>
 
-![Pmd](assets/pmd-mark.svg)
+# Pmd (`.pd`) — 128-битный бинарный язык программирования для ИИ-агентов
 
-Pmd — бинарный язык программирования с фиксированными кадрами для ИИ-агентов, спроектированный и реализованный с нуля. Программы — графы 16-байтных кадров инструкций; статический верификатор проверяет порядок SSA, границы, типовые дорожки, сигнатуры функций, лимиты вызовов и выданные возможности до выполнения.
+**Pmd — бинарный язык программирования, созданный для того, чтобы ИИ-агенты писали, проверяли и запускали код.** Программы представляют собой графы фиксированных 16-байтных кадров инструкций. Статический верификатор до запуска проверяет структуру, границы, типы, ограничения вызовов и выданные возможности, а символьная форма ассемблера (`.pds`) делает программы читаемыми и для людей, и для агентов.
 
-Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE-MIT)
+[![Version: 1.0.1](https://img.shields.io/badge/Version-1.0.1-informational.svg)](https://github.com/PMD-Lang/pmd/releases)
+[![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
 [en](README.md) · [vi](README.vi.md) · [zh](README.zh.md) · [ja](README.ja.md) · [ko](README.ko.md) · [ru](README.ru.md) · [de](README.de.md) · [fr](README.fr.md) · [es](README.es.md) · [pt](README.pt.md) · [it](README.it.md) · [nl](README.nl.md)
 
+## Основные возможности
+
+- 112 опкодов, единый фиксированный формат кадров (`.pd` v1.2), проверка до запуска
+- Нативный AOT-компилятор с полным покрытием Linux x86_64 и AArch64, генерация векторного SIMD-кода
+- Pmd Web: HTTP/1.1-сервер, обработчики которого пишутся на самом Pmd
+- Пользовательская среда выполнения AWS Lambda, менеджер пакетов, серверы MCP и LSP, форматтер и покадровый отладчик
+- Без внешних крейтов; для сборки нужен только Cargo
+
 ## Установка
 
-Из релизного tarball, пакета .deb или сборкой из исходников через Cargo (без внешних крейтов).
+Скачайте Pmd 1.0.1 из [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): архивы для Linux x86_64 и AArch64 или пакет Debian, с проверкой по `SHA256SUMS`.
 
 ```sh
-# release tarball / .deb: see GitHub Releases (PMD-Lang/pmd)
-./install.sh            # from an unpacked tarball (default prefix ~/.local)
-cargo build --release   # or build from source
+./install.sh
+pmd --version
+pmd run examples/functions.pds
+pmd new --web myweb
+pmd serve myweb
 ```
 
-## Быстрый старт
+Текущая стабильная версия — 1.0.1. Полная спецификация — [SPEC.md](SPEC.md) (на английском); эта страница является кратким изложением.
 
-```sh
-./target/release/pmd new myapp
-./target/release/pmd run examples/functions.pds
-./target/release/pmd build examples/functions.pds --target x86_64 -o functions
-./functions
-./target/release/pmd new --web myweb
-./target/release/pmd serve myweb        # http://127.0.0.1:8080/
-./target/release/pmd mcp                # MCP server over stdio
-cargo test
-```
-
-## Возможности
-
-- 112 опкодов, верификатор, ассемблер (.pds), интерпретатор, декомпилятор
-- AOT-компилятор в нативный код для Linux x86_64 и AArch64 (все 112 опкодов, SIMD-векторы)
-- Pmd Web: HTTP/1.1-сервер, обработчик которого написан на самом Pmd (keep-alive, chunked, gzip)
-- Менеджер пакетов: зависимости по пути, из каталога-реестра и git, lockfile с контрольными суммами
-- MCP-сервер (tools/resources/prompts), LSP (автодополнение/hover/definition), покадровый отладчик
-- Кастомный рантайм AWS Lambda
-
-## Статус
-
-Версия 0.9.0 (фаза 9). Полная спецификация — SPEC.md (английский); эта страница — краткое изложение.
-
-## Известные ограничения
-
-Нет встроенного TLS (используйте обратный прокси), нет HTTP/2/WebSocket, сигнатура замыканий фиксирована fn(i64) -> i64, версии пакетов фиксируются точно, реестры — каталоги (хостинга пока нет).
-
-Полная документация: SPEC.md и README.md в корне репозитория.
-
-Примечание: это машинный перевод краткого изложения, без проверки носителем языка.
+Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

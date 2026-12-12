@@ -3348,10 +3348,12 @@ mod arm {
             self.add_reg(16, 12, 9);
             self.insn(0x7940_0000 | (16 << 5) | 2); // ldrh w2,[x16]
             self.insn(0x6f00_e402); // movi v2.2d,#0
-            self.insn(0x4e01_1c42); // ins v2.b[0],w2
+            self.insn(0x4e01_1c42); // ins v2.b[0],w2 (mask byte 0)
+            self.insn(0x5308_7c42); // lsr w2,w2,#8
+            self.insn(0x4e03_1c42); // ins v2.b[1],w2 (mask byte 1)
             self.insn(0x2f08_a442); // ushll v2.8h,v2.8b,#0
             self.insn(0x2f10_a442); // ushll v2.4s,v2.4h,#0
-            self.insn(0x4ec0_3842 | (2 << 16)); // zip1 v2.2d,v2.2d,v2.2d
+            self.insn(0x2f20_a442); // ushll v2.2d,v2.2s,#0
             self.insn(0x4ee0_9842); // cmeq v2.2d,v2.2d,#0
         }
         /// Pair-loop guard: branch to tail unless x9+2 <= x10.
