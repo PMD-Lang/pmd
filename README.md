@@ -22,11 +22,11 @@ linker.
 - Website: <https://pmdlang.com>
 - Source repository: <https://github.com/PMD-Lang/pmd>
 - Contact: <thuong@pmdlang.com>
-- Current release: **Pmd 1.0.1**
+- Current release: **Pmd 1.0.2**
 - License: **MIT OR Apache-2.0**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.1](https://img.shields.io/badge/Version-1.0.1-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.2](https://img.shields.io/badge/Version-1.0.2-informational.svg)](./CHANGELOG.md)
 [![Spec: 112 opcodes](https://img.shields.io/badge/Spec-112%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -103,9 +103,19 @@ Pmd removes that text layer from the machine-facing side of programming:
   `dlopen`/`dlsym` instead.
 - **SIMD vector code** — vector arithmetic and reductions compile to SSE2
   (x86_64) or NEON (AArch64) instructions with scalar tails.
-- **Measured performance** (native vs interpreter, best of five runs,
-  process startup included): recursion **29.0x**, strings **10.7x**, vectors
-  **3.2x**, JSON **2.8x**. Reproduce with `benchmarks/bench.py`.
+- **Measured performance** (Pmd 1.0.2, best of five runs, process startup
+  included, shared AMD EPYC VM; full tables, method, and limitations in
+  [`benchmarks/RESULTS.md`](./benchmarks/RESULTS.md)): native vs
+  interpreter — recursion **22.4x**, strings **10.7x**, small-array churn
+  **7.4x**, JSON **2.1x**, vectors **1.8x**, and native **loses** file
+  I/O (**0.4x**). Against Rust (`rustc -O`) on the same workloads, Pmd
+  native wins strings, startup (0.2 ms), binary size (8.2–98 KB vs
+  337 KB stripped Rust hello), and compile time (~2 ms vs ~0.1 s), but
+  loses fib, vector, and array churn. Pmd Web served `/api/hello` at
+  **2,948 req/s** (p50 0.29 ms, single keep-alive connection, Python
+  client), and the verifier checked a generated 100k-frame program in
+  **246 ms**. Go was not measured (not installed on the benchmark
+  machine). Reproduce with `python3 benchmarks/bench.py`.
 - **Pmd Web** — `pmd new --web <dir>` scaffolds a complete website whose
   request handler is written in Pmd itself, and `pmd serve` / `pmd dev` runs
   it: HTTP/1.1 keep-alive, chunked bodies, custom handler headers, gzip,
@@ -117,17 +127,21 @@ Pmd removes that text layer from the machine-facing side of programming:
   `pmd.toml`, immutable published versions, and a checksum lockfile
   (`pmd.lock`) verified with `pmd install --locked`.
 - **Agent and editor tooling** — `pmd mcp` exposes the toolchain over the
-  Model Context Protocol (tools, resources, prompts), `pmd lsp` serves
-  editors with diagnostics, formatting, completion, hover, and
-  go-to-definition, `pmd fmt` formats `.pds` source, and `pmd debug` is a
-  frame-level debugger.
+  Model Context Protocol with **8 tools** (`check`, `run`, `inspect`,
+  `fmt`, `decompile`, `new`, `benchmark`, `explain`), resources, and
+  prompts; failed calls return structured diagnostics (stable error
+  code, frame/line position, fix hint). `llms.txt`, `llms-full.txt`,
+  `AGENTS.md`, and `examples/agent/` ground AI agents before they write
+  code. `pmd lsp` serves editors with diagnostics, formatting,
+  completion, hover, and go-to-definition, `pmd fmt` formats `.pds`
+  source, and `pmd debug` is a frame-level debugger.
 - **No external dependencies** — the toolchain builds with Cargo alone; the
   embedded native runtime is compiled from `runtime/pmd_rt.rs` and shipped
   in-tree.
 
 ## Installation
 
-> **Status:** Pmd 1.0.1 is the current stable release. Pmd is **not yet in
+> **Status:** Pmd 1.0.2 is the current stable release. Pmd is **not yet in
 > the official Ubuntu package archive** — `sudo apt install pmd` does not
 > work today. The supported routes are the `.deb` package, the release
 > tarball, the install script, or building from source with Cargo. A
@@ -138,12 +152,12 @@ Pmd removes that text layer from the machine-facing side of programming:
 
 ### Ubuntu / Debian (`.deb` package)
 
-Download `pmd_1.0.1_amd64.deb` from the release page at
+Download `pmd_1.0.2_amd64.deb` from the release page at
 <https://github.com/PMD-Lang/pmd/releases> (or from <https://pmdlang.com>),
 then install it with APT so dependencies are resolved automatically:
 
 ```bash
-sudo apt install ./pmd_1.0.1_amd64.deb
+sudo apt install ./pmd_1.0.2_amd64.deb
 pmd --version
 ```
 
@@ -153,14 +167,14 @@ or a VPS.
 ### Linux tarball
 
 Release tarballs are published for `x86_64` and `AArch64`
-(`pmd-1.0.1-linux-x86_64.tar.gz`, `pmd-1.0.1-linux-aarch64.tar.gz`),
+(`pmd-1.0.2-linux-x86_64.tar.gz`, `pmd-1.0.2-linux-aarch64.tar.gz`),
 together with `SHA256SUMS` for verification. The archive extracts into a
-`pmd-1.0.1-linux-x86_64/` subdirectory containing the `pmd` binary, the
+`pmd-1.0.2-linux-x86_64/` subdirectory containing the `pmd` binary, the
 license files, and an install script:
 
 ```bash
-tar -xzf pmd-1.0.1-linux-x86_64.tar.gz
-cd pmd-1.0.1-linux-x86_64
+tar -xzf pmd-1.0.2-linux-x86_64.tar.gz
+cd pmd-1.0.2-linux-x86_64
 ./install.sh            # installs to ~/.local by default
 pmd --version
 ```
@@ -173,8 +187,8 @@ Releases:
 
 ```bash
 ./install.sh                          # from this directory / tarball
-PMD_DOWNLOAD=1 ./install.sh           # download Pmd 1.0.1 from GitHub
-PMD_VERSION=1.0.1 PMD_DOWNLOAD=1 ./install.sh ~/.local
+PMD_DOWNLOAD=1 ./install.sh           # download Pmd 1.0.2 from GitHub
+PMD_VERSION=1.0.2 PMD_DOWNLOAD=1 ./install.sh ~/.local
 ```
 
 The script is [`install.sh`](./install.sh) in this repository; read it
@@ -190,7 +204,7 @@ git clone https://github.com/PMD-Lang/pmd.git
 cd pmd
 cargo build --release
 ./target/release/pmd --version
-# pmd 1.0.1
+# pmd 1.0.2
 ```
 
 Building Pmd itself needs only Cargo — there are no external crates.
@@ -411,14 +425,23 @@ registry, a web server, TLS proxy samples, and a Lambda function.
 ### MCP server (`pmd mcp`)
 
 `pmd mcp` is a stdio JSON-RPC 2.0 Model Context Protocol server that lets
-an AI agent use the whole toolchain natively. It exposes **tools** to
-check, run, inspect, and format programs; **resources** that ground the
+an AI agent use the whole toolchain natively. It exposes **8 tools** —
+`check`, `run`, `inspect`, `fmt`, `decompile`, `new` (scaffold a
+hello/web/lambda project), `benchmark` (time interpreter vs native), and
+`explain` (explain a program or an error); **resources** that ground the
 agent before it writes code (`pmd://spec`, `pmd://readme`,
-`pmd://opcodes` with all 112 opcodes and their required capabilities, and
-bundled examples); and **prompts** for writing, reviewing, explaining, and
-fixing programs. Point your MCP client at the `pmd mcp` command; it waits
-on stdin, so do not run it bare in a terminal. `pmd lsp` serves editors
-with diagnostics, formatting, completion, hover, and go-to-definition.
+`pmd://opcodes` with all 112 opcodes and their required capabilities,
+`pmd://llms`, `pmd://llms-full`, `pmd://agents`, and bundled examples
+including `pmd://examples/agent/*`); and **prompts** for writing,
+reviewing, explaining, and fixing programs. Failed tool calls return
+structured diagnostics — a stable error `code`, `frame`/`line` position,
+and a fix `hint` — and plain-text assembler/verifier errors carry the
+same hint. For agents without MCP, `llms.txt` / `llms-full.txt` and
+`AGENTS.md` at the repository root plus the runnable programs in
+`examples/agent/` provide the same grounding. Point your MCP client at
+the `pmd mcp` command; it waits on stdin, so do not run it bare in a
+terminal. `pmd lsp` serves editors with diagnostics, formatting,
+completion, hover, and go-to-definition.
 
 ## Documentation and Languages
 
@@ -472,9 +495,9 @@ The cloud guide is on the website at <https://pmdlang.com/cloud/>.
 
 ## Project Status and Roadmap
 
-Pmd 1.0.1 is the current stable release: the language, verifier, native
+Pmd 1.0.2 is the current stable release: the language, verifier, native
 compiler, web framework, Lambda runtime, package manager, MCP/LSP servers,
-formatter, and debugger are complete and tested — 127 tests, with CI
+formatter, and debugger are complete and tested — 136 tests, with CI
 running format, clippy, the full test suite, and an AArch64 build check on
 every push. Release packages (`.deb`, `x86_64` and `AArch64` tarballs,
 `SHA256SUMS`) are published on GitHub Releases, and the official website,

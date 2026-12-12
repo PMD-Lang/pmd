@@ -29,9 +29,11 @@ cargo build --release
 ./target/release/pmd new --lambda myfn  # AWS Lambda custom runtime scaffold
 ```
 
+**Pmd 1.0.2 — ベンチマークと AI サポート：**ネイティブとインタプリタの実測比較（5 回の最良値、起動時間込み。手法と限界の詳細は `benchmarks/RESULTS.md`、再現は `python3 benchmarks/bench.py`）：fib(27) **22.4x**、文字列 **10.7x**、JSON **2.1x**、ベクトル **1.8x**、ファイル I/O ではネイティブが**負け**（**0.4x**）。Pmd Web は `/api/hello` で **2,948 req/s**、検証器は 100k フレームのプログラムを **246 ms** で検査しました。MCP サーバーは **8 ツール**（`check`、`run`、`inspect`、`fmt`、`decompile`、`new`、`benchmark`、`explain`）を提供し、構造化診断（安定したエラーコード、フレーム/行位置、修正ヒント）に加え、AI エージェント向けに `llms.txt`、`llms-full.txt`、`AGENTS.md`、実行可能な `examples/agent/` を備えます。
+
 ## ステータス
 
-バージョン 1.0.1（フェーズ 9）。完全な仕様は SPEC.md（英語）です。本ページは要約です。
+バージョン 1.0.2（フェーズ 9）。完全な仕様は SPEC.md（英語）です。本ページは要約です。
 
 ## 既知の制限
 

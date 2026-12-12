@@ -618,7 +618,7 @@ program is served static-only. `examples/web_server/` is the same
 project, checked into the repo and exercised by the test suite over
 real TCP on an ephemeral port.
 
-## 11. MCP server (Phase 5 tools, Phase 8 resources/prompts)
+## 11. MCP server (Phase 5 tools, Phase 8 resources/prompts, agent tools)
 
 `pmd mcp` serves the Model Context Protocol over stdio: JSON-RPC 2.0,
 one message per line, no external dependencies. Methods:
@@ -636,18 +636,40 @@ found, `-32602` unknown tool/prompt or missing prompt argument,
 `isError: true`, per MCP convention. Batch arrays are handled
 element-wise.
 
-Tools — each takes exactly one of `source` (`.pds` text) or `path`
-(`.pds`/`.pd` file; package imports resolve against the nearest
-`pmd.toml`), and returns human-readable `content` text plus a
-`structuredContent` object:
+Tools return human-readable `content` text plus a `structuredContent`
+object. Program tools take exactly one of `source` (`.pds` text) or
+`path` (`.pds`/`.pd` file; package imports resolve against the
+nearest `pmd.toml`). Tool failures carry `ok: false`, the `error`
+message, a stable diagnostic `code` (`PMD_CAPABILITY`,
+`PMD_LANE_MISMATCH`, `PMD_SSA_ORDER`, `PMD_UNKNOWN_OPCODE`, ...),
+`frame` and/or `line` position when known, and a fix `hint` when one
+can be derived; plain-text assembler/verifier errors carry the same
+information as `(source line N)` plus a `; hint: ...` suffix.
 
 - `check` — assemble + verify; frame count, capabilities, function
   signatures.
-- `run` — verify and execute in the interpreter; the printed lines.
-  Capabilities declared in the source gate file/time/random effects
-  exactly as with `pmd run`.
+- `run` — verify and execute in the interpreter; the printed lines
+  and duration. Capabilities declared in the source gate
+  file/time/random effects exactly as with `pmd run`.
 - `inspect` — counts, call limits, capabilities, function table.
 - `fmt` — format `source` (§13); formatted text + whether it changed.
+- `decompile` — re-assemblable `.pds` listing of a program.
+- `new` — scaffold a project (`template`: `hello`/`web`/`lambda`,
+  same files as `pmd new [--web|--lambda]`, shared implementation in
+  `src/scaffold.rs`). Without `path` nothing is written and the files
+  are returned; with `path` they are written there, refusing a
+  non-empty directory unless `overwrite` is true.
+- `benchmark` — run the program repeatedly (`iterations` 1..=50,
+  default 5) timing the interpreter (verification included), and
+  unless `native` is false also compile it for the host architecture
+  and time the native binary (process startup included); reports
+  min/median/mean ms, compile time, binary size, output lines,
+  whether outputs match, and the median speedup. Side effects repeat
+  per iteration.
+- `explain` — explain a program (functions, capabilities, limits,
+  opcode mix) or an `error` string (code, position, hint); a program
+  that fails to assemble/verify gets its failure explained, with
+  `valid: false` in the structured content.
 
 Resources (Phase 8) are bundled, read-only documents so a client can
 ground itself before writing `.pds` source; `resources/read` never
@@ -657,9 +679,14 @@ reads arbitrary files from disk:
 - `pmd://readme` — README.md (English + Vietnamese, embedded).
 - `pmd://opcodes` — the opcode table generated from the toolchain
   (byte code, name, required capability for all 112 opcodes).
+- `pmd://llms` / `pmd://llms-full` — the agent-facing summaries
+  (llms.txt / llms-full.txt at the repository root, embedded).
+- `pmd://agents` — AGENTS.md: how to write correct `.pds`, common
+  errors and fixes (embedded).
 - `pmd://examples/{hello,functions,closures,strings,arrays,json,
-  stdlib,loop}` — bundled example programs (also advertised as the
-  `pmd://examples/{name}` resource template).
+  stdlib,loop}` and `pmd://examples/agent/{hello,web_handler,
+  json_api,file_io}` — bundled example programs (also advertised as
+  the `pmd://examples/{name}` resource template).
 
 Prompts (Phase 8): `write-program` (required `task`, optional
 `capabilities`), `review-program` (`source`), `explain-program`
@@ -669,10 +696,11 @@ resources and at the `check`/`run` tools for verification. Missing
 required arguments and unknown prompts are `-32602` errors.
 
 Security note: a stdio MCP server runs with the user's privileges and
-the `run` tool executes the program it is given, including any
-file I/O its capability declarations allow. Connect only trusted
-local clients, as with any local MCP server. There is no HTTP/SSE
-transport and no sampling in this phase.
+the `run` / `benchmark` tools execute the program they are given
+(benchmark repeatedly), including any file I/O its capability
+declarations allow; `new` writes files only for an explicit `path`.
+Connect only trusted local clients, as with any local MCP server.
+There is no HTTP/SSE transport and no sampling in this phase.
 
 ## 12. Package manager (Phase 5 path deps, Phase 8 registry + git)
 
@@ -919,7 +947,7 @@ resources + prompts, a package manager with path/registry/git
 dependencies and a checksum lockfile, formatter + LSP with
 diagnostics/formatting/completion/hover/definition, a frame
 debugger/tracer, and a Lambda custom runtime. Toolchain version
-1.0.1; no external crates (git dependencies use the system git CLI;
+1.0.2; no external crates (git dependencies use the system git CLI;
 the embedded runtime blobs are built from `runtime/pmd_rt.rs` with
 rustc and committed; building Pmd itself needs only cargo).
 

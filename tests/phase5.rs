@@ -437,7 +437,19 @@ fn mcp_protocol_and_tools() {
         .iter()
         .map(|t| get(t, "name").as_str().unwrap())
         .collect();
-    assert_eq!(names, vec!["check", "run", "inspect", "fmt"]);
+    assert_eq!(
+        names,
+        vec![
+            "check",
+            "run",
+            "inspect",
+            "fmt",
+            "decompile",
+            "new",
+            "benchmark",
+            "explain"
+        ]
+    );
     for tool in &tools {
         assert!(get(tool, "inputSchema").get("type").is_some());
         assert!(get(tool, "description").as_str().is_some());

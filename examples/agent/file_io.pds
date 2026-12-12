@@ -1,0 +1,22 @@
+# Agent example 4: capability-gated file I/O — write a file, append
+# to it, read it back, and check existence. Paths resolve against the
+# current working directory with the host process's permissions;
+# capabilities gate access, they are not a filesystem sandbox.
+# Run: pmd run examples/agent/file_io.pds
+# (creates ./pmd_agent_example.txt in the current directory)
+cap stdio, fs_read, fs_write
+
+%path = const_str "pmd_agent_example.txt"
+%content = const_str "hello from Pmd\n"
+%written = file_write_str %path %content
+%p1 = print_i %written
+%more = const_str "second line\n"
+%appended = file_append_str %path %more
+%p2 = print_i %appended
+%back = file_read_str %path
+%p3 = print_str %back
+%exists = file_exists %path
+%p4 = print_bool %exists
+%missing_path = const_str "pmd_agent_missing.txt"
+%missing = file_exists %missing_path
+%p5 = print_bool %missing

@@ -90,14 +90,11 @@ fn diagnostics_inner(source: &str, uri: Option<&str>) -> Vec<JsonValue> {
     match result {
         Ok(_) => Vec::new(),
         Err(message) => {
-            // Assembler errors look like "line 12: ..." when a line is
-            // known; verifier errors name a frame instead.
-            let line = message
-                .strip_prefix("line ")
-                .and_then(|rest| rest.split(':').next())
-                .and_then(|n| n.trim().parse::<usize>().ok())
-                .map(|n| n.saturating_sub(1))
-                .unwrap_or(0);
+            // Assembler errors look like "line 12: ..."; verifier
+            // errors name a frame and, when the frame came from this
+            // source, carry "(source line 12)".
+            let diag = crate::diagnose_error(&message);
+            let line = diag.line.map(|n| n.saturating_sub(1)).unwrap_or(0);
             let line_len = source
                 .lines()
                 .nth(line)
@@ -106,6 +103,7 @@ fn diagnostics_inner(source: &str, uri: Option<&str>) -> Vec<JsonValue> {
             vec![obj(vec![
                 ("range", range(line, 0, line_len)),
                 ("severity", num(1)), // Error
+                ("code", text(diag.code)),
                 ("source", text("pmd")),
                 ("message", text(message)),
             ])]

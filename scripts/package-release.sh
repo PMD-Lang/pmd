@@ -25,7 +25,7 @@ stage() {
     mkdir -p "$dir"
     cp "$bin" "$dir/pmd"
     chmod 755 "$dir/pmd"
-    cp README.md SPEC.md LICENSE-MIT NOTICE install.sh "$dir/"
+    cp README.md SPEC.md CHANGELOG.md LICENSE-MIT NOTICE install.sh llms.txt llms-full.txt AGENTS.md "$dir/"
     cp -r examples "$dir/examples"
     tar --owner=0 --group=0 --numeric-owner -czf "$DIST/$name.tar.gz" -C "$DIST" "$name"
     rm -rf "$dir"
@@ -64,7 +64,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
         "$DEBROOT/usr/share/doc/pmd" "$DEBROOT/usr/share/pmd/examples"
     cp "$X86_BIN" "$DEBROOT/usr/bin/pmd"
     chmod 755 "$DEBROOT/usr/bin/pmd"
-    cp README.md SPEC.md LICENSE-MIT NOTICE "$DEBROOT/usr/share/doc/pmd/"
+    cp README.md SPEC.md CHANGELOG.md LICENSE-MIT NOTICE llms.txt llms-full.txt AGENTS.md "$DEBROOT/usr/share/doc/pmd/"
     cp -r examples/. "$DEBROOT/usr/share/pmd/examples/"
     cat > "$DEBROOT/DEBIAN/control" <<CONTROL
 Package: pmd

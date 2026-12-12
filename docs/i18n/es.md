@@ -29,9 +29,11 @@ cargo build --release
 ./target/release/pmd new --lambda myfn  # AWS Lambda custom runtime scaffold
 ```
 
+**Pmd 1.0.2 — benchmarks y soporte de IA:** comparación medida nativo vs intérprete (mejor de 5 ejecuciones, arranque incluido; método y límites completos en `benchmarks/RESULTS.md`, reproducible con `python3 benchmarks/bench.py`): fib(27) **22,4x**, cadenas **10,7x**, JSON **2,1x**, vectores **1,8x**, y el nativo **pierde** en E/S de archivos (**0,4x**); Pmd Web sirvió `/api/hello` a **2.948 req/s** y el verificador comprobó un programa de 100k frames en **246 ms**. El servidor MCP ahora expone **8 herramientas** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`) con diagnósticos estructurados (código de error estable, posición de frame/línea, consejo de corrección), además de `llms.txt`, `llms-full.txt`, `AGENTS.md` y ejemplos ejecutables en `examples/agent/` para agentes de IA.
+
 ## Estado
 
-Versión 1.0.1 (fase 9). La especificación completa es SPEC.md (inglés); esta página es un resumen.
+Versión 1.0.2 (fase 9). La especificación completa es SPEC.md (inglés); esta página es un resumen.
 
 ## Límites conocidos
 

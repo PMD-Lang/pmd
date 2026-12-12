@@ -38,23 +38,45 @@
 //!   `pmd inspect`, also structured).
 //! - `fmt` — format `.pds` source (takes `source` only); reports the
 //!   formatted text and whether it changed.
+//! - `decompile` — re-assemblable `.pds` listing of a program (the way
+//!   back from `.pd` binary to readable source).
+//! - `new` — scaffold a project (`hello` / `web` / `lambda` template).
+//!   Without `path` nothing is written and the files are returned;
+//!   with `path` they are written there.
+//! - `benchmark` — run the program repeatedly, timing the interpreter
+//!   and (by default) a native AOT build for the host architecture.
+//! - `explain` — explain a program's structure, or explain an `error`
+//!   string (code, position, fix hint). A program that fails to
+//!   assemble/verify gets its failure explained instead.
 //!
 //! Every tool result carries both human-readable `content` text and a
-//! `structuredContent` object for programmatic clients.
+//! `structuredContent` object for programmatic clients. Tool failures
+//! carry `ok: false`, the `error` message, a stable diagnostic `code`
+//! (e.g. `PMD_CAPABILITY`), `frame` and/or `line` position when known,
+//! and a fix `hint` when one can be derived — see
+//! `crate::diagnose_error`.
 //!
 //! Security note: stdio MCP servers run with the user's privileges and
-//! the `run` tool executes the program it is given, including any
-//! file I/O its capability declarations allow. Only connect trusted
-//! local clients, exactly as with any local MCP server. Resources are
+//! the `run` / `benchmark` tools execute the program they are given
+//! (benchmark repeatedly, so side effects repeat), including any file
+//! I/O its capability declarations allow. The `new` tool writes files
+//! only when an explicit `path` is given. Only connect trusted local
+//! clients, exactly as with any local MCP server. Resources are
 //! bundled documents/examples only; `resources/read` never reads
 //! arbitrary files from disk.
 
+use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use crate::formatter::format_source;
 use crate::pkg::{assemble_source, find_project_root, load_program_file};
-use crate::{cap, inspect, parse_json, run, stringify_json, verify, JsonValue, Op, Program};
+use crate::scaffold::{scaffold_files, Template};
+use crate::{
+    cap, compile_aot, decompile, diagnose_error, inspect, parse_json, run, stringify_json, verify,
+    AotTarget, Diagnostic, JsonValue, Op, Program,
+};
 
 /// Newest MCP protocol version this server speaks.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -104,47 +126,87 @@ fn tool_result(structured: JsonValue, human: String, is_error: bool) -> JsonValu
     ])
 }
 
+/// The diagnostic as a JSON object: stable `code`, position
+/// (`frame` and/or `line`) when known, and fix `hint` when derivable.
+fn diagnostic_json(diag: &Diagnostic) -> JsonValue {
+    let mut fields = vec![
+        ("code", text(diag.code)),
+        ("message", text(diag.message.clone())),
+    ];
+    if let Some(frame) = diag.frame {
+        fields.push(("frame", JsonValue::Num(frame as f64)));
+    }
+    if let Some(line) = diag.line {
+        fields.push(("line", JsonValue::Num(line as f64)));
+    }
+    if let Some(hint) = &diag.hint {
+        fields.push(("hint", text(hint.clone())));
+    }
+    obj(fields)
+}
+
 fn tool_error(message: String) -> JsonValue {
-    tool_result(
-        obj(vec![
-            ("ok", JsonValue::Bool(false)),
-            ("error", text(message.clone())),
-        ]),
-        message,
-        true,
-    )
+    let diag = diagnose_error(&message);
+    let mut fields = vec![
+        ("ok", JsonValue::Bool(false)),
+        ("error", text(message.clone())),
+        ("code", text(diag.code)),
+    ];
+    if let Some(frame) = diag.frame {
+        fields.push(("frame", JsonValue::Num(frame as f64)));
+    }
+    if let Some(line) = diag.line {
+        fields.push(("line", JsonValue::Num(line as f64)));
+    }
+    if let Some(hint) = &diag.hint {
+        fields.push(("hint", text(hint.clone())));
+    }
+    fields.push(("diagnostic", diagnostic_json(&diag)));
+    // Human text: the message, plus the hint on its own line when the
+    // message does not already carry it (assembler/verifier errors do).
+    let human = match &diag.hint {
+        Some(hint) if !message.contains("; hint:") => format!("{message}\nhint: {hint}"),
+        _ => message,
+    };
+    tool_result(obj(fields), human, true)
+}
+
+fn prop(kind: &str, description: &str) -> JsonValue {
+    obj(vec![
+        ("type", text(kind)),
+        ("description", text(description)),
+    ])
+}
+
+/// Schema for tools taking a program (`source` xor `path`) plus any
+/// tool-specific extra properties.
+fn program_schema(extra: Vec<(&str, JsonValue)>) -> JsonValue {
+    let mut properties = vec![
+        (
+            "source",
+            prop(
+                "string",
+                "Pmd symbolic source (.pds text). Mutually exclusive with path.",
+            ),
+        ),
+        (
+            "path",
+            prop(
+                "string",
+                "Path to a .pds source file or .pd binary. Package imports (use <name>) resolve against the nearest pmd.toml.",
+            ),
+        ),
+    ];
+    properties.extend(extra);
+    obj(vec![
+        ("type", text("object")),
+        ("properties", obj(properties)),
+        ("additionalProperties", JsonValue::Bool(false)),
+    ])
 }
 
 fn source_or_path_schema() -> JsonValue {
-    obj(vec![
-        ("type", text("object")),
-        (
-            "properties",
-            obj(vec![
-                (
-                    "source",
-                    obj(vec![
-                        ("type", text("string")),
-                        (
-                            "description",
-                            text("Pmd symbolic source (.pds text). Mutually exclusive with path."),
-                        ),
-                    ]),
-                ),
-                (
-                    "path",
-                    obj(vec![
-                        ("type", text("string")),
-                        (
-                            "description",
-                            text("Path to a .pds source file or .pd binary. Package imports (use <name>) resolve against the nearest pmd.toml."),
-                        ),
-                    ]),
-                ),
-            ]),
-        ),
-        ("additionalProperties", JsonValue::Bool(false)),
-    ])
+    program_schema(vec![])
 }
 
 fn tools_list() -> JsonValue {
@@ -195,6 +257,94 @@ fn tools_list() -> JsonValue {
                     ("additionalProperties", JsonValue::Bool(false)),
                 ]),
             ),
+            tool(
+                "decompile",
+                "Decompile a Pmd program to a re-assemblable .pds listing (the way back from .pd binary to readable source). Returns the listing text, frame count, capabilities, and function signatures.",
+                source_or_path_schema(),
+            ),
+            tool(
+                "new",
+                "Scaffold a new Pmd project from a template (hello, web, or lambda — same files as `pmd new [--web|--lambda]`). Without `path`, nothing is written and the files (relative path + content) are returned; with `path`, they are written there, refusing a non-empty directory unless overwrite is true.",
+                obj(vec![
+                    ("type", text("object")),
+                    (
+                        "properties",
+                        obj(vec![
+                            (
+                                "template",
+                                obj(vec![
+                                    ("type", text("string")),
+                                    (
+                                        "enum",
+                                        JsonValue::Arr(vec![
+                                            text("hello"),
+                                            text("web"),
+                                            text("lambda"),
+                                        ]),
+                                    ),
+                                    (
+                                        "description",
+                                        text("Project template. Default: hello."),
+                                    ),
+                                ]),
+                            ),
+                            (
+                                "name",
+                                prop(
+                                    "string",
+                                    "Project name used in pmd.toml, page titles, and READMEs. Default: the basename of path, or a template default.",
+                                ),
+                            ),
+                            (
+                                "path",
+                                prop(
+                                    "string",
+                                    "Directory to write the project into. Omit to only return the files without writing anything.",
+                                ),
+                            ),
+                            (
+                                "overwrite",
+                                prop(
+                                    "boolean",
+                                    "Allow writing into a non-empty existing directory (existing files with the same relative paths are replaced). Default: false.",
+                                ),
+                            ),
+                        ]),
+                    ),
+                    ("additionalProperties", JsonValue::Bool(false)),
+                ]),
+            ),
+            tool(
+                "benchmark",
+                "Benchmark a Pmd program: run it repeatedly (iterations, default 5, max 50) timing the interpreter, and unless native is false also compile it natively for the host architecture and time the native binary (process startup included). Returns min/median/mean milliseconds for both, compile time, binary size, output lines, and whether the outputs match. The program executes repeatedly, so its side effects repeat, exactly as with `run`.",
+                program_schema(vec![
+                    (
+                        "iterations",
+                        prop(
+                            "integer",
+                            "Timed repetitions per engine, 1..=50. Default: 5.",
+                        ),
+                    ),
+                    (
+                        "native",
+                        prop(
+                            "boolean",
+                            "Also compile and time a native AOT binary for the host architecture. Default: true.",
+                        ),
+                    ),
+                ]),
+            ),
+            tool(
+                "explain",
+                "Explain a Pmd program (functions, capabilities, limits, opcode mix) or an error. Pass source/path to explain a program — if it fails to assemble or verify, the failure is explained instead — and/or pass `error` (an assembler/verifier/runtime error message) to get its stable code, frame/line position, and fix hint.",
+                program_schema(vec![(
+                    "error",
+                    prop(
+                        "string",
+                        "An error message to explain (from check/run or the CLI). May be combined with source/path for context.",
+                    ),
+                )]),
+            ),
         ]),
     )])
 }
@@ -231,10 +381,562 @@ fn function_summaries(prog: &Program) -> JsonValue {
                         JsonValue::Arr(f.params.iter().map(|l| text(l.name())).collect()),
                     ),
                     ("returns", text(f.ret.name())),
+                    (
+                        "captures",
+                        JsonValue::Arr(f.captures.iter().map(|l| text(l.name())).collect()),
+                    ),
                 ])
             })
             .collect(),
     )
+}
+
+/// Timing summary of one benchmark engine, in milliseconds.
+fn timing_json(samples_ms: &[f64]) -> JsonValue {
+    let mut sorted = samples_ms.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let min = sorted.first().copied().unwrap_or(0.0);
+    let median = if sorted.is_empty() {
+        0.0
+    } else if sorted.len() % 2 == 1 {
+        sorted[sorted.len() / 2]
+    } else {
+        (sorted[sorted.len() / 2 - 1] + sorted[sorted.len() / 2]) / 2.0
+    };
+    let mean = if sorted.is_empty() {
+        0.0
+    } else {
+        sorted.iter().sum::<f64>() / sorted.len() as f64
+    };
+    obj(vec![
+        ("minMs", JsonValue::Num(min)),
+        ("medianMs", JsonValue::Num(median)),
+        ("meanMs", JsonValue::Num(mean)),
+        (
+            "samplesMs",
+            JsonValue::Arr(samples_ms.iter().map(|v| JsonValue::Num(*v)).collect()),
+        ),
+    ])
+}
+
+fn median_ms(samples_ms: &[f64]) -> f64 {
+    let mut sorted = samples_ms.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    if sorted.is_empty() {
+        0.0
+    } else if sorted.len() % 2 == 1 {
+        sorted[sorted.len() / 2]
+    } else {
+        (sorted[sorted.len() / 2 - 1] + sorted[sorted.len() / 2]) / 2.0
+    }
+}
+
+/// The AOT target matching the host this server runs on, if any.
+fn host_aot_target() -> Option<AotTarget> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        Some(AotTarget::X86_64)
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        Some(AotTarget::AArch64)
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        None
+    }
+}
+
+/// `benchmark`: time repeated interpreter runs, and by default a
+/// native AOT build executed as a child process (startup included).
+/// The program's side effects repeat per iteration, as with `run`.
+fn benchmark_tool(prog: &Program, args: &JsonValue) -> JsonValue {
+    let iterations = match args.get("iterations") {
+        None => 5usize,
+        Some(JsonValue::Num(n)) if *n >= 1.0 && *n <= 50.0 && n.fract() == 0.0 => *n as usize,
+        Some(_) => return tool_error("benchmark `iterations` must be an integer in 1..=50".into()),
+    };
+    let want_native = match args.get("native") {
+        None => true,
+        Some(JsonValue::Bool(b)) => *b,
+        Some(_) => return tool_error("benchmark `native` must be a boolean".into()),
+    };
+    if let Err(e) = verify(prog) {
+        return tool_error(e);
+    }
+
+    let mut interp_samples = Vec::with_capacity(iterations);
+    let mut interp_lines: Vec<String> = Vec::new();
+    for i in 0..iterations {
+        let start = Instant::now();
+        match run(prog) {
+            Ok(out) => {
+                interp_samples.push(start.elapsed().as_secs_f64() * 1000.0);
+                if i == 0 {
+                    interp_lines = out.lines;
+                }
+            }
+            Err(e) => return tool_error(e),
+        }
+    }
+    let interp_median = median_ms(&interp_samples);
+
+    let mut fields = vec![
+        ("ok", JsonValue::Bool(true)),
+        ("iterations", JsonValue::Num(iterations as f64)),
+        ("frames", JsonValue::Num(prog.frames.len() as f64)),
+        (
+            "capabilities",
+            JsonValue::Arr(cap::names(prog.caps).into_iter().map(text).collect()),
+        ),
+        (
+            "lines",
+            JsonValue::Arr(interp_lines.iter().cloned().map(text).collect()),
+        ),
+        ("interpreter", timing_json(&interp_samples)),
+    ];
+    let mut human = format!("interpreter: median {interp_median:.3} ms over {iterations} run(s)");
+
+    if want_native {
+        let native = benchmark_native(prog, iterations, &interp_lines);
+        match &native {
+            Ok((summary, native_median)) => {
+                human.push_str(&format!(
+                    "\nnative: median {native_median:.3} ms over {iterations} run(s) (process startup included)"
+                ));
+                if *native_median > 0.0 {
+                    let speedup = interp_median / native_median;
+                    human.push_str(&format!(
+                        "\nspeedup (interpreter/native median): {speedup:.2}x"
+                    ));
+                    fields.push(("speedup", JsonValue::Num(speedup)));
+                }
+                fields.push(("native", summary.clone()));
+            }
+            Err(reason) => {
+                human.push_str(&format!("\nnative: unavailable ({reason})"));
+                fields.push((
+                    "native",
+                    obj(vec![
+                        ("available", JsonValue::Bool(false)),
+                        ("error", text(reason.clone())),
+                    ]),
+                ));
+            }
+        }
+    }
+    fields.push((
+        "note",
+        text(
+            "interpreter timing includes verification per run; native timing \
+             includes process startup. Side effects repeat per iteration.",
+        ),
+    ));
+    tool_result(obj(fields), human, false)
+}
+
+/// Compile `prog` for the host and time executing it. On success
+/// returns the structured summary and the median milliseconds.
+fn benchmark_native(
+    prog: &Program,
+    iterations: usize,
+    interp_lines: &[String],
+) -> Result<(JsonValue, f64), String> {
+    let target =
+        host_aot_target().ok_or_else(|| "no AOT target for this host architecture".to_string())?;
+    let compile_start = Instant::now();
+    let bytes = compile_aot(prog, target)?;
+    let compile_ms = compile_start.elapsed().as_secs_f64() * 1000.0;
+
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let unique = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("pmd-mcp-bench-{}-{unique}", std::process::id()));
+    let result = (|| -> Result<(JsonValue, f64), String> {
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        let exe = dir.join("program");
+        std::fs::write(&exe, &bytes).map_err(|e| format!("cannot write {}: {e}", exe.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| format!("cannot chmod {}: {e}", exe.display()))?;
+        }
+        let mut samples = Vec::with_capacity(iterations);
+        let mut native_lines: Vec<String> = Vec::new();
+        for i in 0..iterations {
+            let start = Instant::now();
+            let output = std::process::Command::new(&exe)
+                .output()
+                .map_err(|e| format!("cannot execute native binary: {e}"))?;
+            samples.push(start.elapsed().as_secs_f64() * 1000.0);
+            if !output.status.success() {
+                return Err(format!(
+                    "native binary exited with {}: {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr)
+                        .trim()
+                        .chars()
+                        .take(500)
+                        .collect::<String>()
+                ));
+            }
+            if i == 0 {
+                native_lines = String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .map(|l| l.to_string())
+                    .collect();
+            }
+        }
+        let median = median_ms(&samples);
+        let summary = obj(vec![
+            ("available", JsonValue::Bool(true)),
+            ("target", text(target.name())),
+            ("compileMs", JsonValue::Num(compile_ms)),
+            ("binaryBytes", JsonValue::Num(bytes.len() as f64)),
+            (
+                "lines",
+                JsonValue::Arr(native_lines.iter().cloned().map(text).collect()),
+            ),
+            (
+                "outputsMatch",
+                JsonValue::Bool(native_lines == interp_lines),
+            ),
+            ("timing", timing_json(&samples)),
+        ]);
+        Ok((summary, median))
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+/// `new`: scaffold a project. Files are returned always; they are
+/// written to disk only when an explicit `path` is given.
+fn new_tool(args: &JsonValue) -> JsonValue {
+    let template = match args.get("template") {
+        None => Template::Hello,
+        Some(JsonValue::Str(name)) => match Template::parse(name) {
+            Some(template) => template,
+            None => {
+                return tool_error(format!(
+                    "unknown template {name:?} (available: hello, web, lambda)"
+                ))
+            }
+        },
+        Some(_) => return tool_error("new `template` must be a string".into()),
+    };
+    let path = match args.get("path") {
+        None => None,
+        Some(JsonValue::Str(p)) if !p.is_empty() => Some(PathBuf::from(p)),
+        Some(_) => return tool_error("new `path` must be a non-empty string".into()),
+    };
+    let overwrite = match args.get("overwrite") {
+        None => false,
+        Some(JsonValue::Bool(b)) => *b,
+        Some(_) => return tool_error("new `overwrite` must be a boolean".into()),
+    };
+    let name = match args.get("name") {
+        Some(JsonValue::Str(n)) if !n.is_empty() => n.clone(),
+        Some(_) => return tool_error("new `name` must be a non-empty string".into()),
+        None => path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| template.default_project_name().to_string()),
+    };
+    let files = scaffold_files(template, &name);
+
+    let mut written_to: Option<String> = None;
+    if let Some(root) = &path {
+        if root.exists() && !overwrite {
+            let non_empty = if root.is_dir() {
+                std::fs::read_dir(root)
+                    .map(|mut entries| entries.next().is_some())
+                    .unwrap_or(true)
+            } else {
+                true
+            };
+            if non_empty {
+                return tool_error(format!(
+                    "{} already exists and is not empty; pass overwrite: true to write into it, or choose another path",
+                    root.display()
+                ));
+            }
+        }
+        for scaffold_file in &files {
+            let dest = root.join(scaffold_file.path);
+            if let Some(parent) = dest.parent() {
+                if let Err(e) = std::fs::create_dir_all(parent) {
+                    return tool_error(format!("cannot create {}: {e}", parent.display()));
+                }
+            }
+            if let Err(e) = std::fs::write(&dest, &scaffold_file.content) {
+                return tool_error(format!("cannot write {}: {e}", dest.display()));
+            }
+            #[cfg(unix)]
+            if scaffold_file.executable {
+                use std::os::unix::fs::PermissionsExt;
+                if let Err(e) =
+                    std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755))
+                {
+                    return tool_error(format!("cannot chmod {}: {e}", dest.display()));
+                }
+            }
+        }
+        written_to = Some(root.display().to_string());
+    }
+
+    let file_json: Vec<JsonValue> = files
+        .iter()
+        .map(|f| {
+            obj(vec![
+                ("path", text(f.path)),
+                ("content", text(f.content.clone())),
+                ("executable", JsonValue::Bool(f.executable)),
+            ])
+        })
+        .collect();
+    let mut fields = vec![
+        ("ok", JsonValue::Bool(true)),
+        ("template", text(template.name())),
+        ("name", text(name.clone())),
+        ("written", JsonValue::Bool(written_to.is_some())),
+        ("files", JsonValue::Arr(file_json)),
+    ];
+    let human = match &written_to {
+        Some(dir) => {
+            fields.push(("path", text(dir.clone())));
+            format!(
+                "Created {} project {:?} at {} ({} files)",
+                template.name(),
+                name,
+                dir,
+                files.len()
+            )
+        }
+        None => format!(
+            "{} project {:?}: {} file(s) returned, nothing written (pass `path` to write them): {}",
+            template.name(),
+            name,
+            files.len(),
+            files.iter().map(|f| f.path).collect::<Vec<_>>().join(", ")
+        ),
+    };
+    tool_result(obj(fields), human, false)
+}
+
+/// Human + structured summary of a verified program's structure.
+fn explain_program(prog: &Program) -> (JsonValue, String) {
+    let caps = cap::names(prog.caps);
+    let main_frames = prog.frames.len().saturating_sub(prog.main_entry);
+    let mut counts: HashMap<&'static str, usize> = HashMap::new();
+    for frame in &prog.frames {
+        *counts.entry(frame.op.name()).or_insert(0) += 1;
+    }
+    let mut opcode_counts: Vec<(&str, usize)> = counts.into_iter().collect();
+    opcode_counts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+
+    let mut human = format!(
+        "Pmd program: {} frame(s) ({} in {} function(s), {} in main), capabilities [{}], \
+         limits call_depth {} / call_budget {}.",
+        prog.frames.len(),
+        prog.main_entry,
+        prog.functions.len(),
+        main_frames,
+        if caps.is_empty() {
+            "none".to_string()
+        } else {
+            caps.join(", ")
+        },
+        prog.max_call_depth,
+        prog.call_budget,
+    );
+    for f in &prog.functions {
+        human.push_str(&format!(
+            "\nfn {}({}) -> {}{} ({} frame(s))",
+            prog.function_name(f),
+            f.params
+                .iter()
+                .map(|l| l.name())
+                .collect::<Vec<_>>()
+                .join(", "),
+            f.ret.name(),
+            if f.captures.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " captures({})",
+                    f.captures
+                        .iter()
+                        .map(|l| l.name())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            },
+            f.len,
+        ));
+    }
+    if !prog.globals.is_empty() {
+        human.push_str(&format!(
+            "\nglobals: {}",
+            prog.globals
+                .iter()
+                .map(|g| format!(
+                    "{} {} {}",
+                    if g.is_const { "const" } else { "global" },
+                    prog.global_name(g),
+                    g.lane.name()
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    human.push_str(&format!(
+        "\nopcodes used ({} distinct): {}",
+        opcode_counts.len(),
+        opcode_counts
+            .iter()
+            .take(12)
+            .map(|(op, n)| format!("{op} x{n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
+
+    let structured = obj(vec![
+        ("ok", JsonValue::Bool(true)),
+        ("valid", JsonValue::Bool(true)),
+        ("frames", JsonValue::Num(prog.frames.len() as f64)),
+        ("mainFrames", JsonValue::Num(main_frames as f64)),
+        (
+            "capabilities",
+            JsonValue::Arr(caps.into_iter().map(text).collect()),
+        ),
+        ("maxCallDepth", JsonValue::Num(prog.max_call_depth as f64)),
+        ("callBudget", JsonValue::Num(prog.call_budget as f64)),
+        ("functions", function_summaries(prog)),
+        (
+            "globals",
+            JsonValue::Arr(
+                prog.globals
+                    .iter()
+                    .map(|g| {
+                        obj(vec![
+                            ("name", text(prog.global_name(g))),
+                            ("lane", text(g.lane.name())),
+                            ("const", JsonValue::Bool(g.is_const)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+        ("arenas", JsonValue::Num(prog.arenas.len() as f64)),
+        (
+            "opcodeCounts",
+            JsonValue::Arr(
+                opcode_counts
+                    .iter()
+                    .map(|(op, n)| {
+                        obj(vec![
+                            ("op", text(*op)),
+                            ("count", JsonValue::Num(*n as f64)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+        ("summary", text(human.clone())),
+    ]);
+    (structured, human)
+}
+
+/// `explain`: a program's structure, a failure's diagnostic, or an
+/// error string's diagnostic. Explaining always succeeds as a tool
+/// call; `valid` in the structured content says whether the program
+/// (when given) assembles and verifies.
+fn explain_tool(args: &JsonValue) -> JsonValue {
+    let error_arg = match args.get("error") {
+        None => None,
+        Some(JsonValue::Str(e)) => Some(e.clone()),
+        Some(_) => return tool_error("explain `error` must be a string".into()),
+    };
+    let has_program = args.get("source").is_some() || args.get("path").is_some();
+    if !has_program && error_arg.is_none() {
+        return tool_error(
+            "explain needs a program (`source` or `path`) and/or an `error` string".into(),
+        );
+    }
+
+    // An explicit error string is explained as-is; a program given
+    // alongside it is summarized too when it loads.
+    if let Some(error) = &error_arg {
+        let diag = diagnose_error(error);
+        let mut fields = vec![
+            ("ok", JsonValue::Bool(true)),
+            ("valid", JsonValue::Bool(false)),
+            ("diagnostic", diagnostic_json(&diag)),
+        ];
+        let mut human = format!("{}: {}", diag.code, diag.message);
+        if let Some(hint) = &diag.hint {
+            if !error.contains("; hint:") {
+                human.push_str(&format!("\nhint: {hint}"));
+            }
+        }
+        if has_program {
+            if let Ok(prog) = load_from_arguments(args) {
+                if verify(&prog).is_ok() {
+                    let (summary, summary_human) = explain_program(&prog);
+                    fields.push(("program", summary));
+                    human.push_str(&format!("\n\n{summary_human}"));
+                }
+            }
+        }
+        fields.push(("summary", text(human.clone())));
+        return tool_result(obj(fields), human, false);
+    }
+
+    match load_from_arguments(args) {
+        Err(e) => {
+            let diag = diagnose_error(&e);
+            let human = format!(
+                "This program does not assemble/verify.\n{}: {}",
+                diag.code, diag.message
+            );
+            tool_result(
+                obj(vec![
+                    ("ok", JsonValue::Bool(true)),
+                    ("valid", JsonValue::Bool(false)),
+                    ("diagnostic", diagnostic_json(&diag)),
+                    ("summary", text(human.clone())),
+                ]),
+                human,
+                false,
+            )
+        }
+        Ok(prog) => match verify(&prog) {
+            Err(e) => {
+                let diag = diagnose_error(&e);
+                let human = format!(
+                    "This program does not verify.\n{}: {}",
+                    diag.code, diag.message
+                );
+                tool_result(
+                    obj(vec![
+                        ("ok", JsonValue::Bool(true)),
+                        ("valid", JsonValue::Bool(false)),
+                        ("diagnostic", diagnostic_json(&diag)),
+                        ("summary", text(human.clone())),
+                    ]),
+                    human,
+                    false,
+                )
+            }
+            Ok(_) => {
+                let (structured, human) = explain_program(&prog);
+                tool_result(structured, human, false)
+            }
+        },
+    }
 }
 
 fn call_tool(name: &str, args: &JsonValue) -> Result<JsonValue, (i64, String)> {
@@ -242,7 +944,7 @@ fn call_tool(name: &str, args: &JsonValue) -> Result<JsonValue, (i64, String)> {
     // short names.
     let name = name.strip_prefix("pmd_").unwrap_or(name);
     match name {
-        "check" | "run" | "inspect" => {
+        "check" | "run" | "inspect" | "decompile" | "benchmark" => {
             let prog = match load_from_arguments(args) {
                 Ok(p) => p,
                 Err(e) => return Ok(tool_error(e)),
@@ -270,24 +972,56 @@ fn call_tool(name: &str, args: &JsonValue) -> Result<JsonValue, (i64, String)> {
                     }
                     Err(e) => Ok(tool_error(e)),
                 },
-                "run" => match run(&prog) {
-                    Ok(out) => {
-                        let human = out.lines.join("\n");
-                        Ok(tool_result(
-                            obj(vec![
-                                ("ok", JsonValue::Bool(true)),
-                                (
-                                    "lines",
-                                    JsonValue::Arr(out.lines.iter().cloned().map(text).collect()),
-                                ),
-                            ]),
-                            human,
-                            false,
-                        ))
+                "run" => {
+                    let start = Instant::now();
+                    match run(&prog) {
+                        Ok(out) => {
+                            let human = out.lines.join("\n");
+                            Ok(tool_result(
+                                obj(vec![
+                                    ("ok", JsonValue::Bool(true)),
+                                    (
+                                        "lines",
+                                        JsonValue::Arr(
+                                            out.lines.iter().cloned().map(text).collect(),
+                                        ),
+                                    ),
+                                    (
+                                        "durationMs",
+                                        JsonValue::Num(
+                                            start.elapsed().as_secs_f64() * 1000.0,
+                                        ),
+                                    ),
+                                ]),
+                                human,
+                                false,
+                            ))
+                        }
+                        Err(e) => Ok(tool_error(e)),
                     }
-                    Err(e) => Ok(tool_error(e)),
-                },
+                }
+                "decompile" => {
+                    let listing = decompile(&prog);
+                    Ok(tool_result(
+                        obj(vec![
+                            ("ok", JsonValue::Bool(true)),
+                            ("source", text(listing.clone())),
+                            ("frames", JsonValue::Num(prog.frames.len() as f64)),
+                            (
+                                "capabilities",
+                                JsonValue::Arr(
+                                    cap::names(prog.caps).into_iter().map(text).collect(),
+                                ),
+                            ),
+                            ("functions", function_summaries(&prog)),
+                        ]),
+                        listing,
+                        false,
+                    ))
+                }
+                "benchmark" => Ok(benchmark_tool(&prog, args)),
                 _ => {
+                    debug_assert_eq!(name, "inspect");
                     let human = inspect(&prog);
                     Ok(tool_result(
                         obj(vec![
@@ -312,6 +1046,8 @@ fn call_tool(name: &str, args: &JsonValue) -> Result<JsonValue, (i64, String)> {
                 }
             }
         }
+        "new" => Ok(new_tool(args)),
+        "explain" => Ok(explain_tool(args)),
         "fmt" => {
             let source = match args.get("source") {
                 Some(JsonValue::Str(s)) => s.clone(),
@@ -335,7 +1071,9 @@ fn call_tool(name: &str, args: &JsonValue) -> Result<JsonValue, (i64, String)> {
         }
         other => Err((
             -32602,
-            format!("unknown tool {other:?} (available: check, run, inspect, fmt)"),
+            format!(
+                "unknown tool {other:?} (available: check, run, inspect, fmt, decompile, new, benchmark, explain)"
+            ),
         )),
     }
 }
@@ -366,6 +1104,27 @@ const RESOURCES: &[Resource] = &[
         description: "Pmd overview, quick start, and status (README.md, English + Vietnamese).",
         mime: "text/markdown",
         text: include_str!("../README.md"),
+    },
+    Resource {
+        uri: "pmd://llms",
+        name: "Pmd llms.txt",
+        description: "Short agent-facing summary of Pmd (llms.txt): language at a glance, CLI, MCP tools, web/Lambda contracts, honest limits.",
+        mime: "text/plain",
+        text: include_str!("../llms.txt"),
+    },
+    Resource {
+        uri: "pmd://llms-full",
+        name: "Pmd llms-full.txt",
+        description: "Full agent-facing reference (llms-full.txt): mental model, layout rules, all 112 opcodes with capabilities, CLI, MCP, web/Lambda contracts, runnable examples.",
+        mime: "text/plain",
+        text: include_str!("../llms-full.txt"),
+    },
+    Resource {
+        uri: "pmd://agents",
+        name: "Pmd AGENTS.md",
+        description: "How to write correct .pds as an AI agent (AGENTS.md): core syntax, capabilities, check/run/build workflow, common errors and fixes.",
+        mime: "text/markdown",
+        text: include_str!("../AGENTS.md"),
     },
     Resource {
         uri: "pmd://examples/hello",
@@ -422,6 +1181,34 @@ const RESOURCES: &[Resource] = &[
         description: "Counted loops and loop_index.",
         mime: "text/plain",
         text: include_str!("../examples/loop.pds"),
+    },
+    Resource {
+        uri: "pmd://examples/agent/hello",
+        name: "Agent example: hello",
+        description: "Function, string building, bounded recursion, counted loop (examples/agent/hello.pds).",
+        mime: "text/plain",
+        text: include_str!("../examples/agent/hello.pds"),
+    },
+    Resource {
+        uri: "pmd://examples/agent/web_handler",
+        name: "Agent example: web handler",
+        description: "Pmd Web handle contract: routing, JSON responses, pass-through (examples/agent/web_handler.pds).",
+        mime: "text/plain",
+        text: include_str!("../examples/agent/web_handler.pds"),
+    },
+    Resource {
+        uri: "pmd://examples/agent/json_api",
+        name: "Agent example: JSON API",
+        description: "JSON parse/validate, safe field fallbacks, building a response (examples/agent/json_api.pds).",
+        mime: "text/plain",
+        text: include_str!("../examples/agent/json_api.pds"),
+    },
+    Resource {
+        uri: "pmd://examples/agent/file_io",
+        name: "Agent example: file I/O",
+        description: "Capability-gated file write/append/read/exists (examples/agent/file_io.pds).",
+        mime: "text/plain",
+        text: include_str!("../examples/agent/file_io.pds"),
     },
 ];
 
@@ -501,7 +1288,7 @@ fn resource_templates_list() -> JsonValue {
             ("name", text("Bundled .pds example")),
             (
                 "description",
-                text("A bundled example program by name: hello, functions, closures, strings, arrays, json, stdlib, loop. Read it with resources/read."),
+                text("A bundled example program by name: hello, functions, closures, strings, arrays, json, stdlib, loop, agent/hello, agent/web_handler, agent/json_api, agent/file_io. Read it with resources/read."),
             ),
             ("mimeType", text("text/plain")),
         ])]),
@@ -659,8 +1446,11 @@ fn prompts_get(params: &JsonValue) -> Result<JsonValue, (i64, String)> {
     let grounding = "Pmd is a fixed-frame binary language for AI agents; programs are \
         written in symbolic .pds source (SSA slots like %x, `fn name(lane) -> lane { ... }`, \
         capability declarations like `cap stdio`). Before writing code, read the MCP \
-        resources pmd://spec and pmd://opcodes and at least one pmd://examples/* program. \
-        Verify your result with the `check` tool and run it with the `run` tool.";
+        resources pmd://agents, pmd://spec, and pmd://opcodes and at least one \
+        pmd://examples/* program \
+        (pmd://llms-full has the full reference). Verify your result with the `check` \
+        tool and run it with the `run` tool; when a call fails, apply the structured \
+        error code/position/hint, or pass the error to the `explain` tool.";
     let body = match name {
         "write-program" => format!(
             "{grounding}\n\nTask: {}\nAllowed capabilities: {}\n\nWrite the complete .pds \
@@ -737,11 +1527,15 @@ fn initialize_result(params: &JsonValue) -> JsonValue {
         (
             "instructions",
             text(
-                "Pmd is a fixed-frame binary language for AI agents. Read pmd://spec, \
-                 pmd://opcodes, and pmd://examples/* resources before writing .pds source. \
-                 Use `check` to verify, `run` to execute, `inspect` for structure, and \
-                 `fmt` to format. Prompts: write-program, review-program, \
-                 explain-program, fix-program.",
+                "Pmd is a fixed-frame binary language for AI agents. Read pmd://agents, \
+                 pmd://opcodes, and pmd://examples/* resources before writing .pds source \
+                 (pmd://llms-full is the full reference, pmd://spec the specification). \
+                 Use `check` to verify, `run` to execute, `inspect` for structure, `fmt` \
+                 to format, `decompile` for the .pds listing of a .pd program, `new` to \
+                 scaffold a project, `benchmark` to time interpreter vs native, and \
+                 `explain` to explain a program or an error. Failed calls return a \
+                 structured error code, frame/line position, and fix hint. Prompts: \
+                 write-program, review-program, explain-program, fix-program.",
             ),
         ),
     ])

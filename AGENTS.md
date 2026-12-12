@@ -1,0 +1,210 @@
+# AGENTS.md — writing Pmd as an AI agent
+
+Pmd 1.0.2 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
+language designed for agent-written software. This file is the short
+operating manual for writing correct `.pds` programs. The full
+reference is `llms-full.txt`; the specification is `SPEC.md`; runnable
+examples are in `examples/agent/` and `examples/`.
+
+If you have the MCP server (`pmd mcp`), prefer it: read the
+`pmd://agents`, `pmd://opcodes`, and `pmd://examples/*` resources
+first, then use the `check` / `run` / `explain` tools in a loop
+instead of guessing. Failed tool calls return `structuredContent`
+with a stable error `code`, `frame`/`line`, and a fix `hint` — apply
+the hint, don't retry blindly.
+
+## Workflow
+
+1. **Scaffold or start small.** `pmd new <dir>` (or MCP `new` with
+   template `hello` / `web` / `lambda`). For a single program, one
+   `.pds` file is enough.
+2. **Declare capabilities first.** Decide the effects up front:
+   printing → `stdio`, reading files → `fs_read`, writing →
+   `fs_write`, web handler → `net`, clock → `clock`, random →
+   `random`, native calls → `ffi`. Least privilege: declare only what
+   the program uses.
+3. **Write flat SSA.** One `%name = opcode operands` per line, fresh
+   name per value, operands defined by earlier lines of the same
+   function/main segment.
+4. **Check.** `pmd check file.pds` (MCP `check`). Fix errors using the
+   frame/source-line position and the `; hint:` suffix. Repeat until
+   it verifies — a program that fails verification never runs, so
+   this loop is your type checker.
+5. **Run.** `pmd run file.pds` (MCP `run`) and compare output with
+   what you intended. Add small print-based probes while developing;
+   remove them before shipping (or keep them behind the program's
+   normal output contract).
+6. **Format.** `pmd fmt file.pds` (MCP `fmt`) — idempotent, preserves
+   comments and string literals.
+7. **Build when shipping.** `pmd build file.pds -o file.pd` for
+   bytecode, or `--target x86_64` / `--target aarch64` for a
+   standalone native Linux executable. Use MCP `benchmark` to compare
+   interpreter vs native timing before optimizing anything.
+8. **Web:** `pmd new --web <dir>`, edit `src/main.pds`, `pmd serve
+   <dir>` (loopback by default). **Lambda:** `pmd new --lambda <dir>`,
+   edit `src/handler.pds`.
+
+## Core syntax
+
+```text
+# comment
+cap stdio, random
+limit call_depth 64
+limit call_budget 10000
+arena a0 f64 4096 gen seq_mod 200
+global counter i64 10
+const greeting str "hi"
+
+fn add(i64, i64) -> i64 {
+  %a = param 0
+  %b = param 1
+  %sum = add_i %a %b
+  %out = return %sum
+}
+
+%one = const_i64 1
+%two = const_i64 2
+%three = call add %one %two
+%p = print_i %three
+```
+
+Layout order is fixed: directives (`cap`, `limit`, `arena`,
+`global`, `const`), then `fn` definitions, then main code. Functions
+may call functions defined later (mutual recursion). Names and labels
+are scoped per function/main — a function cannot reference main's
+values or another function's values; pass data as parameters, closure
+captures, or globals.
+
+### Lanes (types)
+
+`f64`, `i64`, `bool`, `vec_f64`, `vec_bool`, `str`, `bytes`,
+`arr_i64`, `arr_f64`, `json`, `closure`, `result_i64`.
+Opcode names carry their lanes: `add_f`/`add_i`, `cmp_lt_f`/
+`cmp_lt_i`, `print_f`/`print_i`/`print_str`/`print_bool`.
+**No implicit conversion** — `add_f` on two `i64` values is a
+verifier error. Convert explicitly: `i64_to_f64`, `f64_to_i64`
+(truncating, range-checked), `i64_to_str`, `f64_to_str`,
+`str_to_i64`, `str_to_f64`, `str_to_bytes`, `bytes_to_str`,
+`json_from_*`, `json_as_*`.
+
+### Control flow (bounded, forward-only)
+
+- Branch: `%j = jump_if_false %cond label` with `label label:` ahead
+  of the jump, same segment. There is no backward jump and no while
+  loop.
+- Repetition: counted loop `loop %count { ... }`, index via
+  `%i = loop_index`; or recursion (bounded by `limit call_depth` /
+  `limit call_budget`).
+- Value choice: `%v = select %cond %a %b` — both branches must have
+  the same lane. This is also the safe-fallback pattern (below).
+- Early exit from a function is just another `return` on a branch
+  path; every path must reach a `return` of the declared lane.
+
+### Strings, JSON, arrays
+
+- `str` is UTF-8; lengths and slices are **byte** indices, slices
+  must land on char boundaries. Escapes: `\n \r \t \\ \" \0 \xNN
+  \u{HEX}`.
+- JSON: `json_parse` / `json_stringify` / `json_get` (missing key →
+  null) / `json_at` / `json_len` / `json_type` / `json_valid`.
+  `json_as_*` and `json_len` **error** on the wrong type (including
+  null) — guard first:
+
+```text
+%name_json = json_get %doc %name_key
+%name_type = json_type %name_json
+%string_type = const_str "string"
+%is_string = str_eq %name_type %string_type
+%fallback = const_str "world"
+%fallback_json = json_from_str %fallback
+%safe = select %is_string %name_json %fallback_json
+%name = json_as_str %safe
+```
+
+- Arrays are copy-on-write values: `array_i64_set` returns a new
+  array; the original is unchanged. Indexing is bounds-checked.
+- Building objects: start from `json_null`, then `json_set`
+  repeatedly (each set returns a new value — thread it through fresh
+  names, as in `examples/agent/json_api.pds`).
+
+### Web and Lambda handlers
+
+- Web: `cap net` plus
+  `fn handle(str, str, str, str, str) -> str` —
+  (method, path, query, body, headers) →
+  `"<status>\n<content-type>\n<body>"`; status `0` passes to static
+  files. Validate bodies with `json_valid` and answer 400 yourself.
+  `main` is only a `pmd run` smoke hint; `pmd serve` never runs it.
+- Lambda: `fn handle(str, str) -> str` — (event JSON, context JSON)
+  → response JSON. Malformed events should return a JSON error
+  response, not crash.
+
+## Capabilities
+
+| Capability | Grants | Needed by |
+| --- | --- | --- |
+| `stdio` | printing | `print_f`, `print_i`, `print_str`, `print_bool` |
+| `fs_read` | read files | `file_read_str`, `file_exists` |
+| `fs_write` | write files | `file_write_str`, `file_append_str` |
+| `net` | be an HTTP handler | `pmd serve` handler programs |
+| `clock` | wall clock | `time_now_ms` |
+| `random` | PRNG | `random_seed`, `random_next_i64`, `random_range`, `random_f64` |
+| `ffi` | native calls | `ffi_call_i64`, `ffi_call_str` |
+
+Capabilities are a permission manifest verified before execution —
+but not a sandbox: file paths resolve with the host process's
+permissions, and `ffi` is full native-code trust. Never add `ffi` or
+file capabilities to a program you would not run as native code.
+
+## Common errors and fixes
+
+Error messages name the frame and (for assembled source) the source
+line, and end with `; hint: ...`. MCP failures also carry a stable
+`code`. The frequent ones:
+
+- `PMD_CAPABILITY` — "print_i requires capability [\"stdio\"]":
+  add `cap stdio` (or the named capability) at the top, outside any
+  function.
+- `PMD_LANE_MISMATCH` — "add_f needs f64 operands, got i64 and i64":
+  convert with `i64_to_f64` first, or use the `_i` opcode.
+- `PMD_SSA_ORDER` — operand is not an earlier frame of the same
+  segment: move the definition above, or pass the value in as a
+  parameter/capture/global. Function bodies cannot see main's values.
+- `PMD_UNKNOWN_VALUE` — typo, or the value is defined later / in
+  another function. Names do not cross function boundaries.
+- `PMD_UNKNOWN_OPCODE` — opcode names are exact; the hint suggests
+  the closest match. Full table: `llms-full.txt` or MCP
+  `pmd://opcodes`.
+- `PMD_CALL_SIGNATURE` — argument lanes don't match the callee:
+  check count, order, and lanes against the `fn` signature; convert
+  arguments before the call.
+- `PMD_RETURN` — a function body has no `return`, or returns the
+  wrong lane. Every branch path needs a return of the declared lane.
+- `PMD_JUMP` / `PMD_LOOP` — jumps are forward-only within a segment
+  and cannot land inside a loop; use `loop %count { }` or recursion
+  for repetition.
+- `PMD_BOUNDS` — index/slice out of bounds at run time: guard with
+  `array_len` / `json_len` / `str_len` plus a comparison, or use the
+  `json_type` + `select` fallback pattern for JSON.
+- `PMD_LIMIT` — call depth/budget exceeded: raise
+  `limit call_depth` (max 256) / `limit call_budget` (max 1000000)
+  at top level, or make the recursion shallower.
+- Layout errors ("function definitions must come before main code",
+  "cap directive inside a function"): directives first, then
+  functions, then main; `cap`/`limit`/`arena` only at top level.
+
+## Do / don't
+
+- Do verify after every edit (`check`), and run before claiming a
+  program works. Do keep programs small and composable; thread JSON
+  and array updates through fresh SSA names.
+- Do declare the minimum capabilities, and treat `run`/`benchmark`
+  on untrusted source like executing native code.
+- Don't invent opcodes, lanes, or syntax from other languages —
+  there are no variables to mutate, no `if`/`while` keywords, no
+  method calls, no implicit conversions. If an opcode isn't in the
+  table, it doesn't exist.
+- Don't rely on undocumented behavior: JSON numbers are f64, string
+  lengths are bytes, globals/RNG reset per HTTP request and per
+  `call_function`, and the web server has no TLS (use a reverse
+  proxy, keep it on loopback).

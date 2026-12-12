@@ -1,0 +1,643 @@
+# Pmd — full reference for AI agents
+
+> Pmd (`.pd`) 1.0.2: a general-purpose programming language designed
+> for software written by AI agents. Fixed 16-byte (128-bit) binary
+> instruction frames in SSA form, 112 opcodes, typed lanes, declared
+> capabilities, bounded recursion, single-pass static verification,
+> an interpreter, and zero-LLVM AOT compilation to standalone static
+> Linux executables (x86_64 + AArch64). The symbolic text form is
+> `.pds`; the binary form is `.pd` (format v1.2, magic `PMDC`).
+>
+> Website: https://pmdlang.com · Source: https://github.com/PMD-Lang/pmd
+> Contact: thuong@pmdlang.com · License: MIT OR Apache-2.0
+> Short version: llms.txt · Writing rules: AGENTS.md · Spec: SPEC.md
+
+## Mental model
+
+- A program is a flat list of frames. Each frame is one instruction;
+  its result slot is its own index (SSA). In `.pds` text each frame is
+  one line: `%name = opcode operands...`.
+- Operands may only reference values defined by earlier lines of the
+  same segment. Segments are: each function body, and main code.
+  Values cross segments only as call arguments, the single return
+  value, closure captures, and module globals.
+- There is no implicit conversion. Lanes must match opcodes exactly;
+  convert explicitly (`i64_to_f64`, `f64_to_i64`, `i64_to_str`,
+  `f64_to_str`, `str_to_i64`, `str_to_f64`, `json_as_*`,
+  `json_from_*`, `str_to_bytes`, `bytes_to_str`).
+- Effects are capability-gated and verified before execution. Declare
+  capabilities once at top level: `cap stdio, fs_read, fs_write, net,
+  clock, random, ffi`. Printing needs `stdio`; `file_read_str` /
+  `file_exists` need `fs_read`; `file_write_str` / `file_append_str`
+  need `fs_write`; `time_now_ms` needs `clock`; `random_*` need
+  `random`; web handler programs need `net`; `ffi_call_*` need `ffi`.
+  Capabilities gate access; they are not a filesystem sandbox (paths
+  resolve with the host process's permissions), and `ffi` is a full
+  native-code trust boundary.
+- Execution is bounded and deterministic: forward-only jumps, counted
+  loops, `limit call_depth N` (1..=256, default 64),
+  `limit call_budget N` (1..=1000000, default 10000). A program that
+  fails verification never runs. Runtime failures (bounds, division,
+  JSON type mismatch, ...) are deterministic errors naming the frame,
+  never crashes.
+
+## Program layout
+
+```text
+# comment (a # inside a string literal is not a comment)
+cap stdio, random
+limit call_depth 64
+limit call_budget 10000
+arena a0 f64 4096 gen seq_mod 200
+global counter i64 10
+const greeting str "hi"
+
+fn fact(i64) -> i64 {
+  %n = param 0
+  %one = const_i64 1
+  %two = const_i64 2
+  %is_base = cmp_lt_i %n %two
+  %j = jump_if_false %is_base recurse
+  %r = return %one
+  label recurse:
+  %n1 = sub_i %n %one
+  %rec = call fact %n1
+  %res = mul_i %n %rec
+  %out = return %res
+}
+
+%ten = const_i64 10
+%f = call fact %ten
+%p = print_i %f
+```
+
+Rules:
+
+- Directives (`cap`, `limit`, `arena`, `global`, `const`) come first,
+  then `fn` definitions, then main code. Calls may reference
+  functions defined later (mutual recursion).
+- `fn name(lane, ...) -> lane { ... }`, at most 8 parameters.
+  `%x = param 0` reads a parameter (0-based); every function body
+  needs at least one `%out = return %value` of the declared return
+  lane. Main code has no return.
+- Names and labels are scoped per function/main. Redefining a `%name`
+  in the same segment shadows nothing — each line defines a new SSA
+  value; use a fresh name per line to stay readable.
+- Control flow: `label name:` plus `%j = jump_if_false %cond name`
+  (forward only, same segment, cannot land inside a loop body), and
+  counted loops `loop %count { ... }` with `%i = loop_index` inside.
+  There is no while loop and no backward jump; use recursion or a
+  counted loop for repetition, and `select` for value-level choice:
+  `%v = select %cond %a %b` (branches must share a lane; a `vec<bool>`
+  mask selects element-wise from `vec<f64>`).
+- String literals support `\n \r \t \\ \" \0 \xNN \u{HEX}`
+  escapes. `str` is UTF-8; `str_len` and slices use byte indices and
+  slices must land on char boundaries. `bytes` is arbitrary bytes.
+- Closures: `fn add(i64) -> i64 captures(i64, str) { ... }` reads
+  captures with `%c = capture 0`; create with
+  `%cl = closure_new add %base %tag` and call with
+  `%r = call_closure %cl %x`. Closure values have the fixed signature
+  `fn(i64) -> i64` plus captures (max 8). A capturing function cannot
+  be plain-`call`ed.
+- Globals/constants: `global name lane literal` /
+  `const name lane literal` (lane `i64|f64|bool|str`, max 128),
+  read with `%v = global_get name`, written with
+  `%s = global_set name %v` (consts reject writes).
+- Errors as values: `result_i64` is `Ok(i64)` / `Err(str)` —
+  `result_ok`, `result_err`, `result_is_ok`, `result_unwrap`,
+  `result_unwrap_or`, `result_err_msg`, and `result_try` (propagates
+  the error; the enclosing function must return `result_i64`).
+- Packages: a top-level `use <name>` line imports a dependency
+  declared in `pmd.toml` (path, git, or registry); it is expanded
+  before assembly and is not part of the binary format.
+- Arenas hold generated f64 columns for vector dataflow:
+  `arena NAME f64 COUNT gen zeros|seq|seq_mod P|const P` (max
+  16,777,216 elements), loaded with `%data = load_arena NAME` as
+  `vec<f64>`. Scalar f64 broadcasts against `vec<f64>` in arithmetic
+  and comparisons; `reduce_sum` / `reduce_count` collapse a vector.
+
+## Lanes (types)
+
+`f64`, `i64`, `bool`, `vec<f64>` (written `vec_f64` in signatures),
+`vec<bool>` (`vec_bool`), `str`, `bytes`, `arr_i64`, `arr_f64`,
+`json`, `closure`, `result_i64`. The internal `args` lane (call
+argument lists built by `arg`/`arg_push`) cannot appear in signatures;
+in `.pds` you normally write `%r = call f %a %b` and the assembler
+builds the argument list.
+
+## Standard library notes
+
+- JSON (`json` lane): `json_parse`, `json_stringify`, `json_type`
+  (returns "null"/"bool"/"number"/"string"/"array"/"object"),
+  `json_get` (missing key returns null), `json_at`, `json_len`
+  (array/object/string; errors on null/number/bool — guard with
+  `json_type` + `select` fallback), `json_as_i64/f64/str/bool`
+  (error on type mismatch), `json_null`, `json_from_i64/f64/str/bool`,
+  `json_push` / `json_set` (null acts as empty array/object).
+  `json_valid` returns bool so handlers can reject bad bodies with
+  400. Numbers are f64 (non-finite rejected); nesting capped at 128;
+  object key order preserved.
+- Arrays: `array_i64_new %len %fill`, `array_f64_new`,
+  `array_len`, `array_i64_get/set`, `array_f64_get/set`. Set is
+  copy-on-write: it returns a new array, the input is unchanged.
+  Max 1,000,000 elements; get/set bounds-checked.
+- Strings/bytes: `str_len`, `bytes_len`, `str_concat`,
+  `bytes_concat`, `str_eq`, `str_cmp` (-1/0/1), `bytes_eq`,
+  `str_contains`, `str_starts_with`, `str_ends_with`, `str_index_of`
+  (byte index or -1), `str_slice %s %start %end`,
+  `bytes_slice`, `bytes_get`. Concatenation capped at 16 MiB.
+- Time/random: `time_now_ms` (Unix epoch ms, cap `clock`); SplitMix64
+  PRNG (not cryptographic): `random_seed`, `random_next_i64`,
+  `random_range %bound` ([0, bound), bound positive), `random_f64`
+  ([0, 1)) — cap `random`. Default seed 0, so unseeded programs are
+  deterministic.
+- File I/O: `file_read_str` (cap `fs_read`, max 16 MiB, must be
+  UTF-8), `file_exists` (cap `fs_read`), `file_write_str` /
+  `file_append_str` (cap `fs_write`, return bytes written).
+- FFI (cap `ffi`): `%r = ffi_call_i64 "libc.so.6" "abs" "w:i" %x` and
+  `ffi_call_str`; signature kinds: return `i`=i64, `w`=i32, `u`=u32,
+  `s`=char*; arguments `i`=i64 by value, `s`=str as NUL-terminated
+  char*. Max 4 arguments. Only run FFI programs you trust as native
+  code.
+
+## Opcode table (112 opcodes)
+
+Byte code, assembler name, and required capability where one applies.
+Operand lanes follow the name pattern (`_f` f64, `_i` i64, `_str`
+str, ...); three-operand ops are `select`, `str_slice`,
+`bytes_slice`, `array_i64_set`, `array_f64_set`, `json_set`.
+Aliases: `cmp_gt`/`cmp_lt`/`cmp_eq` mean the `_f` forms.
+
+```text
+0x01 const_f64
+0x02 const_i64
+0x03 load_arena
+0x10 add_f
+0x11 sub_f
+0x12 mul_f
+0x13 div_f
+0x14 neg_f
+0x18 add_i
+0x19 sub_i
+0x1a mul_i
+0x1b div_i
+0x20 cmp_gt_f
+0x21 cmp_lt_f
+0x22 cmp_eq_f
+0x23 cmp_gt_i
+0x24 cmp_lt_i
+0x25 cmp_eq_i
+0x30 select
+0x31 select_zero
+0x40 reduce_sum
+0x41 reduce_count
+0x50 assert_finite
+0x51 print_f (requires cap stdio)
+0x52 print_i (requires cap stdio)
+0x60 jump_if_false
+0x61 loop_start
+0x62 loop_end
+0x63 loop_index
+0x04 const_bool
+0x05 const_str
+0x06 const_bytes
+0x07 param
+0x08 arg
+0x09 arg_push
+0x0a call
+0x0b return
+0x70 str_len
+0x71 bytes_len
+0x72 str_concat
+0x73 bytes_concat
+0x74 str_eq
+0x75 str_cmp
+0x76 bytes_eq
+0x77 str_to_bytes
+0x78 bytes_to_str
+0x79 i64_to_str
+0x7a f64_to_str
+0x7b str_to_i64
+0x7c str_to_f64
+0x7d print_str (requires cap stdio)
+0x7e str_slice
+0x7f bytes_slice
+0x80 bytes_get
+0x81 str_contains
+0x82 print_bool (requires cap stdio)
+0x88 array_i64_new
+0x89 array_f64_new
+0x8a array_len
+0x8b array_i64_get
+0x8c array_i64_set
+0x8d array_f64_get
+0x8e array_f64_set
+0x90 i64_to_f64
+0x91 f64_to_i64
+0x92 not_bool
+0x93 and_bool
+0x94 or_bool
+0xa0 json_parse
+0xa1 json_stringify
+0xa2 json_type
+0xa3 json_get
+0xa4 json_at
+0xa5 json_len
+0xa6 json_as_i64
+0xa7 json_as_f64
+0xa8 json_as_str
+0xa9 json_as_bool
+0xaa json_null
+0xab json_from_i64
+0xac json_from_f64
+0xad json_from_str
+0xae json_from_bool
+0xaf json_push
+0xb0 json_set
+0xb8 time_now_ms (requires cap clock)
+0xb9 random_seed (requires cap random)
+0xba random_next_i64 (requires cap random)
+0xbb random_range (requires cap random)
+0xbc random_f64 (requires cap random)
+0xbd file_read_str (requires cap fs_read)
+0xbe file_write_str (requires cap fs_write)
+0xbf file_append_str (requires cap fs_write)
+0xc0 file_exists (requires cap fs_read)
+0xc1 str_starts_with
+0xc2 str_ends_with
+0xc3 str_index_of
+0xc4 json_valid
+0xc5 closure_new
+0xc6 capture
+0xc7 call_closure
+0xc8 global_get
+0xc9 global_set
+0xca result_ok
+0xcb result_err
+0xcc result_is_ok
+0xcd result_unwrap
+0xce result_unwrap_or
+0xcf result_err_msg
+0xd0 result_try
+0xd1 ffi_call_i64 (requires cap ffi)
+0xd2 ffi_call_str (requires cap ffi)
+```
+
+## CLI
+
+```sh
+pmd new <dir>                 # scaffold: main.pds + pmd.toml + README.md
+pmd new --web <dir>           # Pmd Web: src/main.pds + public/ + pmd.toml
+pmd new --lambda <dir>        # Lambda: bootstrap + src/handler.pds + ...
+pmd check <file.pds|.pd>      # assemble + statically verify
+pmd run <file.pds|.pd>        # verify and run (interpreter)
+pmd build <file> [-o out] [--target pd|x86_64|aarch64]
+                              # .pd bytecode (default) or native Linux ELF
+pmd serve [dir|.pds] [--port N] [--host IP] [--docroot DIR]
+        [--no-gzip] [--chunked-response]
+                              # HTTP server, default 127.0.0.1:8080
+pmd dev [dir] [...]           # alias for pmd serve
+pmd inspect <file>            # header summary + function table
+pmd decompile <file.pd>       # re-assemblable .pds listing
+pmd fmt [file...] [--check]   # canonical .pds formatting (idempotent)
+pmd install [dir] [--locked]  # resolve path/git/registry deps, pmd.lock
+pmd publish [dir] --registry <dir>
+pmd debug <file>              # interactive frame debugger (stdin commands)
+pmd trace <file>              # run and print every frame as it executes
+pmd mcp                       # MCP server over stdio
+pmd lsp                       # LSP server over stdio
+pmd --version
+```
+
+Workflow: write `.pds` → `pmd check` → `pmd run` → `pmd build`
+(native when shipping). Errors name the frame and, for assembled
+source, the source line, and end with `; hint: ...` giving the fix.
+
+## MCP server (`pmd mcp`)
+
+JSON-RPC 2.0 over stdio, one message per line. Methods: `initialize`,
+`ping`, `tools/list`, `tools/call`, `resources/list`,
+`resources/read`, `resources/templates/list`, `prompts/list`,
+`prompts/get`. Tool failures are results with `isError: true` and
+`structuredContent` carrying `ok: false`, `error`, a stable `code`
+(e.g. `PMD_CAPABILITY`, `PMD_LANE_MISMATCH`, `PMD_SSA_ORDER`,
+`PMD_UNKNOWN_OPCODE`), `frame` and/or `line` position, and a `hint`.
+
+Tools (program tools take exactly one of `source` — `.pds` text — or
+`path` — a `.pds`/`.pd` file; package imports resolve against the
+nearest `pmd.toml`):
+
+- `check` — assemble + verify; frame count, capabilities, function
+  signatures.
+- `run` — verify and execute in the interpreter; printed lines.
+  Declared capabilities gate effects exactly as with `pmd run`.
+- `inspect` — counts, call limits, capabilities, function table.
+- `fmt` — format `source`; formatted text + whether it changed.
+- `decompile` — re-assemblable `.pds` listing of a program (the way
+  back from `.pd` binary to readable source).
+- `new` — scaffold a project: `template` (`hello`|`web`|`lambda`,
+  default `hello`), optional `name`, optional `path`. Without `path`
+  nothing is written; the files (relative path + content) are
+  returned. With `path` they are written there (refusing a non-empty
+  directory unless `overwrite: true`).
+- `benchmark` — run the program repeatedly (`iterations`, default 5,
+  max 50) timing the interpreter, and by default also compile it
+  natively for the host architecture and time the native binary;
+  reports min/median/mean ms for both, compile time, binary size,
+  output lines, and whether outputs match. Side effects repeat per
+  iteration, exactly as with `run`.
+- `explain` — explain a program (functions, capabilities, limits,
+  opcode mix) or, given an `error` string, explain that error:
+  code, position, and fix hint. Given a program that fails to
+  assemble/verify, explains the failure instead.
+
+Resources (read-only, bundled): `pmd://spec`, `pmd://readme`,
+`pmd://opcodes`, `pmd://llms`, `pmd://llms-full`, `pmd://agents`,
+`pmd://examples/{hello,functions,closures,strings,arrays,json,
+stdlib,loop}` and `pmd://examples/agent/{hello,web_handler,json_api,
+file_io}`. Prompts: `write-program`, `review-program`,
+`explain-program`, `fix-program`.
+
+Security: a stdio MCP server runs with the user's privileges and the
+`run`/`benchmark` tools execute the program they are given, including
+file I/O its capabilities allow. Connect only trusted local clients.
+
+## Pmd Web contract
+
+Handler programs declare `cap net` (plus whatever else they use) and
+define:
+
+```text
+fn handle(str, str, str, str, str) -> str
+  params: method, path, query, body, headers
+  return: "<status>\n<content-type>\n<body>"
+```
+
+- `method`: GET/POST/PUT/PATCH/DELETE/OPTIONS (HEAD arrives as GET,
+  body suppressed). `path`: percent-decoded, query removed, starts
+  with `/`. `query`: raw, not decoded. `body`: UTF-8 text.
+  `headers`: "name: value" lines, names lower-cased.
+- Status 0 = pass to static files in the docroot, then 404. Other
+  statuses must be 100..=599; malformed returns and handler errors
+  become 500 (details logged, not leaked). Custom headers:
+  `@header Name: value` lines directly after the content-type line.
+- Reserved host endpoints: `GET /health` (JSON), `GET /metrics`
+  (Prometheus text). Static files also under `/static/`; dotfiles and
+  symlink escapes are 403; static files capped at 16 MiB.
+- HTTP/1.1 keep-alive, chunked request/response bodies, gzip for
+  compressible responses. No built-in TLS — terminate at a reverse
+  proxy and keep `pmd serve` on loopback (default 127.0.0.1:8080).
+  No HTTP/2 or WebSockets. The server runs handlers in the
+  interpreter with a fresh executor per request (globals and RNG
+  reset per request); `main` is not executed by `pmd serve`.
+
+## AWS Lambda contract
+
+`pmd new --lambda <dir>` scaffolds a `provided.al2023` custom runtime
+(`bootstrap` + `src/handler.pds`). The handler is
+`fn handle(str, str) -> str` — (event JSON text, context JSON text)
+→ response JSON text; the one-argument `fn handle(str) -> str` form
+is also accepted. Payloads up to 6 MiB, JSON text only, one
+invocation at a time per process. `main` runs only under `pmd run`.
+
+## Binary format (.pd v1.2) in brief
+
+64-byte header (magic `PMDC`, format version, frame/constant/arena/
+string/function/global counts, capability mask, FNV-1a body
+checksum, main entry, call depth/budget), then constant pool, arena
+descriptors, string pool, function table, globals table, and frames
+of 16 bytes each: opcode u8, result lane u8, flags u8, reserved u8,
+source A i32, source B i32, immediate i32 (index, third operand, or
+jump target), all little-endian. Decoders accept format 1.0/1.1/1.2.
+`pmd decompile` output re-assembles to an equivalent program.
+
+## Examples (runnable, from examples/agent/)
+
+### hello.pds
+
+```text
+# Agent example 1: hello — a function, string building, bounded
+# recursion, and a counted loop. Run: pmd run examples/agent/hello.pds
+cap stdio
+limit call_depth 64
+limit call_budget 10000
+
+fn greet(str) -> str {
+  %name = param 0
+  %prefix = const_str "hello, "
+  %msg = str_concat %prefix %name
+  %bang = const_str "!"
+  %full = str_concat %msg %bang
+  %out = return %full
+}
+
+fn fact(i64) -> i64 {
+  %n = param 0
+  %one = const_i64 1
+  %two = const_i64 2
+  %is_base = cmp_lt_i %n %two
+  %j = jump_if_false %is_base recurse
+  %r = return %one
+  label recurse:
+  %n1 = sub_i %n %one
+  %rec = call fact %n1
+  %res = mul_i %n %rec
+  %out = return %res
+}
+
+%who = const_str "agent"
+%msg = call greet %who
+%p1 = print_str %msg
+%five = const_i64 5
+%f = call fact %five
+%p2 = print_i %f
+%three = const_i64 3
+loop %three {
+  %i = loop_index
+  %p3 = print_i %i
+}
+```
+
+### web_handler.pds
+
+```text
+# Agent example 2: a Pmd Web handler — routing and JSON responses in
+# Pmd, sockets/static files in the host runtime.
+#
+# Contract: fn handle(method, path, query, body, headers) -> str
+#   method  "GET" / "POST" / ... (HEAD arrives as GET)
+#   path    percent-decoded, query removed, e.g. "/api/hello"
+#   query   raw query string, not decoded ("" when absent)
+#   body    request body as UTF-8 text ("" when absent)
+#   headers "name: value" lines, names lower-cased
+# Return "<status>\n<content-type>\n<body>". Status 0 means "pass":
+# fall through to static files in the docroot, then 404.
+#
+# Serve it:  pmd serve examples/agent/web_handler.pds --port 8080
+# Smoke it:  pmd run examples/agent/web_handler.pds   (prints the hint)
+cap net, stdio
+
+fn handle(str, str, str, str, str) -> str {
+  %method = param 0
+  %path = param 1
+  %query = param 2
+  %body = param 3
+  %headers = param 4
+  %get = const_str "GET"
+  %is_get = str_eq %method %get
+  %post = const_str "POST"
+  %is_post = str_eq %method %post
+  %json_head = const_str "200\napplication/json; charset=utf-8\n"
+
+  # GET /api/hello -> fixed JSON greeting.
+  %hello_path = const_str "/api/hello"
+  %is_hello = str_eq %path %hello_path
+  %hello_get = and_bool %is_hello %is_get
+  %j_hello = jump_if_false %hello_get check_echo
+  %hello_resp = const_str "200\napplication/json; charset=utf-8\n{\"message\":\"hello from Pmd\"}"
+  %out_hello = return %hello_resp
+
+  # POST /api/echo -> validate the JSON body, then echo it back.
+  label check_echo:
+  %echo_path = const_str "/api/echo"
+  %is_echo = str_eq %path %echo_path
+  %echo_post = and_bool %is_echo %is_post
+  %j_echo = jump_if_false %echo_post check_api_prefix
+  %valid = json_valid %body
+  %j_valid = jump_if_false %valid echo_bad_json
+  %echo_resp = str_concat %json_head %body
+  %out_echo = return %echo_resp
+  label echo_bad_json:
+  %echo_400 = const_str "400\napplication/json; charset=utf-8\n{\"error\":\"request body is not valid JSON\"}"
+  %out_echo_400 = return %echo_400
+
+  # Any other /api/* route is a JSON 404, decided here in Pmd.
+  label check_api_prefix:
+  %api_prefix = const_str "/api/"
+  %is_api = str_starts_with %path %api_prefix
+  %j_api = jump_if_false %is_api pass
+  %api_404 = const_str "404\napplication/json; charset=utf-8\n{\"error\":\"not found\"}"
+  %out_api_404 = return %api_404
+
+  # Everything else: static files / 404 page from the docroot.
+  label pass:
+  %pass_resp = const_str "0\ntext/plain; charset=utf-8\n"
+  %out_pass = return %pass_resp
+}
+
+# Main runs only under `pmd run`; `pmd serve` calls handle() per
+# request and does not execute main.
+%hint = const_str "Pmd Web handler. Start the server with: pmd serve examples/agent/web_handler.pds"
+%printed = print_str %hint
+```
+
+### json_api.pds
+
+```text
+# Agent example 3: JSON API logic without a server — parse a request
+# body, validate it, read fields with safe fallbacks, and build the
+# response object. The same code drops into a web handler (see
+# web_handler.pds). Run: pmd run examples/agent/json_api.pds
+cap stdio
+
+fn handle_request(str) -> str {
+  %body = param 0
+  %valid = json_valid %body
+  %j_valid = jump_if_false %valid bad_json
+  %doc = json_parse %body
+
+  # name = body.name when it is a string, else "world". json_get on a
+  # missing key returns null, and the select picks a safe fallback
+  # before json_as_str can fail on a type mismatch.
+  %name_key = const_str "name"
+  %name_json = json_get %doc %name_key
+  %name_type = json_type %name_json
+  %string_type = const_str "string"
+  %name_is_string = str_eq %name_type %string_type
+  %world = const_str "world"
+  %world_json = json_from_str %world
+  %name_or_world = select %name_is_string %name_json %world_json
+  %name = json_as_str %name_or_world
+
+  # count = body.items length when items is an array, else 0.
+  %items_key = const_str "items"
+  %items = json_get %doc %items_key
+  %items_type = json_type %items
+  %array_type = const_str "array"
+  %items_is_array = str_eq %items_type %array_type
+  %empty_text = const_str "[]"
+  %empty_arr = json_parse %empty_text
+  %items_or_empty = select %items_is_array %items %empty_arr
+  %count = json_len %items_or_empty
+
+  # Response: {"ok":true,"hello":<name>,"count":<n>}
+  %resp0 = json_null
+  %ok_key = const_str "ok"
+  %true = const_bool true
+  %true_json = json_from_bool %true
+  %resp1 = json_set %resp0 %ok_key %true_json
+  %hello_key = const_str "hello"
+  %hello_json = json_from_str %name
+  %resp2 = json_set %resp1 %hello_key %hello_json
+  %count_key = const_str "count"
+  %count_json = json_from_i64 %count
+  %resp3 = json_set %resp2 %count_key %count_json
+  %response = json_stringify %resp3
+  %out = return %response
+
+  label bad_json:
+  %error = const_str "{\"ok\":false,\"error\":\"request body is not valid JSON\"}"
+  %out_error = return %error
+}
+
+%request = const_str "{\"name\":\"Pmd\",\"items\":[1,2,3]}"
+%response = call handle_request %request
+%p1 = print_str %response
+%empty_request = const_str "{}"
+%response2 = call handle_request %empty_request
+%p2 = print_str %response2
+%broken = const_str "not json"
+%response3 = call handle_request %broken
+%p3 = print_str %response3
+```
+
+### file_io.pds
+
+```text
+# Agent example 4: capability-gated file I/O — write a file, append
+# to it, read it back, and check existence. Paths resolve against the
+# current working directory with the host process's permissions;
+# capabilities gate access, they are not a filesystem sandbox.
+# Run: pmd run examples/agent/file_io.pds
+# (creates ./pmd_agent_example.txt in the current directory)
+cap stdio, fs_read, fs_write
+
+%path = const_str "pmd_agent_example.txt"
+%content = const_str "hello from Pmd\n"
+%written = file_write_str %path %content
+%p1 = print_i %written
+%more = const_str "second line\n"
+%appended = file_append_str %path %more
+%p2 = print_i %appended
+%back = file_read_str %path
+%p3 = print_str %back
+%exists = file_exists %path
+%p4 = print_bool %exists
+%missing_path = const_str "pmd_agent_missing.txt"
+%missing = file_exists %missing_path
+%p5 = print_bool %missing
+```
+
+## Honest limits
+
+- Native output is Linux ELF64 (x86_64/AArch64) only; programs
+  without FFI are fully static, FFI programs use dlopen/dlsym.
+- The web server is HTTP/1.1 without TLS/HTTP2/WebSockets, and runs
+  handlers in the interpreter.
+- Caps: strings/bytes concat 16 MiB, arrays 1,000,000 elements,
+  arenas 16,777,216 elements, JSON depth 128, parameters/captures 8,
+  globals 128, FFI arguments 4, call depth 256, call budget
+  1,000,000. JSON numbers are f64.
+- There is no garbage collector to tune and no async runtime;
+  concurrency is the host's (HTTP connections, Lambda invocations),
+  not the language's.

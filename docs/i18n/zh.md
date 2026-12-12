@@ -29,9 +29,11 @@ cargo build --release
 ./target/release/pmd new --lambda myfn  # AWS Lambda custom runtime scaffold
 ```
 
+**Pmd 1.0.2——基准测试与 AI 支持：**实测原生代码与解释器对比（5 次运行取最佳，含启动时间；完整方法与局限见 `benchmarks/RESULTS.md`，可用 `python3 benchmarks/bench.py` 复现）：fib(27) **22.4x**、字符串 **10.7x**、JSON **2.1x**、向量 **1.8x**，而原生代码在文件 I/O 上**落败**（**0.4x**）；Pmd Web 的 `/api/hello` 达到 **2,948 req/s**，验证器在 **246 ms** 内检查了 100k 帧程序。MCP 服务器现提供 **8 个工具**（`check`、`run`、`inspect`、`fmt`、`decompile`、`new`、`benchmark`、`explain`），带结构化诊断（稳定的错误代码、帧/行位置、修复提示），另有 `llms.txt`、`llms-full.txt`、`AGENTS.md` 以及可运行的 `examples/agent/` 示例，供 AI 智能体使用。
+
 ## 状态
 
-版本 1.0.1（第 9 阶段）。完整规范见 SPEC.md（英文）；本页为摘要。
+版本 1.0.2（第 9 阶段）。完整规范见 SPEC.md（英文）；本页为摘要。
 
 ## 已知限制
 

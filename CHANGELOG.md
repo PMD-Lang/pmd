@@ -9,6 +9,77 @@ for the toolchain. The `.pd` binary format is versioned separately; see
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-12
+
+Benchmarks and first-class AI-agent support: a reproducible benchmark
+suite with published results, an expanded MCP server, structured
+diagnostics, and agent-facing documentation. The `.pd` format (v1.2),
+the 112-opcode instruction set, and the verifier rules are unchanged
+from 1.0.1.
+
+### Added
+
+- **Benchmark suite** (`benchmarks/bench.py`): one script that measures
+  the interpreter against AOT native code (recursion, strings, JSON,
+  vectors, arrays, file I/O, startup), the same workloads against
+  Rust (`rustc -O`), Node, and Python, Pmd Web HTTP throughput/latency,
+  verifier scaling (1k/10k/100k frames), compile time, and binary
+  size. Every implementation of a workload must produce identical
+  output or the run aborts. Go is reported as not measured when no
+  `go` binary is present.
+- **Published results** (`benchmarks/RESULTS.md`): the recorded
+  2026-12-12 run on a shared AMD EPYC VM (best of 5, process startup
+  included), with method and limitations stated plainly. Headlines:
+  native vs interpreter — fib(27) 22.4x, strings 10.7x, small-array
+  churn 7.4x, JSON 2.1x, vectors 1.8x, startup 0.2 ms, and native
+  loses file I/O (0.4x); Pmd Web `/api/hello` at 2,948 req/s (single
+  keep-alive connection, Python client); the verifier checked a
+  generated 100k-frame program in 246 ms; `pmd build` compiles a
+  small program to a static native binary in ~2 ms (8.2-98 KB).
+  README (English and Vietnamese) and the website carry the same
+  numbers, including where Pmd loses.
+- **MCP server expanded to 8 tools** (`pmd mcp`): `check`, `run`,
+  `inspect`, `fmt`, and `decompile` are joined by `new` (scaffold a
+  hello/web/lambda project, returning the files or writing them to an
+  explicit path), `benchmark` (time interpreter vs native, with
+  output-match checking), and `explain` (explain a program's
+  structure, or an error's code, position, and fix). Resources now
+  also include `pmd://llms`, `pmd://llms-full`, `pmd://agents`, and
+  `pmd://examples/agent/*`; the `write-program`, `review-program`,
+  `explain-program`, and `fix-program` prompts point at them.
+- **Structured diagnostics:** assembler, verifier, and runtime errors
+  are classified into a `Diagnostic` with a stable machine-readable
+  code (`PMD_CAPABILITY`, `PMD_SSA_ORDER`, `PMD_LANE_MISMATCH`,
+  `PMD_UNKNOWN_OPCODE`, and more), the frame and/or source-line
+  position when known, and a concrete fix hint when one can be
+  derived. MCP tool failures return this as `structuredContent`
+  (`ok: false`, `error`, `code`, `frame`/`line`, `hint`); plain-text
+  CLI errors carry the same information as `(source line N)` plus a
+  `; hint: ...` suffix, and the LSP publishes the same diagnostics.
+- **Agent-facing documentation:** `llms.txt` (summary) and
+  `llms-full.txt` (full reference: all 112 opcodes, lanes, CLI,
+  web/Lambda contracts, examples) at the repository root, and
+  `AGENTS.md` — the short operating manual for writing correct
+  `.pds` (core syntax, capabilities, the check/run/build workflow,
+  common errors and fixes). All three are embedded as MCP resources.
+- **Agent examples** (`examples/agent/`): small complete `.pds`
+  programs written the way an agent should write Pmd — `hello.pds`,
+  `web_handler.pds`, `json_api.pds`, and `file_io.pds` — each also
+  served as an MCP resource.
+- **Documentation updated in all 12 languages:** README and
+  `docs/i18n/` summaries carry the 1.0.2 benchmark figures and the
+  AI-support summary in each language; version references bumped
+  across install guides, `CITATION.cff`, `.zenodo.json`, and the
+  AWS/NVIDIA application drafts.
+
+### Changed
+
+- Test suite grown to 136 tests, including MCP agent-tool coverage
+  (`tests/mcp_agent.rs`).
+- Release packaging rebuilt for 1.0.2: musl-static x86_64 and
+  AArch64 tarballs, the amd64 `.deb`, and `SHA256SUMS`, via
+  `scripts/package-release.sh`; `install.sh` pins 1.0.2 by default.
+
 ## [1.0.1] - 2026-12-12
 
 First public release of Pmd Language, by Pham Van Thuong
@@ -63,5 +134,6 @@ Repository: <https://github.com/PMD-Lang/pmd>.
   `LICENSE-APACHE`, and `NOTICE`. The Pmd name and logo are covered by
   `TRADEMARK.md`.
 
-[Unreleased]: https://github.com/PMD-Lang/pmd/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/PMD-Lang/pmd/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/PMD-Lang/pmd/releases/tag/v1.0.2
 [1.0.1]: https://github.com/PMD-Lang/pmd/releases/tag/v1.0.1

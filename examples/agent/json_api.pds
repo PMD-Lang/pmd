@@ -1,0 +1,65 @@
+# Agent example 3: JSON API logic without a server — parse a request
+# body, validate it, read fields with safe fallbacks, and build the
+# response object. The same code drops into a web handler (see
+# web_handler.pds). Run: pmd run examples/agent/json_api.pds
+cap stdio
+
+fn handle_request(str) -> str {
+  %body = param 0
+  %valid = json_valid %body
+  %j_valid = jump_if_false %valid bad_json
+  %doc = json_parse %body
+
+  # name = body.name when it is a string, else "world". json_get on a
+  # missing key returns null, and the select picks a safe fallback
+  # before json_as_str can fail on a type mismatch.
+  %name_key = const_str "name"
+  %name_json = json_get %doc %name_key
+  %name_type = json_type %name_json
+  %string_type = const_str "string"
+  %name_is_string = str_eq %name_type %string_type
+  %world = const_str "world"
+  %world_json = json_from_str %world
+  %name_or_world = select %name_is_string %name_json %world_json
+  %name = json_as_str %name_or_world
+
+  # count = body.items length when items is an array, else 0.
+  %items_key = const_str "items"
+  %items = json_get %doc %items_key
+  %items_type = json_type %items
+  %array_type = const_str "array"
+  %items_is_array = str_eq %items_type %array_type
+  %empty_text = const_str "[]"
+  %empty_arr = json_parse %empty_text
+  %items_or_empty = select %items_is_array %items %empty_arr
+  %count = json_len %items_or_empty
+
+  # Response: {"ok":true,"hello":<name>,"count":<n>}
+  %resp0 = json_null
+  %ok_key = const_str "ok"
+  %true = const_bool true
+  %true_json = json_from_bool %true
+  %resp1 = json_set %resp0 %ok_key %true_json
+  %hello_key = const_str "hello"
+  %hello_json = json_from_str %name
+  %resp2 = json_set %resp1 %hello_key %hello_json
+  %count_key = const_str "count"
+  %count_json = json_from_i64 %count
+  %resp3 = json_set %resp2 %count_key %count_json
+  %response = json_stringify %resp3
+  %out = return %response
+
+  label bad_json:
+  %error = const_str "{\"ok\":false,\"error\":\"request body is not valid JSON\"}"
+  %out_error = return %error
+}
+
+%request = const_str "{\"name\":\"Pmd\",\"items\":[1,2,3]}"
+%response = call handle_request %request
+%p1 = print_str %response
+%empty_request = const_str "{}"
+%response2 = call handle_request %empty_request
+%p2 = print_str %response2
+%broken = const_str "not json"
+%response3 = call handle_request %broken
+%p3 = print_str %response3

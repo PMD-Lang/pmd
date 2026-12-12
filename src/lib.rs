@@ -41,6 +41,7 @@ pub mod lambda;
 pub mod lsp;
 pub mod mcp;
 pub mod pkg;
+pub mod scaffold;
 
 /// Toolchain version (the crate version), reported by `pmd --version`,
 /// the MCP server, and the LSP server.
@@ -823,7 +824,7 @@ pub struct GlobalDesc {
     pub init_str_idx: u32,
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, Debug)]
 pub struct Program {
     pub caps: u64,
     /// Constant pool entries as raw 64-bit patterns (f64 bits or i64).
@@ -844,6 +845,29 @@ pub struct Program {
     /// Maximum total number of calls per run (verifier-checked).
     pub call_budget: u32,
     pub frames: Vec<Frame>,
+    /// 1-based `.pds` source line per frame (0 = unknown, e.g. decoded
+    /// from `.pd`). Assembler-populated diagnostic metadata only; it is
+    /// not encoded in the `.pd` format and does not affect execution.
+    pub frame_lines: Vec<u32>,
+}
+
+/// Equality compares the program itself, not diagnostic metadata:
+/// `frame_lines` is assembler-populated source mapping that the `.pd`
+/// format does not carry, so an assembled program equals its
+/// encode/decode roundtrip.
+impl PartialEq for Program {
+    fn eq(&self, other: &Self) -> bool {
+        self.caps == other.caps
+            && self.consts == other.consts
+            && self.arenas == other.arenas
+            && self.strings == other.strings
+            && self.functions == other.functions
+            && self.globals == other.globals
+            && self.main_entry == other.main_entry
+            && self.max_call_depth == other.max_call_depth
+            && self.call_budget == other.call_budget
+            && self.frames == other.frames
+    }
 }
 
 impl Default for Program {
@@ -859,6 +883,7 @@ impl Default for Program {
             max_call_depth: DEFAULT_CALL_DEPTH,
             call_budget: DEFAULT_CALL_BUDGET,
             frames: Vec::new(),
+            frame_lines: Vec::new(),
         }
     }
 }
@@ -1159,6 +1184,7 @@ impl Program {
             main_entry,
             max_call_depth,
             call_budget,
+            frame_lines: vec![0; frames.len()],
             frames,
         })
     }
@@ -1226,6 +1252,322 @@ pub fn parse_ffi_spec(bytes: &[u8]) -> Result<FfiSpec, String> {
     })
 }
 
+/// A structured diagnostic for an assembler / verifier / runtime error
+/// message: a stable machine-readable `code`, the frame and/or source
+/// line when the message carries one, and a concrete fix `hint` when
+/// one can be derived. This is what the MCP `explain` tool and the
+/// `structuredContent` of failed MCP tool calls expose to agents; the
+/// plain-text errors from `assemble` / `verify` carry the same hint
+/// appended after `; hint: `.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Diagnostic {
+    /// Stable error code, e.g. `PMD_CAPABILITY` (see `diagnose_error`).
+    pub code: &'static str,
+    /// The original error message, unchanged.
+    pub message: String,
+    /// Frame index named by the message (`frame N: ...`), if any.
+    pub frame: Option<usize>,
+    /// 1-based source line named by the message (`line N: ...` or
+    /// `(source line N)`), if any.
+    pub line: Option<usize>,
+    /// How to fix it, when a specific fix can be derived.
+    pub hint: Option<String>,
+}
+
+fn parse_prefixed_usize(message: &str, prefix: &str) -> Option<usize> {
+    let rest = message.strip_prefix(prefix)?;
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok()
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut cur = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            cur.push(
+                (prev[j] + usize::from(ca != cb))
+                    .min(prev[j + 1] + 1)
+                    .min(cur[j] + 1),
+            );
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// Closest opcode name to `name`, when one is plausibly a typo of it.
+fn closest_opcode(name: &str) -> Option<&'static str> {
+    let mut best: Option<(usize, &'static str)> = None;
+    for op in Op::ALL {
+        let d = edit_distance(name, op.name());
+        if best.map(|(bd, _)| d < bd).unwrap_or(true) {
+            best = Some((d, op.name()));
+        }
+    }
+    match best {
+        Some((d, candidate)) if d <= 3 && candidate != name => Some(candidate),
+        _ => None,
+    }
+}
+
+/// Classify an assembler / verifier / runtime error message into a
+/// [`Diagnostic`] with a stable code and, where derivable, a fix hint.
+///
+/// Codes: `PMD_CAPABILITY`, `PMD_SSA_ORDER`, `PMD_LANE_MISMATCH`,
+/// `PMD_CALL_SIGNATURE`, `PMD_UNKNOWN_OPCODE`, `PMD_UNKNOWN_VALUE`,
+/// `PMD_UNKNOWN_NAME`, `PMD_ARG_COUNT`, `PMD_PARAM_INDEX`,
+/// `PMD_RETURN`, `PMD_JUMP`, `PMD_LOOP`, `PMD_BOUNDS`, `PMD_LIMIT`,
+/// `PMD_DUPLICATE`, `PMD_SYNTAX`, `PMD_RUNTIME`, `PMD_ERROR`.
+pub fn diagnose_error(message: &str) -> Diagnostic {
+    let frame = parse_prefixed_usize(message, "frame ");
+    let line = parse_prefixed_usize(message, "line ").or_else(|| {
+        message.split("(source line ").nth(1).and_then(|rest| {
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            digits.parse().ok()
+        })
+    });
+    let has = |needle: &str| message.contains(needle);
+    let (code, hint): (&'static str, Option<String>) = if has("requires capability") {
+        // `frame N: print_i requires capability ["stdio"], not granted...`
+        let caps = message
+            .split("capability [")
+            .nth(1)
+            .and_then(|rest| rest.split(']').next())
+            .map(|inner| inner.replace('"', ""))
+            .unwrap_or_default();
+        let hint = if caps.is_empty() {
+            "declare the missing capability with a top-level `cap ...` line \
+             (stdio, fs_read, fs_write, net, clock, random, ffi)"
+                .to_string()
+        } else {
+            format!(
+                "add `cap {}` at the top of the program (capabilities are \
+                 declared once, outside any function)",
+                caps.replace(',', ", ")
+            )
+        };
+        ("PMD_CAPABILITY", Some(hint))
+    } else if has("unknown capability") {
+        (
+            "PMD_CAPABILITY",
+            Some(
+                "valid capabilities are: stdio, fs_read, fs_write, net, \
+                 clock, random, ffi"
+                    .into(),
+            ),
+        )
+    } else if has("SSA order") || has("not an earlier frame") {
+        (
+            "PMD_SSA_ORDER",
+            Some(
+                "operands must be values defined by earlier lines of the \
+                 same function/main segment; move the definition above this \
+                 line, or pass the value in as a function parameter / \
+                 capture / global instead of referencing another segment"
+                    .into(),
+            ),
+        )
+    } else if has("unknown opcode") {
+        let name = message
+            .split("unknown opcode ")
+            .nth(1)
+            .map(|rest| rest.split([' ', ';', ':']).next().unwrap_or(""))
+            .unwrap_or("");
+        let hint = match closest_opcode(name) {
+            Some(candidate) => format!(
+                "did you mean `{candidate}`? opcode names are exact; see \
+                 the opcode table (MCP resource pmd://opcodes)"
+            ),
+            None => "opcode names are exact; see the opcode table \
+                     (MCP resource pmd://opcodes)"
+                .into(),
+        };
+        ("PMD_UNKNOWN_OPCODE", Some(hint))
+    } else if has("unknown value") {
+        (
+            "PMD_UNKNOWN_VALUE",
+            Some(
+                "check the spelling, and that the value is defined by an \
+                 earlier line in the same function/main segment (names do \
+                 not cross function boundaries; use param/capture/global)"
+                    .into(),
+            ),
+        )
+    } else if has("unknown function")
+        || has("unknown label")
+        || has("unknown global")
+        || has("unknown arena")
+        || has("unknown lane")
+        || has("unknown limit")
+    {
+        (
+            "PMD_UNKNOWN_NAME",
+            Some(
+                "check the spelling and that the name is declared before \
+                 use (functions/globals/arenas are declared at top level; \
+                 labels with `label name:` inside the same function)"
+                    .into(),
+            ),
+        )
+    } else if has("do not match parameters")
+        || has("do not match captures")
+        || has("argument lanes")
+        || has("capture lanes")
+    {
+        (
+            "PMD_CALL_SIGNATURE",
+            Some(
+                "argument lanes must match the callee signature exactly, \
+                 in order; convert first (i64_to_f64, f64_to_i64, \
+                 i64_to_str, json_from_*, json_as_*) or fix the signature"
+                    .into(),
+            ),
+        )
+    } else if has("needs") && (has("operand") || has("operands"))
+        || has("branches differ")
+        || has("mask") && has("does not match")
+        || has("expected i64")
+        || has("expected f64")
+        || has("expected bool")
+        || has("expected str")
+    {
+        (
+            "PMD_LANE_MISMATCH",
+            Some(
+                "lanes must match the opcode exactly (no implicit \
+                 conversion); convert explicitly: i64_to_f64 / f64_to_i64 \
+                 for numbers, i64_to_str / f64_to_str / str_to_i64 / \
+                 str_to_f64 for text, json_as_* / json_from_* for JSON"
+                    .into(),
+            ),
+        )
+    } else if has("takes") && has("argument(s)") {
+        (
+            "PMD_ARG_COUNT",
+            Some(
+                "check the opcode's operand count in the opcode table \
+                 (MCP resource pmd://opcodes); every line is \
+                 `%name = opcode operands...`"
+                    .into(),
+            ),
+        )
+    } else if has("param index") || has("capture index") || has("param outside") {
+        (
+            "PMD_PARAM_INDEX",
+            Some(
+                "`param N` / `capture N` are 0-based and must exist in \
+                 the enclosing function's signature / captures list"
+                    .into(),
+            ),
+        )
+    } else if has("no return") || has("return outside") || has("without a return") {
+        (
+            "PMD_RETURN",
+            Some(
+                "every function body needs at least one \
+                 `%out = return %value` whose lane matches the declared \
+                 return lane; main code has no return"
+                    .into(),
+            ),
+        )
+    } else if has("jump") {
+        (
+            "PMD_JUMP",
+            Some(
+                "jumps are forward-only within the same function/main \
+                 segment and cannot land inside a loop body; use \
+                 `label name:` ahead of the jump, and `loop %count { }` \
+                 for repetition"
+                    .into(),
+            ),
+        )
+    } else if has("loop") {
+        (
+            "PMD_LOOP",
+            Some(
+                "loops are counted: `loop %count { ... }` with \
+                 `%i = loop_index` inside; loop_start/loop_end pairs must \
+                 nest inside one segment"
+                    .into(),
+            ),
+        )
+    } else if has("duplicate") {
+        (
+            "PMD_DUPLICATE",
+            Some("rename one of the two declarations; names must be unique".into()),
+        )
+    } else if has("call depth") || has("call budget") || has("call_depth") || has("call_budget") {
+        (
+            "PMD_LIMIT",
+            Some(
+                "recursion is bounded by `limit call_depth N` (1..=256, \
+                 default 64) and `limit call_budget N` (1..=1000000, \
+                 default 10000); raise the limit at top level or reduce \
+                 the recursion"
+                    .into(),
+            ),
+        )
+    } else if has("out of bounds") || has("out of allowed range") || has("exceeds") {
+        (
+            "PMD_BOUNDS",
+            Some(
+                "indices and sizes are bounds-checked; guard with a \
+                 comparison + jump_if_false (or json_len / array_len / \
+                 str_len) before indexing"
+                    .into(),
+            ),
+        )
+    } else if has("expected") || has("must come before") || has("inside a function") {
+        (
+            "PMD_SYNTAX",
+            Some(
+                "program layout: `cap` / `limit` / `arena` / `global` / \
+                 `const` directives first, then `fn` definitions, then \
+                 main code; one `%name = opcode operands` per line"
+                    .into(),
+            ),
+        )
+    } else if frame.is_some() {
+        ("PMD_RUNTIME", None)
+    } else {
+        ("PMD_ERROR", None)
+    };
+    Diagnostic {
+        code,
+        message: message.to_string(),
+        frame,
+        line,
+        hint,
+    }
+}
+
+/// Append the source line (when `prog` knows it for the named frame)
+/// and the fix hint to an error message, unless already present. The
+/// original message stays a prefix, so existing substring checks on
+/// error text keep working.
+fn enrich_error(message: &str, prog: Option<&Program>) -> String {
+    let diag = diagnose_error(message);
+    let mut out = message.to_string();
+    if diag.line.is_none() {
+        if let (Some(frame), Some(prog)) = (diag.frame, prog) {
+            if let Some(&line) = prog.frame_lines.get(frame) {
+                if line > 0 {
+                    out.push_str(&format!(" (source line {line})"));
+                }
+            }
+        }
+    }
+    if let Some(hint) = &diag.hint {
+        if !out.contains("; hint:") {
+            out.push_str(&format!("; hint: {hint}"));
+        }
+    }
+    out
+}
+
 /// Static verifier. Checks, in one forward pass:
 /// - SSA order within each segment (function body or main): operands only
 ///   reference earlier frames of the same segment
@@ -1241,6 +1583,10 @@ pub fn parse_ffi_spec(bytes: &[u8]) -> Result<FfiSpec, String> {
 ///
 /// Returns the inferred lane of every frame.
 pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
+    verify_inner(prog).map_err(|e| enrich_error(&e, Some(prog)))
+}
+
+fn verify_inner(prog: &Program) -> Result<Vec<Lane>, String> {
     if prog.caps & !cap::ALL != 0 {
         return Err(format!(
             "unknown capability bits {:#x}",
@@ -2826,6 +3172,10 @@ fn parse_string_literal(tok: &str, line: usize) -> Result<Vec<u8>, String> {
 /// scoped per function / main. Loops use braces; labels use
 /// `label name:` and jumps are forward only.
 pub fn assemble(source: &str) -> Result<Program, String> {
+    assemble_inner(source).map_err(|e| enrich_error(&e, None))
+}
+
+fn assemble_inner(source: &str) -> Result<Program, String> {
     let mut prog = Program::default();
     let mut names: HashMap<String, i32> = HashMap::new();
     let mut arenas: HashMap<String, i32> = HashMap::new();
@@ -2885,6 +3235,7 @@ pub fn assemble(source: &str) -> Result<Program, String> {
                 prog.frames[start].imm = end as i32;
                 prog.frames
                     .push(Frame::new(Op::LoopEnd, -1, -1, start as i32));
+                prog.frame_lines.push(line as u32);
             } else if let Some(fi) = cur_fn.take() {
                 for (idx, label) in pending_jumps.drain(..) {
                     let target = labels
@@ -3150,6 +3501,7 @@ pub fn assemble(source: &str) -> Result<Program, String> {
             }
             loop_stack.push(prog.frames.len());
             prog.frames.push(Frame::new(Op::LoopStart, count, -1, -1));
+            prog.frame_lines.push(line as u32);
             continue;
         }
         // %name = op args...
@@ -3205,9 +3557,11 @@ pub fn assemble(source: &str) -> Result<Program, String> {
                 // Build the argument list with arg/arg_push frames.
                 let mut cur = prog.frames.len() as i32;
                 prog.frames.push(Frame::new(Op::Arg, operands[0], -1, -1));
+                prog.frame_lines.push(line as u32);
                 for &operand in &operands[1..] {
                     let next = prog.frames.len() as i32;
                     prog.frames.push(Frame::new(Op::ArgPush, cur, operand, -1));
+                    prog.frame_lines.push(line as u32);
                     cur = next;
                 }
                 cur
@@ -3215,6 +3569,7 @@ pub fn assemble(source: &str) -> Result<Program, String> {
             pending_calls.push((prog.frames.len(), callee));
             names.insert(name, prog.frames.len() as i32);
             prog.frames.push(Frame::new(op, a, -1, -1));
+            prog.frame_lines.push(line as u32);
             continue;
         }
 
@@ -3225,6 +3580,7 @@ pub fn assemble(source: &str) -> Result<Program, String> {
             pending_globals.push((prog.frames.len(), args[0].to_string()));
             names.insert(name, prog.frames.len() as i32);
             prog.frames.push(Frame::new(op, value, -1, -1));
+            prog.frame_lines.push(line as u32);
             continue;
         }
 
@@ -3258,9 +3614,11 @@ pub fn assemble(source: &str) -> Result<Program, String> {
             } else {
                 let mut cur = prog.frames.len() as i32;
                 prog.frames.push(Frame::new(Op::Arg, operands[0], -1, -1));
+                prog.frame_lines.push(line as u32);
                 for &operand in &operands[1..] {
                     let next = prog.frames.len() as i32;
                     prog.frames.push(Frame::new(Op::ArgPush, cur, operand, -1));
+                    prog.frame_lines.push(line as u32);
                     cur = next;
                 }
                 cur
@@ -3268,6 +3626,7 @@ pub fn assemble(source: &str) -> Result<Program, String> {
             let idx = intern(&mut prog, spec);
             names.insert(name, prog.frames.len() as i32);
             prog.frames.push(Frame::new(op, a, -1, idx));
+            prog.frame_lines.push(line as u32);
             continue;
         }
 
@@ -3402,6 +3761,7 @@ pub fn assemble(source: &str) -> Result<Program, String> {
         };
         names.insert(name, prog.frames.len() as i32);
         prog.frames.push(frame);
+        prog.frame_lines.push(line as u32);
     }
     if !loop_stack.is_empty() {
         return Err("unclosed loop: missing }".into());

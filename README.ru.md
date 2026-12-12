@@ -13,7 +13,7 @@
 **Pmd — бинарный язык программирования, созданный для того, чтобы ИИ-агенты писали, проверяли и запускали код.** Программы представляют собой графы фиксированных 16-байтных кадров инструкций. Статический верификатор до запуска проверяет структуру, границы, типы, ограничения вызовов и выданные возможности, а символьная форма ассемблера (`.pds`) делает программы читаемыми и для людей, и для агентов.
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.1](https://img.shields.io/badge/Version-1.0.1-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.2](https://img.shields.io/badge/Version-1.0.2-informational.svg)](./CHANGELOG.md)
 [![Spec: 112 opcodes](https://img.shields.io/badge/Spec-112%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -26,9 +26,11 @@
 - Пользовательская среда выполнения AWS Lambda, менеджер пакетов, серверы MCP и LSP, форматтер и покадровый отладчик
 - Без внешних крейтов; для сборки нужен только Cargo
 
+**Pmd 1.0.2 — бенчмарки и поддержка ИИ:** измеренное сравнение native и интерпретатора (лучший из 5 запусков, включая старт; полная методика и ограничения — в `benchmarks/RESULTS.md`, воспроизведение — `python3 benchmarks/bench.py`): fib(27) **22,4x**, строки **10,7x**, JSON **2,1x**, векторы **1,8x**, а в файловом I/O native **проигрывает** (**0,4x**); Pmd Web обслуживал `/api/hello` на **2 948 req/s**, а верификатор проверил программу из 100k кадров за **246 мс**. MCP-сервер теперь предоставляет **8 инструментов** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`) со структурированной диагностикой (стабильный код ошибки, позиция кадра/строки, подсказка по исправлению), а также `llms.txt`, `llms-full.txt`, `AGENTS.md` и запускаемые примеры `examples/agent/` для ИИ-агентов.
+
 ## Установка
 
-Скачайте Pmd 1.0.1 из [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): архивы для Linux x86_64 и AArch64 или пакет Debian, с проверкой по `SHA256SUMS`.
+Скачайте Pmd 1.0.2 из [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): архивы для Linux x86_64 и AArch64 или пакет Debian, с проверкой по `SHA256SUMS`.
 
 ```sh
 ./install.sh
@@ -38,6 +40,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-Текущая стабильная версия — 1.0.1. Полная спецификация — [SPEC.md](SPEC.md) (на английском); эта страница является кратким изложением.
+Текущая стабильная версия — 1.0.2. Полная спецификация — [SPEC.md](SPEC.md) (на английском); эта страница является кратким изложением.
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

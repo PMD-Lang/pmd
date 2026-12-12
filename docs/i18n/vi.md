@@ -29,9 +29,11 @@ cargo build --release
 ./target/release/pmd new --lambda myfn  # AWS Lambda custom runtime scaffold
 ```
 
+**Pmd 1.0.2 — benchmark và hỗ trợ AI:** đo thật native so với interpreter (tốt nhất trong 5 lần chạy, tính cả khởi động; phương pháp và giới hạn đầy đủ ở `benchmarks/RESULTS.md`, chạy lại bằng `python3 benchmarks/bench.py`): fib(27) **22,4x**, chuỗi **10,7x**, JSON **2,1x**, vector **1,8x**, và native **thua** I/O file (**0,4x**); Pmd Web phục vụ `/api/hello` ở **2.948 req/s** và bộ kiểm chứng kiểm tra chương trình 100k frame trong **246 ms**. Máy chủ MCP nay có **8 tool** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`) với chẩn đoán có cấu trúc (mã lỗi ổn định, vị trí frame/dòng, gợi ý sửa), kèm `llms.txt`, `llms-full.txt`, `AGENTS.md` và các chương trình chạy được trong `examples/agent/` cho AI agent.
+
 ## Trạng thái
 
-Phiên bản 1.0.1 (Giai đoạn 9). Đặc tả đầy đủ ở SPEC.md (tiếng Anh); trang này là bản tóm tắt.
+Phiên bản 1.0.2 (Giai đoạn 9). Đặc tả đầy đủ ở SPEC.md (tiếng Anh); trang này là bản tóm tắt.
 
 ## Giới hạn đã biết
 

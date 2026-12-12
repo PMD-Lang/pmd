@@ -1,0 +1,127 @@
+# Pmd
+
+> Pmd (`.pd`) 1.0.2 is a general-purpose programming language designed
+> for software written by AI agents. Programs are fixed 16-byte
+> (128-bit) binary instruction frames in SSA form — 112 opcodes, typed
+> lanes, declared capabilities, bounded recursion — verified in a
+> single linear pass before execution, then run in an interpreter or
+> compiled ahead-of-time to standalone static Linux executables
+> (x86_64 and AArch64, no LLVM, no external linker). Humans and agents
+> write the symbolic text form (`.pds`), which converts losslessly
+> to/from the binary `.pd` format.
+
+- Website: https://pmdlang.com
+- Source: https://github.com/PMD-Lang/pmd
+- Contact: thuong@pmdlang.com
+- License: MIT OR Apache-2.0
+- Current release: Pmd 1.0.2
+
+## For AI agents
+
+- [AGENTS.md](https://github.com/PMD-Lang/pmd/blob/main/AGENTS.md):
+  how to write correct `.pds` — core syntax, capabilities, the
+  check → run → build workflow, and common errors with fixes.
+- [llms-full.txt](https://github.com/PMD-Lang/pmd/blob/main/llms-full.txt):
+  the full reference in one file — all 112 opcodes with byte codes and
+  required capabilities, lanes, CLI, web/Lambda contracts, examples.
+- [SPEC.md](https://github.com/PMD-Lang/pmd/blob/main/SPEC.md):
+  the complete language specification (binary format v1.2, verifier
+  rules, assembler syntax, AOT, HTTP, MCP, packages, LSP, Lambda).
+- MCP server: run `pmd mcp` (stdio, JSON-RPC 2.0). Tools: `check`,
+  `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`.
+  Resources: `pmd://spec`, `pmd://opcodes`, `pmd://llms`,
+  `pmd://llms-full`, `pmd://agents`, `pmd://examples/*`.
+  Prompts: `write-program`, `review-program`, `explain-program`,
+  `fix-program`. Failed tool calls return `structuredContent` with a
+  stable error `code`, `frame`/`line` position, and a fix `hint`.
+
+## Language at a glance
+
+- One instruction per line: `%name = opcode operands...`. Every value
+  is defined once (SSA) and may only reference earlier values from the
+  same function/main segment. No implicit type conversion.
+- Lanes (types): `f64`, `i64`, `bool`, `vec<f64>`, `vec<bool>`,
+  `str`, `bytes`, `arr_i64`, `arr_f64`, `json`, `closure`,
+  `result_i64` (plus internal `args`).
+- Capabilities are declared up front and enforced by the verifier:
+  `cap stdio, fs_read, fs_write, net, clock, random, ffi`. A program
+  cannot print, touch files, read the clock, or call native code
+  unless it declared the matching capability.
+- Control flow is bounded and deterministic: forward-only jumps
+  (`label name:` + `jump_if_false`), counted loops
+  (`loop %count { ... }`), recursion bounded by
+  `limit call_depth N` (default 64) and `limit call_budget N`
+  (default 10000).
+- Functions come before main code: `fn name(i64, str) -> i64 { ... }`
+  with `%x = param 0` and `%out = return %value`. Closures with
+  captures, module globals/constants, and `result_i64` error handling
+  are built in.
+- Standard library is opcodes: strings/bytes, bounded copy-on-write
+  arrays, JSON (parse/stringify/get/set), file I/O, time, seeded
+  random, vector dataflow over arenas, and capability-gated C-ABI FFI.
+
+## Example
+
+```text
+cap stdio
+
+fn greet(str) -> str {
+  %name = param 0
+  %prefix = const_str "hello, "
+  %msg = str_concat %prefix %name
+  %out = return %msg
+}
+
+%who = const_str "Pmd"
+%msg = call greet %who
+%printed = print_str %msg
+```
+
+More runnable examples: `examples/agent/` (hello, web handler, JSON
+API, file I/O) and `examples/*.pds` in the repository.
+
+## CLI
+
+```sh
+pmd new <dir>                 # scaffold a project (main.pds + pmd.toml)
+pmd new --web <dir>           # Pmd Web project (handler + static site)
+pmd new --lambda <dir>        # AWS Lambda custom-runtime project
+pmd check <file.pds|.pd>      # assemble + statically verify
+pmd run <file.pds|.pd>        # verify and run in the interpreter
+pmd build <file> [-o out] [--target pd|x86_64|aarch64]
+pmd serve [dir|.pds] [--port N] [--host IP]   # HTTP server (Pmd Web)
+pmd inspect <file>            # header summary + function table
+pmd decompile <file.pd>       # print re-assemblable .pds listing
+pmd fmt [file...] [--check]   # format .pds source
+pmd install [dir] [--locked]  # resolve dependencies, write pmd.lock
+pmd publish [dir] --registry <dir>
+pmd debug <file>              # interactive frame debugger
+pmd trace <file>              # run, printing every frame
+pmd mcp                       # MCP server over stdio
+pmd lsp                       # LSP server over stdio
+pmd --version
+```
+
+## Web and Lambda
+
+- Pmd Web: the host runtime owns sockets, static files, and the
+  reserved `/health` + `/metrics` endpoints; routing and handler
+  logic live in Pmd: `fn handle(method, path, query, body, headers)
+  -> str` returning `"<status>\n<content-type>\n<body>"` (status 0 =
+  pass to static files). Handler programs declare `cap net`. HTTP/1.1
+  keep-alive, chunked bodies, gzip, custom headers; no built-in TLS
+  (terminate at a reverse proxy, keep the server on loopback).
+- AWS Lambda: `pmd new --lambda` scaffolds a `provided.al2023`
+  custom runtime; `fn handle(event, context) -> str` takes and
+  returns JSON text.
+
+## Honest limits
+
+- Native targets are Linux x86_64/AArch64 ELF only. The web server
+  runs handlers in the interpreter (handler programs themselves also
+  compile natively). No HTTP/2, WebSockets, or built-in TLS.
+- Capabilities gate access but are not a filesystem sandbox: file
+  paths resolve with the host process's permissions. `cap ffi` is a
+  full native-code trust boundary.
+- JSON numbers are f64; strings are capped at 16 MiB; arrays at
+  1,000,000 elements; call depth at 256 and call budget at 1,000,000.
