@@ -12,6 +12,13 @@ use pmd::agent::{
 use pmd::mcp::handle_message;
 use pmd::{assemble, parse_json, run, stringify_json, JsonValue, Program};
 
+#[cfg(target_os = "macos")]
+const LIBC: &str = "libSystem.B.dylib";
+#[cfg(target_os = "windows")]
+const LIBC: &str = "msvcrt.dll";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+const LIBC: &str = "libc.so.6";
+
 fn temp_dir(name: &str) -> PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -266,13 +273,16 @@ fn audit_policy_allow_deny_and_unused() {
 
 #[test]
 fn audit_ffi_sites_and_missing_declaration() {
-    let prog = assemble(
-        "cap ffi\n%x = const_i64 -5\n%r = ffi_call_i64 \"libc.so.6\" \"abs\" \"w:i\" %x\n",
-    )
+    let prog = assemble(&format!(
+        "cap ffi\n%x = const_i64 -5\n%r = ffi_call_i64 \"{LIBC}\" \"abs\" \"w:i\" %x\n"
+    ))
     .unwrap();
     let report = audit_program(&prog, &AuditPolicy::default());
-    assert_eq!(report.ffi_libraries, vec!["libc.so.6"]);
-    assert_eq!(report.effects[0].detail.as_deref(), Some("libc.so.6:abs"));
+    assert_eq!(report.ffi_libraries, vec![LIBC]);
+    assert_eq!(
+        report.effects[0].detail.as_deref(),
+        Some(format!("{LIBC}:abs").as_str())
+    );
     assert!(report
         .warnings
         .iter()

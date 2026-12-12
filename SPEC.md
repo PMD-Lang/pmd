@@ -1249,8 +1249,13 @@ sources, small-array stack scratch, Arc-shared interpreter
 array/JSON values), and the 1.0.7 platform work (Windows PE and
 macOS Mach-O core-subset backends, SQLite stdlib opcodes,
 WebSocket echo endpoint, TLS via system OpenSSL, GitHub Actions
-macOS/Windows/Ubuntu matrix). Toolchain
-version 1.0.9; no external crates (git dependencies use the system git CLI;
+macOS/Windows/Ubuntu matrix), the 1.0.8/1.0.9 cross-platform CI
+fixes (per-OS clippy, macOS blocking HTTP sockets, per-platform
+FFI system library, Windows Lambda `bootstrap.cmd`), and the
+1.0.10 cross-platform test fixes (per-platform FFI library in the
+error test, escaped Windows host paths in generated `.pds`
+source). Toolchain
+version 1.0.10; no external crates (git dependencies use the system git CLI;
 the embedded runtime blobs are built from `runtime/pmd_rt.rs` with
 rustc and committed; building Pmd itself needs only cargo).
 

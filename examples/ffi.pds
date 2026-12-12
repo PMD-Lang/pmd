@@ -2,6 +2,8 @@
 # boundary: only run programs you trust as much as native code.
 # Signature kinds: return i=i64, w=i32, u=u32, s=char* (ffi_call_str);
 # arguments i=i64 by value, s=str as NUL-terminated char*.
+# Library name below is the Linux system library; use
+# "libSystem.B.dylib" on macOS and "msvcrt.dll" on Windows.
 cap stdio, ffi
 %neg = const_i64 -7
 %abs = ffi_call_i64 "libc.so.6" "abs" "w:i" %neg

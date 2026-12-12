@@ -31,6 +31,14 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// Escape a host path for embedding in a `.pds` string literal.
+/// Windows paths (`C:\\Users\\...`) contain backslashes, which the
+/// assembler reads as escapes (`\\U` is an unknown escape), so a raw
+/// path must never be interpolated into generated source.
+fn pds_escape_path(path: &str) -> String {
+    path.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
 fn write_executable(path: &PathBuf, bytes: &[u8]) {
     std::fs::write(path, bytes).expect("write binary");
     #[cfg(unix)]
@@ -424,6 +432,7 @@ cap stdio
 "#;
 
 fn stdlib_prog(path: &str) -> String {
+    let path = pds_escape_path(path);
     format!(
         r#"
 cap stdio, random, clock, fs_read, fs_write
@@ -668,9 +677,12 @@ fn native_runtime_errors_match_interpreter() {
         "err_file_read",
         &format!(
             "cap stdio, fs_read\n%path = const_str \"{}\"\n%text = file_read_str %path\n%p = print_str %text\n",
-            missing.display()
+            pds_escape_path(&missing.to_string_lossy())
         ),
-        "No such file or directory (os error 2)",
+        // OS error text differs per platform ("No such file or
+        // directory" vs Windows "The system cannot find the file
+        // specified."); the os error code is the stable part.
+        "(os error 2)",
     );
     assert_native_error(
         "err_skipped_value",

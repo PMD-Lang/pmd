@@ -299,9 +299,9 @@ fn binary_format_roundtrip_with_captures_and_globals() {
 #[test]
 fn verifier_rejects_phase7_misuse() {
     // FFI without the capability.
-    let err = assemble(
-        "cap stdio\n%x = const_i64 -1\n%r = ffi_call_i64 \"libc.so.6\" \"abs\" \"w:i\" %x\n%p = print_i %r\n",
-    )
+    let err = assemble(&format!(
+        "cap stdio\n%x = const_i64 -1\n%r = ffi_call_i64 \"{LIBC}\" \"abs\" \"w:i\" %x\n%p = print_i %r\n"
+    ))
     .unwrap_err();
     assert!(err.contains("ffi"), "{err}");
     // Plain call to a capturing function.
@@ -363,7 +363,11 @@ fn ffi_errors_are_deterministic() {
     let prog = assemble(src).unwrap();
     let err = run(&prog).unwrap_err();
     assert!(err.contains("ffi load"), "{err}");
-    let src = "cap stdio, ffi\n%x = const_i64 1\n%r = ffi_call_i64 \"libc.so.6\" \"pmd_no_such_symbol\" \"w:i\" %x\n%p = print_i %r\n";
+    // The system library name is per-platform (libSystem.B.dylib on
+    // macOS, msvcrt.dll on Windows, libc.so.6 on Linux); hardcoding
+    // the Linux name made this fail to load on macOS/Windows before
+    // the missing-symbol check was ever reached.
+    let src = "cap stdio, ffi\n%x = const_i64 1\n%r = ffi_call_i64 \"__LIBC__\" \"pmd_no_such_symbol\" \"w:i\" %x\n%p = print_i %r\n";
     let prog = assemble(&src.replace("__LIBC__", LIBC)).unwrap();
     let err = run(&prog).unwrap_err();
     assert!(err.contains("not found"), "{err}");

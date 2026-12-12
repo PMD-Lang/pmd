@@ -7,6 +7,34 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 for the toolchain. The `.pd` binary format is versioned separately; see
 `SPEC.md`.
 
+## [1.0.10] - 2026-12-12
+
+### Fixed
+
+- **macOS/Windows FFI error test used the Linux library name**:
+  `ffi_errors_are_deterministic` hardcoded `libc.so.6`, so on macOS
+  (and Windows) the load failed before the missing-symbol check was
+  reached. It now uses the per-platform system library
+  (`libSystem.B.dylib` on macOS, `msvcrt.dll` on Windows,
+  `libc.so.6` on Linux), like the rest of the phase-7 program; the
+  verifier-misuse and audit FFI cases use the same per-platform name,
+  and `examples/ffi.pds` documents the per-platform names.
+- **Windows paths broke generated `.pds` source (unknown escape
+  `\U`)**: the phase-6 stdlib and missing-file programs interpolated
+  the host temp path (`C:\Users\...`) raw into a `const_str`
+  literal, so the assembler read `\U` as an unknown string escape.
+  Host paths are now escaped (backslash and quote) before embedding
+  in generated source; the other path-embedding tests already escaped
+  (`tests/phase2.rs`) or used Rust debug quoting
+  (`tests/proof_replay.rs`), and decompile output already escapes
+  string literals. The missing-file error assertion now matches the
+  stable `(os error 2)` code instead of the Linux/macOS error text,
+  which differs on Windows. No backend or platform test was skipped.
+- **Docs version labels**: the Windows/macOS-backends paragraph is
+  labelled 1.0.7 and the benchmark paragraph 1.0.6 in all 12
+  languages (some translations had been bumped to the then-current
+  release); historical changelog entries are unchanged.
+
 ## [1.0.9] - 2026-12-12
 
 ### Fixed
