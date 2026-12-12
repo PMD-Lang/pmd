@@ -1,4 +1,4 @@
-# Pmd Clean-Room Specification — Phase 2
+# Pmd Clean-Room Specification — Phase 3
 
 This is an original design created for the Pmd clean-room rewrite.
 The binary layout, opcode numbering, assembler syntax, and implementation
@@ -242,14 +242,82 @@ per function/main. String literals support `\n \r \t \\ \" \0 \xNN
 `label name:` plus `%d = jump_if_false %cond name` (forward only).
 `pmd decompile` output is re-assemblable.
 
-## 9. Roadmap
+## 9. AOT native compilation (Phase 3)
 
-- Phase 3: AOT native code generation for x86_64 and AArch64.
+`pmd build` gains a target flag; the default stays `.pd` bytecode:
+
+```sh
+pmd build examples/hello.pds -o hello.pd            # .pd bytecode (default)
+pmd build examples/hello.pds --target pd -o hello.pd
+pmd build examples/hello.pds --target x86_64 -o hello
+pmd build examples/hello.pds --target aarch64 -o hello_arm
+./hello
+```
+
+Input may be `.pds` source or a compiled `.pd` file. Native output is a
+static ELF64 Linux executable emitted directly by the compiler: no
+dynamic linker, no libc, only the `write` / `mmap` / `exit` syscalls.
+It has two `PT_LOAD` segments (R+X code, R+W data) and no `PT_INTERP`.
+Aliases `amd64` / `arm64` are accepted for the target names. Without
+`-o`, the native output name is the input file stem.
+
+### Supported subset (48 of 94 opcodes)
+
+Constants (`const_f64`, `const_i64`, `const_bool`), `load_arena`,
+functions (`param`, `arg`, `arg_push`, `call`, `return`), f64/i64
+arithmetic (`add/sub/mul/div_f`, `neg_f`, checked `add/sub/mul/div_i`),
+comparisons (`cmp_gt/lt/eq_f`, `cmp_gt/lt/eq_i`), `select`,
+`select_zero`, `reduce_sum`, `reduce_count`, `assert_finite`,
+`print_f`, `print_i`, `print_bool`, `jump_if_false`, counted loops
+(`loop_start`, `loop_end`, `loop_index`), bounded arrays
+(`array_i64/f64_new`, `array_len`, `array_i64/f64_get`,
+`array_i64/f64_set`, copy-on-write), and conversions/logic
+(`i64_to_f64`, `f64_to_i64`, `not_bool`, `and_bool`, `or_bool`).
+Scalar, `vec<f64>`, `vec<bool>`, `arr_i64`, and `arr_f64` lanes are
+supported, including scalar broadcast in vector arithmetic.
+
+Everything else — strings/bytes, `print_str`, JSON, and the
+file/time/random stdlib, plus any function signature using those
+lanes — is rejected at compile time with an error naming the frame
+and opcode. AOT never silently emits a wrong binary; such programs
+still run with the interpreter (`pmd run`).
+
+### Native runtime semantics
+
+Semantics match the interpreter for the supported subset: each SSA
+frame has a 16-byte slot plus a validity byte, so reading a value
+skipped by a jump is a deterministic runtime error; call depth, call
+budget, and the 100M step limit are enforced; checked i64 arithmetic,
+division by zero, array bounds, vector length mismatch, loop-count
+range, `f64_to_i64` range, and `assert_finite` all fail with a
+message on stderr and exit code 1. Heap values (vectors, arrays,
+argument lists) come from a bump allocator over a 1 GiB anonymous
+`mmap` and are never freed, so very allocation-heavy programs can
+exhaust it where the interpreter would not. Frame slots live on the
+native stack.
+
+`print_f` prints plain decimal notation (no exponent, like the
+interpreter) with up to 16 significant digits; integer-valued results
+in i64 range, `inf`, `-inf`, `NaN`, and `-0` print exactly. For some
+values the last printed digit can differ from the interpreter's
+shortest-round-trip formatting.
+
+The x86_64 backend is verified by executing the generated binaries
+and comparing output with the interpreter in the test suite. The
+AArch64 backend emits the same subset with the same runtime model;
+its ELF structure is validated in tests and its instruction stream
+was checked with a disassembler during development, but it has not
+yet been executed on ARM hardware or an emulator in this environment.
+
+## 10. Roadmap
+
 - Phase 4: HTTP server stdlib and the Pmd Web framework on this core.
 - Phase 5: MCP server, package manager, formatter/LSP, Lambda runtime.
 
-Phase 2 is a language + core-stdlib milestone. It is intentionally
-**not** equivalent to a full-featured language yet: no AOT, no HTTP, no
-FFI, no closures/globals, no mutable aliasing (arrays and JSON values
-are copy-on-write), and file access is capability-gated but not
-sandboxed to a directory.
+Phase 3 is a language + core-stdlib + AOT milestone. It is
+intentionally **not** equivalent to a full-featured language yet: AOT
+covers the numeric core subset only (strings/JSON/file/time/random
+are interpreter-only), and there is no HTTP, no FFI, no
+closures/globals, no mutable aliasing (arrays and JSON values are
+copy-on-write), and file access is capability-gated but not sandboxed
+to a directory.

@@ -9,7 +9,12 @@
 //!
 //! Phase 2 adds functions with parameters/returns and bounded recursion,
 //! strings/bytes, bounded arrays, and a core stdlib (JSON, time, seeded
-//! random, capability-gated file I/O). See SPEC.md.
+//! random, capability-gated file I/O). Phase 3 adds AOT native code
+//! generation for Linux x86_64 and AArch64 (see `aot`). See SPEC.md.
+
+pub mod aot;
+
+pub use aot::{aot_supported_op, compile_aot, AotTarget};
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
