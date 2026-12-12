@@ -22,11 +22,11 @@ linker.
 - Website: <https://pmdlang.com>
 - Source repository: <https://github.com/PMD-Lang/pmd>
 - Contact: <thuong@pmdlang.com>
-- Current release: **Pmd 1.0.12**
+- Current release: **Pmd 1.0.13**
 - License: **MIT OR Apache-2.0**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.12](https://img.shields.io/badge/Version-1.0.12-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.13](https://img.shields.io/badge/Version-1.0.13-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -285,7 +285,7 @@ toolchain binary is 3,131,864 B; a clean toolchain build takes
 
 ## Installation
 
-> **Status:** Pmd 1.0.12 is the current stable release. Pmd is **not yet in
+> **Status:** Pmd 1.0.13 is the current stable release. Pmd is **not yet in
 > the official Ubuntu package archive** — `sudo apt install pmd` does not
 > work today. The supported routes are the `.deb` package, the release
 > tarball, the install script, or building from source with Cargo. A
@@ -296,12 +296,12 @@ toolchain binary is 3,131,864 B; a clean toolchain build takes
 
 ### Ubuntu / Debian (`.deb` package)
 
-Download `pmd_1.0.12_amd64.deb` from the release page at
+Download `pmd_1.0.13_amd64.deb` from the release page at
 <https://github.com/PMD-Lang/pmd/releases> (or from <https://pmdlang.com>),
 then install it with APT so dependencies are resolved automatically:
 
 ```bash
-sudo apt install ./pmd_1.0.12_amd64.deb
+sudo apt install ./pmd_1.0.13_amd64.deb
 pmd --version
 ```
 
@@ -311,14 +311,14 @@ or a VPS.
 ### Linux tarball
 
 Release tarballs are published for `x86_64` and `AArch64`
-(`pmd-1.0.12-linux-x86_64.tar.gz`, `pmd-1.0.12-linux-aarch64.tar.gz`),
+(`pmd-1.0.13-linux-x86_64.tar.gz`, `pmd-1.0.13-linux-aarch64.tar.gz`),
 together with `SHA256SUMS` for verification. The archive extracts into a
-`pmd-1.0.12-linux-x86_64/` subdirectory containing the `pmd` binary, the
+`pmd-1.0.13-linux-x86_64/` subdirectory containing the `pmd` binary, the
 license files, and an install script:
 
 ```bash
-tar -xzf pmd-1.0.12-linux-x86_64.tar.gz
-cd pmd-1.0.12-linux-x86_64
+tar -xzf pmd-1.0.13-linux-x86_64.tar.gz
+cd pmd-1.0.13-linux-x86_64
 ./install.sh            # installs to ~/.local by default
 pmd --version
 ```
@@ -331,8 +331,8 @@ Releases:
 
 ```bash
 ./install.sh                          # from this directory / tarball
-PMD_DOWNLOAD=1 ./install.sh           # download Pmd 1.0.12 from GitHub
-PMD_VERSION=1.0.12 PMD_DOWNLOAD=1 ./install.sh ~/.local
+PMD_DOWNLOAD=1 ./install.sh           # download Pmd 1.0.13 from GitHub
+PMD_VERSION=1.0.13 PMD_DOWNLOAD=1 ./install.sh ~/.local
 ```
 
 The script is [`install.sh`](./install.sh) in this repository; read it
@@ -348,7 +348,7 @@ git clone https://github.com/PMD-Lang/pmd.git
 cd pmd
 cargo build --release
 ./target/release/pmd --version
-# pmd 1.0.12
+# pmd 1.0.13
 ```
 
 Building Pmd itself needs only Cargo — there are no external crates.
@@ -658,7 +658,7 @@ The cloud guide is on the website at <https://pmdlang.com/cloud/>.
 
 ## Project Status and Roadmap
 
-Pmd 1.0.12 is the current stable release: the language, verifier, native
+Pmd 1.0.13 is the current stable release: the language, verifier, native
 compiler, web framework, Lambda runtime, package manager, MCP/LSP servers,
 formatter, and debugger are complete and tested — 169 tests, with CI
 running format, clippy, the full test suite, and an AArch64 build check on
@@ -709,6 +709,20 @@ Redistributions must preserve the attribution notice in
 - Repository: <https://github.com/PMD-Lang/pmd>
 - Email: <thuong@pmdlang.com>
 
-**Pmd 1.0.7 — Windows/macOS backends, SQLite, WebSocket and TLS:** `pmd build --target windows-x86_64` emits a PE32+ console executable (kernel32 imports: VirtualAlloc, GetStdHandle, WriteFile, ExitProcess) and `--target macos-arm64` emits a Mach-O arm64 executable (libSystem `_mmap`/`_write`/`_exit`, ad-hoc code signature). Both cover the 59-opcode inline core subset only in 1.0.7; host-operation opcodes (strings, JSON, file I/O, FFI, SQLite, `print_str`/`print_f`) are rejected by name, so this is not yet full Windows/macOS parity — Linux x86_64/AArch64 remain the full 116-opcode targets. Four new SQLite opcodes (`sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close`, 0xd3–0xd6, capability `db`) use the system `libsqlite3` via dlopen in the interpreter and Linux native binaries; query results are JSON arrays of objects (100,000-row cap). Pmd Web gains an RFC 6455 WebSocket echo endpoint at `/ws` (text/binary echo, ping→pong, close handshake; not a programmable pub/sub bus) and built-in TLS termination via the system OpenSSL (`pmd serve --tls-cert PEM --tls-key PEM`; missing libssl is a startup error, never a silent plaintext fallback). GitHub Actions now runs a macOS/Windows/Ubuntu (x86_64 + ARM64) matrix that executes the PE/Mach-O/ELF outputs natively. The `.pd` binary format version 1.2 is unchanged; the ISA grows to 116 opcodes and MCP stays at 16 tools.
+## Version History
 
-**Pmd 1.0.12 — native performance:** x86_64 codegen now counts the step budget down (one dec+branch per frame), caches the previous frame result in rax, folds const_i64 operands into immediates, fills small scratch arrays with SSE stores, and inlines const_str/str_len/str_slice/str_concat/str_index_of/json_get/json_at/json_len (error paths still use the embedded runtime, so messages are unchanged). Same-session best-of-9 including startup: fib(27) 5.14→3.57 ms, strings x200k 10.41→6.32 ms, JSON x200k 130.03→74.24 ms, small arrays x200k 7.34→1.75 ms (shared VM, noisy; see benchmarks/RESULTS.md). Binary format 1.2, 116 opcodes, 16 MCP tools unchanged.
+| Version | Highlights |
+|---|---|
+| 1.0.13 | Proof pack: clean-source build, website served by Pmd, Pmd + SQLite API, recorded HTTP load test; macOS/Windows CI fixes. |
+| 1.0.12 | Native performance: x86_64 codegen and inline string/JSON ops; fib, strings, JSON and small arrays all faster in the same measurement session. |
+| 1.0.11 | AI-agent benchmark harness (50 tasks), fair vector benchmark, and positioning document. |
+| 1.0.10 | Cross-platform fixes: per-platform FFI library in tests, Windows path escaping in generated `.pds`, docs version labels. |
+| 1.0.9 | macOS HTTP fix (blocking sockets); FFI on Windows; Windows Lambda `bootstrap.cmd`. |
+| 1.0.8 | CI fix: clippy clean on ARM/macOS/Windows (x86_64-Linux test helpers cfg-gated). |
+| 1.0.7 | Windows/macOS backends (59-opcode core), SQLite opcodes (116 total), WebSocket echo, TLS termination. |
+| 1.0.6 | Vector/JSON/small-array performance: AVX2 dispatch and loop fusion, zero-copy JSON strings, in-place arrays. |
+| 1.0.5 | 11-language benchmarks and HTTP comparison with Go; file I/O, array scan and fib performance fixes. |
+| 1.0.4 | Proof certificates (`certify`/`verify-cert`) and deterministic record/replay; MCP grows to 16 tools. |
+| 1.0.3 | Agent analysis tools: `repair`, `audit`, `diff`, `budget` (CLI + MCP). |
+
+Full details for every release: [CHANGELOG.md](./CHANGELOG.md).

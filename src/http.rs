@@ -1695,14 +1695,41 @@ impl Conn {
 //
 // No bundled TLS implementation and no external crates: libssl is
 // loaded with dlopen (like FFI/SQLite) and driven through its
-// stable C API (TLS_server_method / SSL_CTX / SSL). Library names
-// tried: libssl.so.3, libssl.so, libssl.dylib,
-// /usr/lib/libssl.dylib, libssl.48.dylib. On platforms without a
-// loadable OpenSSL (e.g. stock Windows), enabling TLS is a clear
-// startup error, never a silent plaintext fallback.
+// stable C API (TLS_server_method / SSL_CTX / SSL). On platforms
+// without a loadable OpenSSL (e.g. stock Windows), enabling TLS is
+// a clear startup error, never a silent plaintext fallback.
+//
+// macOS warning: the unversioned `libssl.dylib` /
+// `/usr/lib/libssl.dylib` must NEVER be dlopen'ed. It resolves to
+// Apple's guarded stub whose libcrypto initializer calls abort()
+// ("Invalid dylib load. Clients should not load the unversioned
+// libcrypto dylib as it does not have a stable ABI"), killing the
+// whole process -- this is what aborted the macOS CI test binary.
+// Only versioned names are tried: Homebrew OpenSSL first, then
+// the versioned system LibreSSL (`libssl.48.dylib`).
+
+/// libssl candidates in preference order. Versioned names only on
+/// macOS (see above); the Linux `.so` names simply fail to open
+/// there and vice versa.
+#[cfg(any(unix, test))]
+const LIBSSL_CANDIDATES: &[&str] = &[
+    "libssl.so.3",
+    "libssl.so.1.1",
+    "libssl.so",
+    "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib",
+    "/usr/local/opt/openssl@3/lib/libssl.3.dylib",
+    "/opt/local/lib/libssl.3.dylib",
+    "/opt/homebrew/opt/openssl@1.1/lib/libssl.1.1.dylib",
+    "/usr/local/opt/openssl@1.1/lib/libssl.1.1.dylib",
+    "libssl.3.dylib",
+    "libssl.1.1.dylib",
+    "/usr/lib/libssl.48.dylib",
+    "libssl.48.dylib",
+];
 
 #[cfg(unix)]
 mod ssl {
+    use super::LIBSSL_CANDIDATES;
     use std::ffi::{c_char, c_int, c_void, CString};
     use std::sync::OnceLock;
 
@@ -1728,54 +1755,54 @@ mod ssl {
         pub ssl_free: unsafe extern "C" fn(*mut c_void),
     }
 
+    /// Resolve every symbol from one candidate handle; `None` when
+    /// any is missing, so the caller can try the next candidate
+    /// instead of giving up on the first library that merely opens.
     #[allow(clippy::missing_transmute_annotations)]
+    unsafe fn api_from(handle: *mut c_void) -> Option<Api> {
+        macro_rules! sym {
+            ($name:literal) => {{
+                let cs = CString::new($name).unwrap();
+                let addr = dlsym(handle, cs.as_ptr());
+                if addr.is_null() {
+                    return None;
+                }
+                std::mem::transmute::<usize, _>(addr as usize)
+            }};
+        }
+        Some(Api {
+            tls_server_method: sym!("TLS_server_method"),
+            ctx_new: sym!("SSL_CTX_new"),
+            ctx_use_cert: sym!("SSL_CTX_use_certificate_chain_file"),
+            ctx_use_key: sym!("SSL_CTX_use_PrivateKey_file"),
+            ctx_check_key: sym!("SSL_CTX_check_private_key"),
+            ctx_free: sym!("SSL_CTX_free"),
+            ssl_new: sym!("SSL_new"),
+            ssl_set_fd: sym!("SSL_set_fd"),
+            ssl_accept: sym!("SSL_accept"),
+            ssl_read: sym!("SSL_read"),
+            ssl_write: sym!("SSL_write"),
+            ssl_shutdown: sym!("SSL_shutdown"),
+            ssl_free: sym!("SSL_free"),
+        })
+    }
+
     pub fn api() -> Option<&'static Api> {
         static API: OnceLock<Option<Api>> = OnceLock::new();
         API.get_or_init(|| unsafe {
-            let names = [
-                "libssl.so.3",
-                "libssl.so",
-                "libssl.dylib",
-                "/usr/lib/libssl.dylib",
-                "libssl.48.dylib",
-            ];
-            let mut handle: *mut c_void = std::ptr::null_mut();
-            for name in names {
-                if let Ok(cs) = CString::new(name) {
-                    handle = dlopen(cs.as_ptr(), RTLD_NOW);
-                    if !handle.is_null() {
-                        break;
-                    }
+            for name in LIBSSL_CANDIDATES {
+                let Ok(cs) = CString::new(*name) else {
+                    continue;
+                };
+                let handle = dlopen(cs.as_ptr(), RTLD_NOW);
+                if handle.is_null() {
+                    continue;
+                }
+                if let Some(api) = api_from(handle) {
+                    return Some(api);
                 }
             }
-            if handle.is_null() {
-                return None;
-            }
-            macro_rules! sym {
-                ($name:literal) => {{
-                    let cs = CString::new($name).unwrap();
-                    let addr = dlsym(handle, cs.as_ptr());
-                    if addr.is_null() {
-                        return None;
-                    }
-                    std::mem::transmute::<usize, _>(addr as usize)
-                }};
-            }
-            Some(Api {
-                tls_server_method: sym!("TLS_server_method"),
-                ctx_new: sym!("SSL_CTX_new"),
-                ctx_use_cert: sym!("SSL_CTX_use_certificate_chain_file"),
-                ctx_use_key: sym!("SSL_CTX_use_PrivateKey_file"),
-                ctx_check_key: sym!("SSL_CTX_check_private_key"),
-                ctx_free: sym!("SSL_CTX_free"),
-                ssl_new: sym!("SSL_new"),
-                ssl_set_fd: sym!("SSL_set_fd"),
-                ssl_accept: sym!("SSL_accept"),
-                ssl_read: sym!("SSL_read"),
-                ssl_write: sym!("SSL_write"),
-                ssl_shutdown: sym!("SSL_shutdown"),
-                ssl_free: sym!("SSL_free"),
-            })
+            None
         })
         .as_ref()
     }
@@ -2232,6 +2259,25 @@ mod tests {
         assert_eq!(percent_decode("/a+b").unwrap(), "/a+b");
         assert!(percent_decode("/%zz").is_err());
         assert!(percent_decode("/%2").is_err());
+    }
+
+    #[test]
+    fn libssl_candidates_never_unversioned_dylib() {
+        // dlopen'ing the unversioned macOS libssl/libcrypto aborts
+        // the process in its initializer; only versioned dylib
+        // names may ever be tried.
+        for name in LIBSSL_CANDIDATES {
+            assert!(
+                !name.ends_with("/libssl.dylib") && *name != "libssl.dylib",
+                "unversioned dylib candidate {name}"
+            );
+            assert!(
+                !name.contains("libcrypto"),
+                "libcrypto must not be loaded directly: {name}"
+            );
+        }
+        assert!(LIBSSL_CANDIDATES.contains(&"/usr/lib/libssl.48.dylib"));
+        assert!(LIBSSL_CANDIDATES.contains(&"/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib"));
     }
 
     #[test]

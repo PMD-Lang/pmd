@@ -24,7 +24,58 @@ fn temp_dir(name: &str) -> PathBuf {
             .as_nanos()
     ));
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    // Canonicalize so paths match what the package manager derives
+    // internally (e.g. /var -> /private/var on macOS). On Windows
+    // canonicalize yields a verbatim-prefixed path; strip that
+    // prefix so the git CLI and child processes get a plain path
+    // (file_url below also handles the verbatim form).
+    let canon = std::fs::canonicalize(&dir).unwrap();
+    let text = canon.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        canon
+    }
+}
+
+/// Canonical `file://` URL for a filesystem path on any host:
+/// `file:///C:/...` for a Windows drive path (verbatim prefix
+/// stripped, backslashes converted), `file://server/share/...` for
+/// UNC, `file:///srv/...` for POSIX. Building the URL as
+/// `format!("file://{}", path.display())` is invalid on Windows
+/// (git reads the drive letter as a host; LSP clients cannot open
+/// backslash URIs).
+fn file_url(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let path = if let Some(rest) = raw.strip_prefix("//?/UNC/") {
+        format!("//{rest}")
+    } else if let Some(rest) = raw.strip_prefix("//?/") {
+        rest.to_string()
+    } else {
+        raw
+    };
+    let encode = |s: &str| {
+        let mut out = String::new();
+        for byte in s.bytes() {
+            match byte {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
+                    out.push(byte as char)
+                }
+                _ => out.push_str(&format!("%{byte:02X}")),
+            }
+        }
+        out
+    };
+    let bytes = path.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        format!("file:///{}{}", &path[..2], encode(&path[2..]))
+    } else if let Some(unc) = path.strip_prefix("//") {
+        format!("file://{}", encode(unc))
+    } else {
+        format!("file://{}", encode(&path))
+    }
 }
 
 fn write(path: &Path, content: &str) {
@@ -287,7 +338,7 @@ fn git_dependency_clone_lock_tamper_and_update() {
         ],
     );
     let commit1 = git(&lib, &["rev-parse", "HEAD"]);
-    let url = format!("file://{}", lib.display());
+    let url = file_url(&lib);
 
     let app = root.join("app");
     write(
@@ -572,7 +623,7 @@ fn lsp_completion_hover_definition_with_package() {
     );
     let source = "use mathlib\ncap stdio\n\nfn local_double(i64) -> i64 {\n  %x = param 0\n  %out = add_i %x %x\n  %r = return %out\n}\n%three = const_i64 3\n%v = call square_plus_one %three\n%w = call local_double %v\n%p = print_i %w\n";
     write(&app.join("src/main.pds"), source);
-    let uri = format!("file://{}", app.join("src/main.pds").display());
+    let uri = file_url(&app.join("src/main.pds"));
 
     let pos = |id: u32, method: &str, line: u32, character: u32| {
         format!(

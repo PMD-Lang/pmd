@@ -7,6 +7,49 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 for the toolchain. The `.pd` binary format is versioned separately; see
 `SPEC.md`.
 
+## [1.0.13] - 2026-12-12
+
+### Added
+
+- **Proof pack** (`docs/PROOF_PACK.md`, `examples/proof_pack/`,
+  `benchmarks/proof_pack.py`): reproducible end-to-end check —
+  clean-source build (41.6 s recorded), website served by Pmd itself
+  (`/`, `/vi/`, `/llms.txt`, `/health` all 200 against the real
+  pmdlang.com tree), a JSON API written in Pmd backed by SQLite
+  (`GET/POST /api/items` with validated inserts), and a real HTTP
+  load test. Recorded 2026-12-12 on a shared VM, 2000 requests at
+  concurrency 16, zero errors: `/api/items` 1973 req/s
+  (p50 3.849 ms, p99 55.827 ms), `/api/hello` 7985 req/s
+  (p50 1.632 ms), `/` 6607 req/s (p50 1.762 ms). Loopback,
+  single host; re-run the script before quoting.
+- **SQLite busy timeout**: connections now set
+  `sqlite3_busy_timeout(10000)` on open, so concurrent handlers
+  serialize short transactions instead of failing with SQLITE_BUSY
+  (found by the proof-pack load test).
+
+### Fixed
+
+- **macOS CI SIGABRT was libcrypto, not the Mach-O binary**: TLS
+  dlopened the unversioned `libssl.dylib`, whose initializer aborts
+  on modern macOS and killed the whole test binary. Only versioned
+  OpenSSL/LibreSSL names are tried now. The Mach-O writer also got
+  real fixes: `LC_DYLD_INFO_ONLY` constant `0x80000022` (was legacy
+  `0x22`, bind opcodes could be ignored), entry saves/restores
+  callee-saved x19-x28, `LC_DYSYMTAB` undefined-symbol count,
+  deterministic `LC_UUID`, linker-signed alignment. A structural
+  test now decodes bind opcodes and verifies every CodeDirectory
+  page hash on any host. No test skipped; native macOS execution
+  still needs the macos-15 CI job to confirm.
+- **Windows phase8 LSP URI and git `file://` paths**: verbatim
+  `\\?\C:\...` paths are normalized to `file:///C:/...` (and UNC
+  to `file://server/share/...`) in LSP `path_to_uri`/`uri_to_path`,
+  git dependency URLs, and registry locations, with percent-encoding
+  and tolerant decoding of the old malformed forms. No test skipped;
+  native Windows confirmation still needs the windows-2025 CI job.
+- **README version history**: the dense prose block that jumped
+  1.0.7 -> 1.0.12 is now a newest-first table (1.0.13 down to
+  1.0.3, one line each, link to this changelog) in all 12 languages.
+
 ## [1.0.12] - 2026-12-12
 
 ### Performance

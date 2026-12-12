@@ -56,7 +56,7 @@ cargo build --release
 
 ## Trạng thái
 
-Phiên bản 1.0.12 (Giai đoạn 9). Đặc tả đầy đủ ở SPEC.md (tiếng Anh); trang này là bản tóm tắt.
+Phiên bản 1.0.13 (Giai đoạn 9). Đặc tả đầy đủ ở SPEC.md (tiếng Anh); trang này là bản tóm tắt.
 
 ## Giới hạn đã biết
 
@@ -64,6 +64,10 @@ Chưa có TLS tích hợp (dùng reverse proxy), chưa HTTP/2/WebSocket, closure
 
 Tài liệu đầy đủ: SPEC.md và README.md ở thư mục gốc repo.
 
-## Định vị (1.0.12)
+## Định vị (1.0.11)
 
 Pmd hướng tới phân khúc AI-native secure execution runtime: con người đặt yêu cầu và giới hạn, agent sinh chương trình, verifier kiểm chứng trước khi chạy, capability giới hạn tác động. Xem `docs/POSITIONING.md` để biết so sánh trung thực với WebAssembly/eBPF/LLVM IR/PCC và giới hạn verifier. Harness agent và benchmark công bằng ở `benchmarks/agent_harness.py` và `benchmarks/fair_vector.py`; kết quả agent giả lập chỉ kiểm chứng pipeline, không phải bằng chứng về model.
+
+## Proof pack (1.0.13)
+
+`docs/PROOF_PACK.md` ghi quy trình kiểm chứng tái lập: build từ mã nguồn sạch, website do Pmd phục vụ, API Pmd + SQLite (`examples/proof_pack/`), benchmark tải HTTP thật (`benchmarks/proof_pack.py`, 2000 request, đồng thời 16, 0 lỗi ghi nhận 2026-12-12 trên VM dùng chung).

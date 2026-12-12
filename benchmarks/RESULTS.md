@@ -273,3 +273,19 @@ session; after numbers are the best of three best-of-9 runs at the
 end. The host was busy (JSON medians ranged 76-180 ms across
 repeats), so treat the ratios as indicative, not exact, and do not
 compare absolute values with earlier records on other hosts.
+
+## Proof-pack HTTP load (1.0.13, recorded 2026-12-12)
+
+`benchmarks/proof_pack.py --requests 2000 --concurrency 16` against
+`pmd serve examples/proof_pack/api.pds` on a shared VM, loopback,
+keep-alive, zero errors on every route:
+
+| Route | req/s | p50 | p95 | p99 |
+|---|---:|---:|---:|---:|
+| `GET /api/items` (SQLite) | 1973.2 | 3.849 ms | 48.059 ms | 55.827 ms |
+| `GET /api/hello` | 7984.6 | 1.632 ms | 3.973 ms | 6.443 ms |
+| `GET /` (static) | 6606.9 | 1.762 ms | 4.346 ms | 20.586 ms |
+
+Handlers run interpreted per request; the SQLite route opens the
+database per request. Single-host loopback numbers on a noisy VM —
+re-run before quoting. See `docs/PROOF_PACK.md`.

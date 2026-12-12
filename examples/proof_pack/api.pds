@@ -1,0 +1,171 @@
+# Proof-pack API written in Pmd: JSON API + SQLite, served by Pmd Web.
+#
+#   pmd serve examples/proof_pack/api.pds --port 18080 \
+#       --docroot examples/proof_pack/public
+#
+# Routes:
+#   GET  /api/hello   -> {"message":"hello from Pmd","service":"proof-pack"}
+#   GET  /api/items   -> JSON array of rows from SQLite table `items`
+#   POST /api/items   -> {"name":"..."} inserts one row, returns 201
+#   GET  /health      -> reserved host endpoint (not handled here)
+# Everything else falls through to static files in the docroot.
+#
+# The database file `proof_pack.db` is created in the server's working
+# directory on first use. Names are validated (1-64 chars, no quote,
+# backslash, or semicolon) before they reach SQL.
+cap net, stdio, db
+
+fn open_db() -> i64 {
+  %path = const_str "proof_pack.db"
+  %db = sqlite_open %path
+  %wal = const_str "PRAGMA journal_mode=WAL"
+  %nw = sqlite_exec %db %wal
+  %busy = const_str "PRAGMA busy_timeout=10000"
+  %nb = sqlite_exec %db %busy
+  %ddl = const_str "CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)"
+  %n0 = sqlite_exec %db %ddl
+  %count_q = const_str "SELECT COUNT(*) AS n FROM items"
+  %count_rows = sqlite_query %db %count_q
+  %count_doc = json_parse %count_rows
+  %zero_idx = const_i64 0
+  %count_row = json_at %count_doc %zero_idx
+  %n_key = const_str "n"
+  %n_json = json_get %count_row %n_key
+  %n = json_as_i64 %n_json
+  %is_empty = cmp_eq_i %n %zero_idx
+  %j_seed = jump_if_false %is_empty done
+  %seed = const_str "INSERT OR IGNORE INTO items (id, name) VALUES (1, 'ada'), (2, 'grace')"
+  %n1 = sqlite_exec %db %seed
+  label done:
+  %out = return %db
+}
+
+fn list_items() -> str {
+  %db = call open_db
+  %q = const_str "SELECT id, name FROM items ORDER BY id"
+  %rows = sqlite_query %db %q
+  %closed = sqlite_close %db
+  %head = const_str "200\napplication/json; charset=utf-8\n{\"items\":"
+  %mid = str_concat %head %rows
+  %tail = const_str "}"
+  %resp = str_concat %mid %tail
+  %out = return %resp
+}
+
+fn bad_request(str) -> str {
+  %msg = param 0
+  %head = const_str "400\napplication/json; charset=utf-8\n{\"error\":\""
+  %mid = str_concat %head %msg
+  %tail = const_str "\"}"
+  %resp = str_concat %mid %tail
+  %out = return %resp
+}
+
+fn create_item(str) -> str {
+  %body = param 0
+  %valid = json_valid %body
+  %j_valid = jump_if_false %valid bad_json
+  %doc = json_parse %body
+  %name_key = const_str "name"
+  %name_json = json_get %doc %name_key
+  %name_type = json_type %name_json
+  %string_type = const_str "string"
+  %is_string = str_eq %name_type %string_type
+  %j_string = jump_if_false %is_string bad_name
+  %name = json_as_str %name_json
+  %len = str_len %name
+  %zero = const_i64 0
+  %empty = cmp_eq_i %len %zero
+  %j_empty = jump_if_false %empty check_long
+  %e1 = const_str "name must not be empty"
+  %r1 = call bad_request %e1
+  %out1 = return %r1
+  label check_long:
+  %max = const_i64 64
+  %too_long = cmp_gt_i %len %max
+  %j_long = jump_if_false %too_long check_chars
+  %e2 = const_str "name must be at most 64 characters"
+  %r2 = call bad_request %e2
+  %out2 = return %r2
+  label check_chars:
+  %quote = const_str "'"
+  %has_quote = str_contains %name %quote
+  %semi = const_str ";"
+  %has_semi = str_contains %name %semi
+  %backslash = const_str "\\"
+  %has_backslash = str_contains %name %backslash
+  %bad1 = or_bool %has_quote %has_semi
+  %bad = or_bool %bad1 %has_backslash
+  %j_bad = jump_if_false %bad insert
+  %e3 = const_str "name must not contain quote, semicolon, or backslash"
+  %r3 = call bad_request %e3
+  %out3 = return %r3
+  label insert:
+  %db = call open_db
+  %sql_open = const_str "INSERT INTO items (name) VALUES ('"
+  %sql_mid = str_concat %sql_open %name
+  %sql_tail = const_str "')"
+  %sql = str_concat %sql_mid %sql_tail
+  %inserted = sqlite_exec %db %sql
+  %closed = sqlite_close %db
+  %inserted_s = i64_to_str %inserted
+  %head = const_str "201\napplication/json; charset=utf-8\n{\"ok\":true,\"inserted\":"
+  %mid = str_concat %head %inserted_s
+  %tail = const_str "}"
+  %resp = str_concat %mid %tail
+  %out = return %resp
+  label bad_json:
+  %e4 = const_str "request body is not valid JSON"
+  %r4 = call bad_request %e4
+  %out4 = return %r4
+  label bad_name:
+  %e5 = const_str "name must be a string"
+  %r5 = call bad_request %e5
+  %out5 = return %r5
+}
+
+fn handle(str, str, str, str, str) -> str {
+  %method = param 0
+  %path = param 1
+  %query = param 2
+  %body = param 3
+  %headers = param 4
+  %get = const_str "GET"
+  %is_get = str_eq %method %get
+  %post = const_str "POST"
+  %is_post = str_eq %method %post
+
+  %hello_path = const_str "/api/hello"
+  %is_hello = str_eq %path %hello_path
+  %hello_get = and_bool %is_hello %is_get
+  %j_hello = jump_if_false %hello_get check_items
+  %hello_resp = const_str "200\napplication/json; charset=utf-8\n{\"message\":\"hello from Pmd\",\"service\":\"proof-pack\"}"
+  %out_hello = return %hello_resp
+
+  label check_items:
+  %items_path = const_str "/api/items"
+  %is_items = str_eq %path %items_path
+  %items_get = and_bool %is_items %is_get
+  %j_items_get = jump_if_false %items_get check_items_post
+  %list = call list_items
+  %out_list = return %list
+  label check_items_post:
+  %items_post = and_bool %is_items %is_post
+  %j_items_post = jump_if_false %items_post check_api_prefix
+  %created = call create_item %body
+  %out_created = return %created
+
+  label check_api_prefix:
+  %api_prefix = const_str "/api/"
+  %is_api = str_starts_with %path %api_prefix
+  %j_api = jump_if_false %is_api pass
+  %api_404 = const_str "404\napplication/json; charset=utf-8\n{\"error\":\"not found\"}"
+  %out_api_404 = return %api_404
+
+  label pass:
+  %pass_resp = const_str "0\ntext/plain; charset=utf-8\n"
+  %out_pass = return %pass_resp
+}
+
+%hint = const_str "Proof-pack API. Start the server with: pmd serve examples/proof_pack/api.pds --docroot examples/proof_pack/public"
+%printed = print_str %hint

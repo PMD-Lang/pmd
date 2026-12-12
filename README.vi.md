@@ -21,11 +21,11 @@ binary native độc lập, nhỏ gọn — không cần LLVM, không cần link
 - Website: <https://pmdlang.com>
 - Mã nguồn: <https://github.com/PMD-Lang/pmd>
 - Liên hệ: <thuong@pmdlang.com>
-- Bản phát hành hiện tại: **Pmd 1.0.12**
+- Bản phát hành hiện tại: **Pmd 1.0.13**
 - Giấy phép: **MIT OR Apache-2.0**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.12](https://img.shields.io/badge/Version-1.0.12-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.13](https://img.shields.io/badge/Version-1.0.13-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -280,7 +280,7 @@ binary toolchain `pmd` là 3,131,864 B; build sạch toolchain
 
 ## Cài đặt
 
-> **Trạng thái:** Pmd 1.0.12 là bản phát hành ổn định hiện tại. Pmd **chưa
+> **Trạng thái:** Pmd 1.0.13 là bản phát hành ổn định hiện tại. Pmd **chưa
 > có trong kho gói Ubuntu chính thức** — `sudo apt install pmd` hiện chưa
 > dùng được. Các đường hỗ trợ là gói `.deb`, tarball phát hành, script cài
 > đặt, hoặc build từ mã nguồn bằng Cargo. Kho APT riêng và, dài hạn, đưa
@@ -290,12 +290,12 @@ binary toolchain `pmd` là 3,131,864 B; build sạch toolchain
 
 ### Ubuntu / Debian (gói `.deb`)
 
-Tải `pmd_1.0.12_amd64.deb` từ trang phát hành tại
+Tải `pmd_1.0.13_amd64.deb` từ trang phát hành tại
 <https://github.com/PMD-Lang/pmd/releases> (hoặc từ <https://pmdlang.com>),
 rồi cài bằng APT để phụ thuộc được xử lý tự động:
 
 ```bash
-sudo apt install ./pmd_1.0.12_amd64.deb
+sudo apt install ./pmd_1.0.13_amd64.deb
 pmd --version
 ```
 
@@ -305,14 +305,14 @@ việc hoặc VPS.
 ### Tarball Linux
 
 Tarball phát hành có cho `x86_64` và `AArch64`
-(`pmd-1.0.12-linux-x86_64.tar.gz`, `pmd-1.0.12-linux-aarch64.tar.gz`), kèm
+(`pmd-1.0.13-linux-x86_64.tar.gz`, `pmd-1.0.13-linux-aarch64.tar.gz`), kèm
 `SHA256SUMS` để kiểm tra. Archive giải nén thành thư mục con
-`pmd-1.0.12-linux-x86_64/` chứa binary `pmd`, các file giấy phép và script
+`pmd-1.0.13-linux-x86_64/` chứa binary `pmd`, các file giấy phép và script
 cài đặt:
 
 ```bash
-tar -xzf pmd-1.0.12-linux-x86_64.tar.gz
-cd pmd-1.0.12-linux-x86_64
+tar -xzf pmd-1.0.13-linux-x86_64.tar.gz
+cd pmd-1.0.13-linux-x86_64
 ./install.sh            # mặc định cài vào ~/.local
 pmd --version
 ```
@@ -324,8 +324,8 @@ hoặc tải archive phát hành phù hợp từ GitHub Releases:
 
 ```bash
 ./install.sh                          # từ thư mục này / tarball
-PMD_DOWNLOAD=1 ./install.sh           # tải Pmd 1.0.12 từ GitHub
-PMD_VERSION=1.0.12 PMD_DOWNLOAD=1 ./install.sh ~/.local
+PMD_DOWNLOAD=1 ./install.sh           # tải Pmd 1.0.13 từ GitHub
+PMD_VERSION=1.0.13 PMD_DOWNLOAD=1 ./install.sh ~/.local
 ```
 
 Script nằm ở [`install.sh`](./install.sh) trong repo; hãy đọc trước khi
@@ -341,7 +341,7 @@ git clone https://github.com/PMD-Lang/pmd.git
 cd pmd
 cargo build --release
 ./target/release/pmd --version
-# pmd 1.0.12
+# pmd 1.0.13
 ```
 
 Build chính Pmd chỉ cần Cargo — không có crate ngoài nào. Cài binary vào
@@ -645,7 +645,7 @@ Hướng dẫn cloud nằm trên website tại <https://pmdlang.com/cloud/>.
 
 ## Trạng thái dự án và lộ trình
 
-Pmd 1.0.12 là bản phát hành ổn định hiện tại: ngôn ngữ, bộ kiểm chứng,
+Pmd 1.0.13 là bản phát hành ổn định hiện tại: ngôn ngữ, bộ kiểm chứng,
 trình biên dịch native, framework web, runtime Lambda, quản lý gói, máy
 chủ MCP/LSP, trình định dạng và debugger đều hoàn chỉnh và đã kiểm tra —
 169 test, với CI chạy định dạng, clippy, toàn bộ bộ test và kiểm tra build
@@ -695,6 +695,20 @@ liệu trích dẫn nằm trong [`CITATION.cff`](./CITATION.cff).
 - Mã nguồn: <https://github.com/PMD-Lang/pmd>
 - Email: <thuong@pmdlang.com>
 
-**Pmd 1.0.7 — backend Windows/macOS, SQLite, WebSocket và TLS:** `pmd build --target windows-x86_64` xuất file thực thi console PE32+ (import kernel32: VirtualAlloc, GetStdHandle, WriteFile, ExitProcess) và `--target macos-arm64` xuất file Mach-O arm64 (libSystem `_mmap`/`_write`/`_exit`, chữ ký ad-hoc). Cả hai mới phủ tập con lõi inline 59 opcode trong 1.0.7; các opcode host-operation (chuỗi, JSON, file I/O, FFI, SQLite, `print_str`/`print_f`) bị từ chối theo tên, nên đây chưa phải parity đầy đủ cho Windows/macOS — Linux x86_64/AArch64 vẫn là đích đầy đủ 116 opcode. Bốn opcode SQLite mới (`sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close`, 0xd3–0xd6, capability `db`) dùng `libsqlite3` hệ thống qua dlopen trong interpreter và binary native Linux; kết quả truy vấn là mảng JSON các object (giới hạn 100.000 dòng). Pmd Web có endpoint WebSocket echo RFC 6455 tại `/ws` (echo text/binary, ping→pong, bắt tay đóng; chưa phải bus pub/sub lập trình được) và TLS tích hợp qua OpenSSL hệ thống (`pmd serve --tls-cert PEM --tls-key PEM`; thiếu libssl là lỗi khởi động, không bao giờ âm thầm quay về plaintext). GitHub Actions nay chạy matrix macOS/Windows/Ubuntu (x86_64 + ARM64) thực thi native các output PE/Mach-O/ELF. Định dạng nhị phân `.pd` phiên bản 1.2 không đổi; ISA tăng lên 116 opcode và MCP vẫn 16 tool.
+## Lịch sử phiên bản
 
-**Pmd 1.0.12 — hiệu năng native:** codegen x86_64 đếm ngược ngân sách bước, cache kết quả frame trước trong rax, gấp hằng const_i64 thành immediate, fill mảng scratch nhỏ bằng SSE, và inline const_str/str_len/str_slice/str_concat/str_index_of/json_get/json_at/json_len (đường lỗi vẫn qua runtime nhúng nên thông báo không đổi). Đo cùng phiên best-of-9 gồm startup: fib(27) 5,14→3,57 ms, strings x200k 10,41→6,32 ms, JSON x200k 130,03→74,24 ms, mảng nhỏ x200k 7,34→1,75 ms (VM dùng chung, nhiễu; xem benchmarks/RESULTS.md). Định dạng nhị phân 1.2, 116 opcode, 16 tool MCP không đổi.
+| Phiên bản | Điểm nổi bật |
+|---|---|
+| 1.0.13 | Proof pack: build từ mã nguồn sạch, website do Pmd phục vụ, API Pmd + SQLite, benchmark tải HTTP đã ghi lại; sửa CI macOS/Windows. |
+| 1.0.12 | Hiệu năng native: codegen x86_64 và inline thao tác chuỗi/JSON; fib, chuỗi, JSON và mảng nhỏ đều nhanh hơn trong cùng phiên đo. |
+| 1.0.11 | Bộ benchmark cho AI agent (50 tác vụ), benchmark vector công bằng và tài liệu định vị. |
+| 1.0.10 | Sửa đa nền tảng: thư viện FFI theo nền tảng trong test, escape đường dẫn Windows trong `.pds` sinh ra, nhãn version trong tài liệu. |
+| 1.0.9 | Sửa HTTP macOS (socket blocking); FFI trên Windows; `bootstrap.cmd` cho Lambda trên Windows. |
+| 1.0.8 | Sửa CI: clippy sạch trên ARM/macOS/Windows (helper test x86_64-Linux được cfg-gate). |
+| 1.0.7 | Backend Windows/macOS (lõi 59 opcode), opcode SQLite (tổng 116), WebSocket echo, TLS termination. |
+| 1.0.6 | Hiệu năng vector/JSON/mảng nhỏ: AVX2 dispatch và loop fusion, chuỗi JSON zero-copy, mảng sửa tại chỗ. |
+| 1.0.5 | Benchmark 11 ngôn ngữ và so sánh HTTP với Go; sửa hiệu năng file I/O, quét mảng và fib. |
+| 1.0.4 | Chứng chỉ chứng minh (`certify`/`verify-cert`) và record/replay xác định; MCP lên 16 tool. |
+| 1.0.3 | Công cụ phân tích cho agent: `repair`, `audit`, `diff`, `budget` (CLI + MCP). |
+
+Chi tiết đầy đủ của mọi bản phát hành: [CHANGELOG.md](./CHANGELOG.md).

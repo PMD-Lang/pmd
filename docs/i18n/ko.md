@@ -56,7 +56,7 @@ cargo build --release
 
 ## 상태
 
-버전 1.0.12(9단계). 전체 사양은 SPEC.md(영어)이며, 이 페이지는 요약입니다.
+버전 1.0.13(9단계). 전체 사양은 SPEC.md(영어)이며, 이 페이지는 요약입니다.
 
 ## 알려진 제한
 
@@ -66,6 +66,10 @@ cargo build --release
 
 참고: 이 페이지는 기계 번역 요약이며 원어민 검토를 거치지 않았습니다.
 
-## 포지셔닝 (1.0.12)
+## 포지셔닝 (1.0.11)
 
 Pmd는 AI 네이티브 보안 실행 런타임을 지향합니다. 사람이 요구사항과 한계를 정하고, 에이전트가 프로그램을 만들며, 검증기가 실행 전에 확인하고, 케이퍼빌리티가 부작용을 제한합니다. WebAssembly/eBPF/LLVM IR/PCC와의 정직한 비교와 검증기 한계는 `docs/POSITIONING.md`를 보세요. 에이전트와 공정 벤치마크 하니스는 `benchmarks/agent_harness.py`와 `benchmarks/fair_vector.py`에 있으며, 시뮬레이션 에이전트 결과는 파이프라인 확인일 뿐 모델 증거가 아닙니다.
+
+## 프루프 팩 (1.0.13)
+
+`docs/PROOF_PACK.md`에 재현 가능한 엔드투엔드 검사를 기록했습니다: 클린 소스 빌드, Pmd가 제공하는 웹사이트, Pmd + SQLite API(`examples/proof_pack/`), 실제 HTTP 부하 테스트(`benchmarks/proof_pack.py`, 2000 요청, 동시성 16, 2026-12-12 공유 VM에서 오류 0).

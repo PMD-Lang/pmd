@@ -117,36 +117,309 @@ fn macho_structure_and_signature() {
     let prog = assemble(CORE).unwrap();
     let bytes = compile_aot(&prog, AotTarget::MacosArm64).unwrap();
     let u32_at = |off: usize| u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
+    let u64_at = |off: usize| u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
     assert_eq!(u32_at(0), 0xfeed_facf, "MH_MAGIC_64");
     assert_eq!(u32_at(4), 0x0100_000c, "CPU_TYPE_ARM64");
     assert_eq!(u32_at(12), 2, "MH_EXECUTE");
+    assert_eq!(
+        u32_at(24) & 0x0020_0085,
+        0x0020_0085,
+        "NOUNDEFS|DYLDLINK|TWOLEVEL|PIE"
+    );
     let ncmds = u32_at(16);
+    let sizeofcmds = u32_at(20) as usize;
+    assert!(32 + sizeofcmds <= 0x1000, "load commands fit header page");
+
+    // Walk load commands, collecting the pieces dyld/kernel check.
     let mut off = 32usize;
     let mut cmds = Vec::new();
+    let mut segments: Vec<(String, u64, u64, u64, u64, u32, u32)> = Vec::new();
+    let mut got_section: Option<(u64, u64, u32, u32)> = None;
+    let mut dyld_info: Option<(usize, usize)> = None; // bind off/size
+    let mut symtab: Option<(usize, usize, usize, usize)> = None;
+    let mut dysymtab: Option<Vec<u32>> = None;
+    let mut main_entry: Option<(u64, u64)> = None;
     let mut sig: Option<(usize, usize)> = None;
+    let name16 = |bytes: &[u8], off: usize| {
+        let raw = &bytes[off..off + 16];
+        let end = raw.iter().position(|b| *b == 0).unwrap_or(16);
+        String::from_utf8_lossy(&raw[..end]).into_owned()
+    };
     for _ in 0..ncmds {
         let cmd = u32_at(off);
         let size = u32_at(off + 4) as usize;
+        assert!(
+            size >= 8 && size.is_multiple_of(8),
+            "cmd {cmd:#x} size {size}"
+        );
         cmds.push(cmd);
-        if cmd == 0x1d {
-            sig = Some((u32_at(off + 8) as usize, u32_at(off + 12) as usize));
+        match cmd {
+            0x19 => {
+                // LC_SEGMENT_64
+                let seg = (
+                    name16(&bytes, off + 8),
+                    u64_at(off + 24), // vmaddr
+                    u64_at(off + 32), // vmsize
+                    u64_at(off + 40), // fileoff
+                    u64_at(off + 48), // filesize
+                    u32_at(off + 56), // maxprot
+                    u32_at(off + 60), // initprot
+                );
+                let nsects = u32_at(off + 64) as usize;
+                for i in 0..nsects {
+                    let sect = off + 72 + i * 80;
+                    if name16(&bytes, sect) == "__got" {
+                        got_section = Some((
+                            u64_at(sect + 32), // addr
+                            u64_at(sect + 40), // size
+                            u32_at(sect + 64), // flags
+                            u32_at(sect + 68), // reserved1: indirect index
+                        ));
+                        assert_eq!(name16(&bytes, sect + 16), "__DATA");
+                    }
+                }
+                segments.push(seg);
+            }
+            0x8000_0022 => {
+                // LC_DYLD_INFO_ONLY: bind_off/bind_size are fields 2/3.
+                dyld_info = Some((u32_at(off + 16) as usize, u32_at(off + 20) as usize));
+                assert_eq!(u32_at(off + 8), 0, "no rebase opcodes");
+                assert_eq!(u32_at(off + 24), 0, "no weak bind opcodes");
+                assert_eq!(u32_at(off + 32), 0, "no lazy bind opcodes");
+            }
+            0x2 => {
+                symtab = Some((
+                    u32_at(off + 8) as usize,
+                    u32_at(off + 12) as usize,
+                    u32_at(off + 16) as usize,
+                    u32_at(off + 20) as usize,
+                ));
+            }
+            0xb => {
+                dysymtab = Some((0..18).map(|i| u32_at(off + 8 + i * 4)).collect());
+            }
+            0x8000_0028 => {
+                main_entry = Some((u64_at(off + 8), u64_at(off + 16)));
+            }
+            0x1d => {
+                sig = Some((u32_at(off + 8) as usize, u32_at(off + 12) as usize));
+            }
+            _ => {}
         }
         off += size;
     }
-    for want in [0x19u32, 0x22, 0xe, 0xc, 0x8000_0028, 0x1d] {
+    assert_eq!(off, 32 + sizeofcmds);
+    for want in [
+        0x19u32,     // LC_SEGMENT_64
+        0x8000_0022, // LC_DYLD_INFO_ONLY (not legacy LC_DYLD_INFO)
+        0x2,         // LC_SYMTAB
+        0xb,         // LC_DYSYMTAB
+        0xe,         // LC_LOAD_DYLINKER
+        0x1b,        // LC_UUID
+        0xc,         // LC_LOAD_DYLIB
+        0x32,        // LC_BUILD_VERSION
+        0x8000_0028, // LC_MAIN
+        0x1d,        // LC_CODE_SIGNATURE
+    ] {
         assert!(cmds.contains(&want), "load command {want:#x} present");
     }
+    assert!(
+        !cmds.contains(&0x22),
+        "legacy LC_DYLD_INFO must not be used"
+    );
+
+    // Segments in ld64 order with sane protections/alignment.
+    let seg_names: Vec<&str> = segments.iter().map(|s| s.0.as_str()).collect();
+    assert_eq!(seg_names, ["__PAGEZERO", "__TEXT", "__DATA", "__LINKEDIT"]);
+    assert_eq!(segments[0].2, 0x1_0000_0000, "PAGEZERO covers low 4 GiB");
+    assert_eq!((segments[0].5, segments[0].6), (0, 0));
+    assert_eq!((segments[1].5, segments[1].6), (5, 5), "__TEXT r-x");
+    assert_eq!((segments[2].5, segments[2].6), (3, 3), "__DATA rw-");
+    assert_eq!((segments[3].5, segments[3].6), (1, 1), "__LINKEDIT r--");
+    for seg in &segments[1..] {
+        assert!(
+            seg.1.is_multiple_of(0x4000),
+            "{} vmaddr 16 KiB aligned",
+            seg.0
+        );
+        assert_eq!(
+            seg.1 % 0x4000,
+            seg.3 % 0x4000,
+            "{} vm/file congruence",
+            seg.0
+        );
+        assert!(seg.4 <= seg.2, "{} filesize <= vmsize", seg.0);
+    }
+    assert_eq!(segments[1].1, 0x1_0000_0000, "__TEXT base");
+    assert_eq!(segments[2].1, segments[1].1 + segments[1].2);
+    assert_eq!(segments[3].1, segments[2].1 + segments[2].2);
+
+    // __got: three non-lazy symbol pointers in __DATA at +0x900,
+    // indirect symbols starting at index 0.
+    let (got_addr, got_size, got_flags, got_reserved1) = got_section.expect("__got section");
+    assert_eq!(got_addr, segments[2].1 + 0x900);
+    assert_eq!(got_size, 24);
+    assert_eq!(got_flags, 0x6, "S_NON_LAZY_SYMBOL_POINTERS");
+    assert_eq!(got_reserved1, 0);
+
+    // LC_MAIN entry is the __text file offset; the entry prologue
+    // saves dyld's callee-saved registers (stp x29,x30; mov x29,sp;
+    // stp x19,x20, ...) before clobbering x20-x25 with pmd state.
+    let (entryoff, stacksize) = main_entry.expect("LC_MAIN");
+    assert_eq!(entryoff, 0x1000);
+    assert!(stacksize >= 8 << 20);
+    let insn = |i: usize| u32_at(entryoff as usize + i * 4);
+    assert_eq!(insn(0), 0xa9bf_7bfd, "stp x29,x30,[sp,#-16]!");
+    assert_eq!(insn(1), 0x9100_03fd, "mov x29,sp");
+    assert_eq!(insn(2), 0xa9bf_53f3, "stp x19,x20,[sp,#-16]!");
+
+    // Decode the bind opcode stream exactly as dyld would.
+    let (bind_off, bind_size) = dyld_info.expect("LC_DYLD_INFO_ONLY");
+    assert!(bind_off >= segments[3].3 as usize);
+    assert!(bind_off + bind_size <= (segments[3].3 + segments[3].4) as usize);
+    let mut binds: Vec<(u8, u64, String)> = Vec::new();
+    {
+        let stream = &bytes[bind_off..bind_off + bind_size];
+        let (mut ordinal, mut seg_index, mut seg_off, mut bind_type) = (0i64, 0u8, 0u64, 0u8);
+        let mut symbol = String::new();
+        let mut i = 0usize;
+        let read_uleb = |i: &mut usize| {
+            let (mut result, mut shift) = (0u64, 0u32);
+            loop {
+                let byte = stream[*i];
+                *i += 1;
+                result |= ((byte & 0x7f) as u64) << shift;
+                if byte & 0x80 == 0 {
+                    return result;
+                }
+                shift += 7;
+            }
+        };
+        while i < stream.len() {
+            let byte = stream[i];
+            i += 1;
+            match byte & 0xf0 {
+                0x00 => break, // DONE
+                0x10 => ordinal = (byte & 0x0f) as i64,
+                0x40 => {
+                    let end = stream[i..].iter().position(|b| *b == 0).unwrap() + i;
+                    symbol = String::from_utf8_lossy(&stream[i..end]).into_owned();
+                    i = end + 1;
+                }
+                0x50 => bind_type = byte & 0x0f,
+                0x70 => {
+                    seg_index = byte & 0x0f;
+                    seg_off = read_uleb(&mut i);
+                }
+                0x90 => {
+                    assert_eq!(ordinal, 1, "binds name libSystem (ordinal 1)");
+                    assert_eq!(bind_type, 1, "BIND_TYPE_POINTER");
+                    binds.push((seg_index, seg_off, symbol.clone()));
+                    seg_off += 8;
+                }
+                other => panic!("unexpected bind opcode {other:#x}"),
+            }
+        }
+    }
+    assert_eq!(
+        binds,
+        vec![
+            (2, 0x900, "_mmap".to_string()),
+            (2, 0x908, "_write".to_string()),
+            (2, 0x910, "_exit".to_string()),
+        ],
+        "binds target segment 2 (__DATA, PAGEZERO counts) __got slots"
+    );
+
+    // Symtab/dysymtab agree: three undefined imports, indirect
+    // symbols [0,1,2], each n_desc naming library ordinal 1.
+    let (sym_off, nsyms, str_off, str_size) = symtab.expect("LC_SYMTAB");
+    assert_eq!(nsyms, 3);
+    let dysym = dysymtab.expect("LC_DYSYMTAB");
+    assert_eq!(dysym[4], 0, "iundefsym");
+    assert_eq!(dysym[5], 3, "nundefsym");
+    assert_eq!(dysym[13], 3, "nindirectsyms");
+    let indirect_off = dysym[12] as usize;
+    for i in 0..3 {
+        assert_eq!(u32_at(indirect_off + i * 4), i as u32);
+        let nlist = sym_off + i * 16;
+        let strx = u32_at(nlist) as usize;
+        assert!(strx < str_size);
+        let name_end = bytes[str_off + strx..str_off + str_size]
+            .iter()
+            .position(|b| *b == 0)
+            .unwrap()
+            + str_off
+            + strx;
+        assert_eq!(
+            &bytes[str_off + strx..name_end],
+            ["_mmap", "_write", "_exit"][i].as_bytes()
+        );
+        assert_eq!(bytes[nlist + 4], 0x01, "N_UNDF|N_EXT");
+        assert_eq!(
+            u16::from_le_bytes(bytes[nlist + 6..nlist + 8].try_into().unwrap()) >> 8,
+            1,
+            "library ordinal in n_desc"
+        );
+    }
+
     let text = String::from_utf8_lossy(&bytes);
-    for name in ["/usr/lib/libSystem.B.dylib", "_mmap", "_write", "_exit"] {
+    for name in ["/usr/lib/dyld", "/usr/lib/libSystem.B.dylib"] {
         assert!(text.contains(name), "Mach-O references {name}");
     }
-    // Ad-hoc code signature superblob at the LC_CODE_SIGNATURE offset.
+
+    // Ad-hoc code signature: superblob -> CodeDirectory, fields and
+    // every page hash verified (big-endian throughout).
     let (sig_off, sig_len) = sig.expect("LC_CODE_SIGNATURE");
-    assert_eq!(sig_off + sig_len, bytes.len());
+    assert!(sig_off.is_multiple_of(16));
+    assert_eq!(sig_off + sig_len, bytes.len(), "signature ends the file");
+    assert_eq!(
+        sig_off + sig_len,
+        (segments[3].3 + segments[3].4) as usize,
+        "signature ends __LINKEDIT"
+    );
     let be32 = |off: usize| u32::from_be_bytes(bytes[off..off + 4].try_into().unwrap());
+    let be64 = |off: usize| u64::from_be_bytes(bytes[off..off + 8].try_into().unwrap());
     assert_eq!(be32(sig_off), 0xfade_0cc0, "superblob magic");
-    assert_eq!(be32(sig_off + 20), 0xfade_0c02, "CodeDirectory magic");
-    assert_eq!(be32(sig_off + 20 + 12) & 0x2, 0x2, "CS_ADHOC flag");
+    assert_eq!(be32(sig_off + 4) as usize, sig_len);
+    assert_eq!(be32(sig_off + 8), 1, "one blob");
+    assert_eq!(be32(sig_off + 12), 0, "CSSLOT_CODEDIRECTORY");
+    let cd = sig_off + be32(sig_off + 16) as usize;
+    assert_eq!(be32(cd), 0xfade_0c02, "CodeDirectory magic");
+    assert_eq!(cd + be32(cd + 4) as usize, sig_off + sig_len);
+    assert_eq!(be32(cd + 8), 0x0002_0400, "CD version supports execSeg");
+    assert_eq!(be32(cd + 12), 0x0002_0002, "CS_ADHOC|CS_LINKER_SIGNED");
+    let hash_off = be32(cd + 16) as usize;
+    let ident_off = be32(cd + 20) as usize;
+    assert_eq!(&bytes[cd + ident_off..cd + ident_off + 4], b"pmd\0");
+    assert_eq!(be32(cd + 24), 0, "nSpecialSlots");
+    let n_code_slots = be32(cd + 28) as usize;
+    let code_limit = be32(cd + 32) as usize;
+    assert_eq!(code_limit, sig_off, "signed range ends at signature");
+    assert_eq!(n_code_slots, code_limit.div_ceil(4096));
+    assert_eq!(bytes[cd + 36], 32, "hashSize");
+    assert_eq!(bytes[cd + 37], 2, "hashType SHA-256");
+    assert_eq!(bytes[cd + 38], 0, "platform");
+    assert_eq!(bytes[cd + 39], 12, "pageSize log2");
+    assert_eq!(be64(cd + 56), 0, "codeLimit64");
+    assert_eq!(be64(cd + 64), segments[1].3, "execSegBase = __TEXT fileoff");
+    assert_eq!(
+        be64(cd + 72),
+        segments[1].4,
+        "execSegLimit = __TEXT filesize"
+    );
+    assert_eq!(be64(cd + 80), 1, "CS_EXECSEG_MAIN_BINARY");
+    for slot in 0..n_code_slots {
+        let start = slot * 4096;
+        let end = (start + 4096).min(code_limit);
+        let want = pmd::pkg::sha256_hex(&bytes[start..end]);
+        let got: String = bytes[cd + hash_off + slot * 32..cd + hash_off + slot * 32 + 32]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(got, want, "page {slot} hash");
+    }
+
     let again = compile_aot(&prog, AotTarget::MacosArm64).unwrap();
     assert_eq!(bytes, again, "deterministic");
 }
@@ -187,8 +460,9 @@ fn pe_executes_on_windows() {
         .expect("run PE");
     assert!(
         out.status.success(),
-        "exit {:?}, stderr: {}",
+        "exit {:?} (signal death shows as None), stdout: {}, stderr: {}",
         out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout), expected_core());
@@ -213,8 +487,9 @@ fn macho_executes_on_macos() {
         .expect("run Mach-O");
     assert!(
         out.status.success(),
-        "exit {:?}, stderr: {}",
+        "exit {:?} (signal death shows as None), stdout: {}, stderr: {}",
         out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout), expected_core());

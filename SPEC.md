@@ -1255,7 +1255,7 @@ FFI system library, Windows Lambda `bootstrap.cmd`), and the
 1.0.10 cross-platform test fixes (per-platform FFI library in the
 error test, escaped Windows host paths in generated `.pds`
 source). Toolchain
-version 1.0.12; no external crates (git dependencies use the system git CLI;
+version 1.0.13; no external crates (git dependencies use the system git CLI;
 the embedded runtime blobs are built from `runtime/pmd_rt.rs` with
 rustc and committed; building Pmd itself needs only cargo).
 

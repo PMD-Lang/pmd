@@ -481,6 +481,12 @@ fn parse_dependency(name: &str, value: &str, line_no: usize) -> Result<Dependenc
                     "{ctx}: registry does not apply to a git dependency"
                 ));
             }
+            // Canonicalize file:// URLs once, at parse time, so the
+            // lockfile source, cache marker, dependency identity,
+            // and the URL handed to `git clone` are the same string
+            // even when the manifest spelled a Windows path as
+            // `file://C:\...` or `file://\\?\C:\...`.
+            let url = normalize_git_url(&url);
             validate_git_url(&url).map_err(|e| format!("{ctx}: {e}"))?;
             if let Some(rev) = &rev {
                 validate_rev(rev).map_err(|e| format!("{ctx}: {e}"))?;
@@ -811,6 +817,198 @@ pub fn validate_version(version: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------
+// file:// URL <-> filesystem path conversion (shared with the LSP).
+//
+// Windows paths reach here in forms that are not valid URLs:
+// `C:\...`, and canonicalized paths with the verbatim prefix
+// `\\?\C:\...` (or `\\?\UNC\server\share\...`). Percent-encoding
+// those raw (the old LSP behaviour) produced URIs like
+// `file://%5C%5C%3F%5CC%3A%5C...` that no client can open, and
+// `git clone file://C:\...` fails because git reads `C:` as a host.
+// The canonical forms produced here are `file:///C:/...` for drive
+// paths, `file://server/share/...` for UNC paths, and
+// `file:///srv/...` for POSIX paths. All logic is string-based and
+// cfg-independent so it is unit-testable on every host.
+// ---------------------------------------------------------------------
+
+fn is_drive_prefix(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 2
+        && b[0].is_ascii_alphabetic()
+        && (b[1] == b':' || b[1] == b'|')
+        && (b.len() == 2 || b[2] == b'/' || b[2] == b'\\')
+}
+
+fn looks_like_windows_path(s: &str) -> bool {
+    is_drive_prefix(s)
+        || s.starts_with("\\\\?\\")
+        || s.starts_with("//?/")
+        || s.starts_with("\\\\.\\")
+        || s.starts_with("//./")
+        || (s.starts_with("\\\\") && s[2..].contains('\\'))
+}
+
+/// Strip a Windows verbatim/device prefix from a forward-slash path:
+/// `//?/C:/x` -> `C:/x`, `//?/UNC/server/share` -> `//server/share`.
+fn strip_verbatim_prefix(s: &str) -> String {
+    if let Some(rest) = s
+        .strip_prefix("//?/UNC/")
+        .or_else(|| s.strip_prefix("//?/unc/"))
+    {
+        format!("//{rest}")
+    } else if let Some(rest) = s.strip_prefix("//?/").or_else(|| s.strip_prefix("//./")) {
+        rest.to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+/// Strip the verbatim prefix from a filesystem path string,
+/// keeping native separators: for handing a canonicalized Windows
+/// path to an external tool (the git CLI) whose path handling does
+/// not accept the verbatim form Rust std produces.
+pub(crate) fn strip_verbatim_path(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path
+        .strip_prefix(r"\\?\")
+        .or_else(|| path.strip_prefix(r"\\.\"))
+    {
+        rest.to_string()
+    } else {
+        path.to_string()
+    }
+}
+
+fn percent_decode(s: &str) -> String {
+    let raw = s.as_bytes();
+    let mut bytes: Vec<u8> = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%'
+            && i + 2 < raw.len()
+            && (raw[i + 1] as char).is_ascii_hexdigit()
+            && (raw[i + 2] as char).is_ascii_hexdigit()
+        {
+            let hex = std::str::from_utf8(&raw[i + 1..i + 3]).unwrap_or("0");
+            bytes.push(u8::from_str_radix(hex, 16).unwrap_or(b'%'));
+            i += 3;
+        } else {
+            bytes.push(raw[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn percent_encode_path(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for byte in s.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// Filesystem path string (any host's spelling) -> canonical
+/// `file://` URL. Backslashes are separators only for Windows-shaped
+/// paths (or on Windows itself), so a POSIX filename containing a
+/// literal backslash still percent-encodes it.
+pub(crate) fn path_string_to_file_url(path: &str) -> String {
+    let slashed = if cfg!(windows) || looks_like_windows_path(path) {
+        path.replace('\\', "/")
+    } else {
+        path.to_string()
+    };
+    let path = strip_verbatim_prefix(&slashed);
+    if is_drive_prefix(&path) {
+        // C:/x (or legacy C|/x) -> file:///C:/x, colon unencoded.
+        let drive = &path[..1];
+        let rest = &path[2..];
+        format!("file:///{drive}:{}", percent_encode_path(rest))
+    } else if let Some(unc) = path.strip_prefix("//") {
+        if unc.starts_with('/') {
+            // ///x is a POSIX absolute path spelled with extra slashes.
+            format!("file://{}", percent_encode_path(&path[2..]))
+        } else {
+            format!("file://{}", percent_encode_path(unc))
+        }
+    } else {
+        // POSIX absolute (/srv/x -> file:///srv/x) and relative
+        // paths share the file:// + encoded-path form.
+        format!("file://{}", percent_encode_path(&path))
+    }
+}
+
+/// `file:` URL -> filesystem path string with forward slashes
+/// (`C:/x`, `//server/share/x`, or `/srv/x`). Accepts the malformed
+/// Windows spellings users and older tools produce
+/// (`file://C:\x`, `file://\\?\C:\x`, `file:/C:/x`,
+/// `file://localhost/C:/x`) as well as canonical URLs. Returns
+/// `None` for non-`file:` input.
+pub(crate) fn file_url_to_path_string(url: &str) -> Option<String> {
+    let rest = url
+        .get(..5)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("file:"))
+        .map(|_| &url[5..])?;
+    // A backslash is never valid in a URL; in a file URL it can only
+    // be a Windows separator that was not converted.
+    let rest = rest.replace('\\', "/");
+    let path = if let Some(after) = rest.strip_prefix("//") {
+        if after.starts_with('/') {
+            // file:///x -> /x
+            after.to_string()
+        } else {
+            let authority_end = after.find('/').unwrap_or(after.len());
+            let authority = &after[..authority_end];
+            if authority.eq_ignore_ascii_case("localhost") {
+                after[authority_end..].to_string()
+            } else if is_drive_prefix(after) || after.starts_with("?/") || after.starts_with("./") {
+                // file://C:/x or file://?/C:/x (verbatim, slashes
+                // already normalized): the "authority" is really
+                // the start of the path.
+                format!("/{after}")
+            } else {
+                // file://server/share/x -> //server/share/x (UNC)
+                rest.clone()
+            }
+        }
+    } else {
+        rest
+    };
+    let decoded = percent_decode(&path);
+    let decoded = strip_verbatim_prefix(&decoded);
+    // /C:/x -> C:/x (a leading slash before a drive letter is URL
+    // syntax, not part of the filesystem path).
+    if decoded.len() >= 3 && decoded.starts_with('/') && is_drive_prefix(&decoded[1..]) {
+        let mut out = decoded[1..].to_string();
+        if out.as_bytes()[1] == b'|' {
+            out.replace_range(1..2, ":");
+        }
+        Some(out)
+    } else {
+        Some(decoded)
+    }
+}
+
+/// Canonicalize a git dependency URL. Only `file:` URLs are
+/// rewritten (to the canonical form above, so the lockfile, the
+/// cache marker, and `git clone` all see the same string); https /
+/// ssh / scp-like / local-path URLs pass through untouched.
+pub(crate) fn normalize_git_url(url: &str) -> String {
+    match file_url_to_path_string(url) {
+        Some(path) if is_drive_prefix(&path) || path.starts_with('/') => {
+            path_string_to_file_url(&path)
+        }
+        _ => url.to_string(),
+    }
 }
 
 fn validate_git_url(url: &str) -> Result<(), String> {
@@ -1278,25 +1476,31 @@ fn materialize_git(
     url: &str,
     rev: Option<&str>,
 ) -> Result<(PathBuf, String), String> {
+    // Defensive: manifests are normalized at parse time, but a
+    // Dependency can also be constructed by other callers. Lock and
+    // marker URLs written by older versions are compared after the
+    // same normalization so an uncanonical spelling still matches.
+    let normalized = normalize_git_url(url);
+    let url = normalized.as_str();
     let dest = ctx.packages_dir().join(&dep.name);
     let locked_commit = ctx.locked.get(&dep.name).and_then(|pkg| {
         pkg.source
             .strip_prefix("git+")
             .and_then(|rest| rest.rsplit_once('#'))
-            .filter(|(locked_url, _)| *locked_url == url)
+            .filter(|(locked_url, _)| normalize_git_url(locked_url) == url)
             .map(|(_, commit)| commit.to_string())
     });
     if dest.is_dir() {
         let marker = read_marker(&dest);
         let marker_url = marker.get("url").cloned().unwrap_or_default();
         let marker_commit = marker.get("commit").cloned().unwrap_or_default();
-        if marker_url == url && is_commit_sha(&marker_commit) {
+        if normalize_git_url(&marker_url) == url && is_commit_sha(&marker_commit) {
             match ctx.mode {
                 ResolveMode::Install => {
                     // Fetch and move to the requested rev (or the
                     // remote HEAD), discarding local edits: .pmd/ is
                     // a managed cache.
-                    let dest_s = dest.to_string_lossy().to_string();
+                    let dest_s = strip_verbatim_path(&dest.to_string_lossy());
                     run_git(&["-C", &dest_s, "remote", "set-url", "origin", url])?;
                     run_git(&["-C", &dest_s, "fetch", "--quiet", "--tags", "origin"])?;
                     let target = match rev {
@@ -1366,7 +1570,7 @@ fn materialize_git(
         .map_err(|e| format!("cannot create {}: {e}", ctx.packages_dir().display()))?;
     let tmp = tmp_sibling(&dest, "git");
     let _ = fs::remove_dir_all(&tmp);
-    let tmp_s = tmp.to_string_lossy().to_string();
+    let tmp_s = strip_verbatim_path(&tmp.to_string_lossy());
     let cloned = (|| -> Result<String, String> {
         run_git(&["clone", "--quiet", url, &tmp_s])
             .map_err(|e| format!("dependency {:?}: cannot clone {url}: {e}", dep.name))?;
@@ -1407,10 +1611,11 @@ fn materialize_registry(
             dep.name
         )
     })?;
-    let registry_dir = if let Some(rest) = registry_loc.strip_prefix("file://") {
-        PathBuf::from(rest)
-    } else {
-        registry_base.join(registry_loc)
+    let registry_dir = match file_url_to_path_string(registry_loc) {
+        // file:///C:/reg, file://C:\reg, file:///srv/reg, UNC, ...
+        Some(path) if is_drive_prefix(&path) || path.starts_with('/') => PathBuf::from(path),
+        Some(path) => registry_base.join(path),
+        None => registry_base.join(registry_loc),
     };
     let registry_abs = fs::canonicalize(&registry_dir).map_err(|_| {
         format!(
@@ -2222,5 +2427,96 @@ pub fn load_program_file(path: &Path) -> Result<Program, String> {
         assemble_source(&text, Some(&root))
     } else {
         assemble(&text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_paths_become_canonical_file_urls() {
+        for (path, url) in [
+            (r"C:\Users\runner\gitlib", "file:///C:/Users/runner/gitlib"),
+            (
+                r"\\?\C:\Users\runner\gitlib",
+                "file:///C:/Users/runner/gitlib",
+            ),
+            (r"C:\a b\lib", "file:///C:/a%20b/lib"),
+            (r"\\?\UNC\server\share\lib", "file://server/share/lib"),
+            (r"\\server\share\lib", "file://server/share/lib"),
+            ("/srv/gitlib.git", "file:///srv/gitlib.git"),
+            ("/srv/a b", "file:///srv/a%20b"),
+        ] {
+            assert_eq!(path_string_to_file_url(path), url, "path {path:?}");
+        }
+    }
+
+    #[test]
+    fn file_urls_decode_to_paths() {
+        for (url, path) in [
+            ("file:///C:/Users/runner/lib.pds", "C:/Users/runner/lib.pds"),
+            ("file:///C:/a%20b/lib.pds", "C:/a b/lib.pds"),
+            (r"file://C:\Users\runner\lib.pds", "C:/Users/runner/lib.pds"),
+            (
+                r"file://\\?\C:\Users\runner\lib.pds",
+                "C:/Users/runner/lib.pds",
+            ),
+            ("file:/C:/x", "C:/x"),
+            ("file://localhost/C:/x", "C:/x"),
+            ("file://server/share/x", "//server/share/x"),
+            ("file:///srv/lib.git", "/srv/lib.git"),
+            ("file://localhost/srv/lib.git", "/srv/lib.git"),
+        ] {
+            assert_eq!(
+                file_url_to_path_string(url).as_deref(),
+                Some(path),
+                "url {url:?}"
+            );
+        }
+        assert_eq!(file_url_to_path_string("https://example.com/x"), None);
+        assert_eq!(strip_verbatim_path(r"\\?\C:\x"), r"C:\x");
+        assert_eq!(strip_verbatim_path(r"\\?\UNC\srv\share"), r"\\srv\share");
+        assert_eq!(strip_verbatim_path("/srv/x"), "/srv/x");
+    }
+
+    #[test]
+    fn git_file_urls_are_normalized_others_untouched() {
+        for (url, want) in [
+            (
+                r"file://C:\Users\runner\gitlib",
+                "file:///C:/Users/runner/gitlib",
+            ),
+            (
+                r"file://\\?\C:\Users\runner\gitlib",
+                "file:///C:/Users/runner/gitlib",
+            ),
+            (
+                "file:///C:/Users/runner/gitlib",
+                "file:///C:/Users/runner/gitlib",
+            ),
+            ("file:///srv/gitlib.git", "file:///srv/gitlib.git"),
+            ("file:///srv/a%20b.git", "file:///srv/a%20b.git"),
+            (
+                "https://github.com/PMD-Lang/pmd.git",
+                "https://github.com/PMD-Lang/pmd.git",
+            ),
+            (
+                "git@github.com:PMD-Lang/pmd.git",
+                "git@github.com:PMD-Lang/pmd.git",
+            ),
+        ] {
+            assert_eq!(normalize_git_url(url), want, "url {url:?}");
+        }
+        // A manifest spelling the Windows form parses to the
+        // canonical URL (so lock/marker/clone agree).
+        let manifest = parse_manifest(
+            "name = \"app\"\n\n[dependencies]\ngitlib = { git = \"file://C:\\\\Users\\\\runner\\\\gitlib\", rev = \"main\" }\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            &manifest.dependencies[0].source,
+            DepSource::Git { url, .. } if url == "file:///C:/Users/runner/gitlib"
+        ));
     }
 }

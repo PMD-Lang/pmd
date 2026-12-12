@@ -1208,7 +1208,7 @@ pub fn compile_aot(prog: &Program, target: AotTarget) -> Result<Vec<u8>, String>
             }
             if !unsupported.is_empty() {
                 return Err(format!(
-                    "target {} supports the core opcode subset only in 1.0.12;                      unsupported host-operation opcode(s): {}",
+                    "target {} supports the core opcode subset only in 1.0.13;                      unsupported host-operation opcode(s): {}",
                     target.name(),
                     unsupported.join(", ")
                 ));
@@ -1519,12 +1519,16 @@ fn build_macho(code: &mut Code, data_label: u32, import_labels: &[u32; 3]) -> Ve
     let sig_off = align_up(indirect_off + 3 * 4, 16);
     let code_limit = sig_off;
     let n_code_slots = code_limit.div_ceil(4096);
-    // CodeDirectory (version 0x20400, 88-byte header) + ident + hashes.
+    // CodeDirectory (version 0x20400, 88-byte header) + ident +
+    // hashes, laid out like ld64/lld's linker-signed signature:
+    // superblob header + one index entry padded to 8 bytes, and
+    // the hash array 8-byte aligned after the ident.
     let ident: &[u8] = b"pmd\0";
     let cd_header_len = 88usize;
-    let hash_off = cd_header_len + ident.len();
+    let hash_off = align_up(cd_header_len + ident.len(), 8);
     let cd_len = hash_off + n_code_slots * 32;
-    let super_len = 12 + 8 + cd_len; // superblob header + index + CD
+    let cd_super_off = align_up(12 + 8, 8); // superblob header + index
+    let super_len = cd_super_off + cd_len;
     let linkedit_len = (sig_off - linkedit_file_off) + super_len;
     let linkedit_vmsize = align_up(linkedit_len, 0x4000);
     let linkedit_va = data_va + 0x4000;
@@ -1615,9 +1619,11 @@ fn build_macho(code: &mut Code, data_label: u32, import_labels: &[u32; 3]) -> Ve
     push32(&mut cmds, 1);
     push32(&mut cmds, 0);
     push32(&mut cmds, 0);
-    // LC_DYLD_INFO_ONLY
+    // LC_DYLD_INFO_ONLY (0x22 | LC_REQ_DYLD; plain LC_DYLD_INFO
+    // 0x22 is the legacy form and may be ignored by modern dyld,
+    // which would leave the __got slots unbound).
     ncmds += 1;
-    push32(&mut cmds, 0x22);
+    push32(&mut cmds, 0x8000_0022);
     push32(&mut cmds, 48);
     for v in [
         0u32,
@@ -1641,14 +1647,17 @@ fn build_macho(code: &mut Code, data_label: u32, import_labels: &[u32; 3]) -> Ve
     push32(&mut cmds, 3);
     push32(&mut cmds, strtab_off as u32);
     push32(&mut cmds, strtab.len() as u32);
-    // LC_DYSYMTAB (only indirect symbols populated)
+    // LC_DYSYMTAB: the three symbols are all undefined imports
+    // (iundefsym=0, nundefsym=3; no local or defined-external
+    // symbols), plus the indirect symbol table for __got.
     ncmds += 1;
     push32(&mut cmds, 0xb);
     push32(&mut cmds, 80);
     for i in 0..18 {
         let v = match i {
+            5 => 3, // nundefsym
             12 => indirect_off as u32,
-            13 => 3,
+            13 => 3, // nindirectsyms
             _ => 0,
         };
         push32(&mut cmds, v);
@@ -1664,6 +1673,16 @@ fn build_macho(code: &mut Code, data_label: u32, import_labels: &[u32; 3]) -> Ve
     while !cmds.len().is_multiple_of(8) {
         cmds.push(0);
     }
+    // LC_UUID: deterministic, derived from the code bytes (ld64
+    // always emits one; dyld/crash tooling key off it).
+    ncmds += 1;
+    push32(&mut cmds, 0x1b);
+    push32(&mut cmds, 24);
+    let mut uuid = [0u8; 16];
+    uuid.copy_from_slice(&sha256(&code.bytes)[..16]);
+    uuid[6] = (uuid[6] & 0x0f) | 0x40; // version 4 form
+    uuid[8] = (uuid[8] & 0x3f) | 0x80; // variant
+    cmds.extend_from_slice(&uuid);
     // LC_LOAD_DYLIB libSystem
     ncmds += 1;
     let lib_path: &[u8] = b"/usr/lib/libSystem.B.dylib\0";
@@ -1716,6 +1735,10 @@ fn build_macho(code: &mut Code, data_label: u32, import_labels: &[u32; 3]) -> Ve
     for (i, v) in hdr.iter().enumerate() {
         out[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
     }
+    assert!(
+        32 + cmds.len() <= MACHO_CODE_OFF,
+        "Mach-O load commands overflow the header page"
+    );
     out[32..32 + cmds.len()].copy_from_slice(&cmds);
     out[MACHO_CODE_OFF..MACHO_CODE_OFF + code.bytes.len()].copy_from_slice(&code.bytes);
     out[bind_off..bind_off + bind.len()].copy_from_slice(&bind);
@@ -1741,8 +1764,8 @@ fn build_macho(code: &mut Code, data_label: u32, import_labels: &[u32; 3]) -> Ve
     be32(&mut out, sig_off + 4, super_len as u32);
     be32(&mut out, sig_off + 8, 1); // count
     be32(&mut out, sig_off + 12, 0); // CSSLOT_CODEDIRECTORY
-    be32(&mut out, sig_off + 16, 20); // offset of CodeDirectory
-    let cd = sig_off + 20;
+    be32(&mut out, sig_off + 16, cd_super_off as u32);
+    let cd = sig_off + cd_super_off;
     be32(&mut out, cd, 0xfade_0c02); // CSMAGIC_CODEDIRECTORY
     be32(&mut out, cd + 4, cd_len as u32);
     be32(&mut out, cd + 8, 0x0002_0400); // version
@@ -5441,10 +5464,20 @@ mod arm {
             self.insn(0xd63f_0200); // blr x16
         }
 
-        /// macOS entry (LC_MAIN): dyld calls us like main(); save
-        /// x30, _mmap the bump heap, run main, return 0.
+        /// macOS entry (LC_MAIN): dyld calls us like main(), so the
+        /// AAPCS64 callee-saved registers belong to dyld and must be
+        /// restored before returning (dyld then calls exit()).
+        /// Pmd keeps its runtime state in x20-x25, so save the full
+        /// x19-x28 + x29/x30 set; d8-d15 are never used by the
+        /// codegen. Then _mmap the bump heap, run main, return 0.
         fn emit_start_macos(&mut self) {
-            self.str_pre(30, SP, -16);
+            // stp x29,x30,[sp,#-16]!; mov x29,sp
+            self.insn(0xa9bf_7bfd);
+            self.insn(0x9100_03fd);
+            for (a, b) in [(19, 20), (21, 22), (23, 24), (25, 26), (27, 28)] {
+                // stp x{a},x{b},[sp,#-16]!
+                self.insn(0xa9bf_0000 | (b << 10) | (SP << 5) | a);
+            }
             self.mov_imm(20, 0);
             self.mov_imm(21, MAX_STEPS);
             self.mov_imm(22, 0);
@@ -5472,7 +5505,11 @@ mod arm {
             let main = self.seg_entry_labels[self.plan.segments.len() - 1];
             self.bl(main);
             self.mov_imm(0, 0);
-            self.ldr_post(30, SP, 16);
+            for (a, b) in [(27, 28), (25, 26), (23, 24), (21, 22), (19, 20)] {
+                // ldp x{a},x{b},[sp],#16
+                self.insn(0xa8c1_0000 | (b << 10) | (SP << 5) | a);
+            }
+            self.insn(0xa8c1_7bfd); // ldp x29,x30,[sp],#16
             self.ret();
         }
 

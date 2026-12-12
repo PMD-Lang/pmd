@@ -56,7 +56,7 @@ cargo build --release
 
 ## 状态
 
-版本 1.0.12（第 9 阶段）。完整规范见 SPEC.md（英文）；本页为摘要。
+版本 1.0.13（第 9 阶段）。完整规范见 SPEC.md（英文）；本页为摘要。
 
 ## 已知限制
 
@@ -66,6 +66,10 @@ cargo build --release
 
 注：本文为机器翻译摘要，尚未经母语者审校。
 
-## 定位 (1.0.12)
+## 定位 (1.0.11)
 
 Pmd 面向 AI 原生安全执行运行时：人设定需求与限制，智能体生成程序，验证器在执行前检查，能力限定副作用。诚实的 WebAssembly/eBPF/LLVM IR/PCC 对比与验证器限制见 `docs/POSITIONING.md`。智能体与公平基准工具位于 `benchmarks/agent_harness.py` 与 `benchmarks/fair_vector.py`；模拟智能体结果仅验证流水线，不是模型证据。
+
+## 证明包 (1.0.13)
+
+`docs/PROOF_PACK.md` 记录可复现的端到端检查：干净源码构建、由 Pmd 提供网站服务、Pmd + SQLite API（`examples/proof_pack/`），以及真实 HTTP 负载测试（`benchmarks/proof_pack.py`，2000 请求、并发 16，2026-12-12 在共享 VM 上记录为零错误）。

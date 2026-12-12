@@ -14,7 +14,7 @@
 # Default prefix: $HOME/.local (binary lands in $prefix/bin/pmd).
 set -eu
 PREFIX=${1:-"$HOME/.local"}
-VERSION=${PMD_VERSION:-1.0.12}
+VERSION=${PMD_VERSION:-1.0.13}
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 case "$(uname -m)" in

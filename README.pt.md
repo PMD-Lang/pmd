@@ -13,7 +13,7 @@
 **Pmd é uma linguagem de programação binária projetada para agentes de IA escreverem, verificarem e executarem.** Os programas são grafos de quadros de instruções fixos de 16 bytes. Um verificador estático confere estrutura, limites, tipos, limites de chamadas e permissões de capacidade antes da execução, e a forma de montagem simbólica (`.pds`) mantém os programas legíveis para humanos e agentes.
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.12](https://img.shields.io/badge/Version-1.0.12-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.13](https://img.shields.io/badge/Version-1.0.13-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -39,21 +39,27 @@
 | file write+read 44B x2000 | 111.5 | 93.6 | 101.2 | 141.3 | 106.5 | 100.6 | 231.1 | 94.0 | 217.3 | 149.3 | 97.6 | 197.0 |
 | startup | 2.7 | 0.6 | 2.0 | 3.6 | 1.5 | 1.5 | 47.2 | 1.3 | 110.2 | 30.9 | 9.6 | 33.3 |
 
-**Pmd 1.0.3 — ferramentas de análise para agentes:** `pmd repair` transforma um programa quebrado em diagnóstico estruturado mais patches legíveis por máquina, aplicando correções seguras (capability ausente, erro de digitação inequívoco de opcode/capability) em loop até verificar; `pmd audit` relata capabilities declaradas versus realmente usadas e cada local de efeito, com veredito de política allow/deny para CI; `pmd diff` compara dois programas por impressão digital SHA-256 canónica (comentários e renomeações SSA invisíveis), com mudanças de opcode/capability/assinatura e sinalizadores de risco de comportamento; `pmd budget` estima frames executados (loops constantes dobrados), profundidade/número de chamadas e memória de arena em relação aos orçamentos do chamador. As quatro também são ferramentas MCP (12 no total), suportam `--json` e códigos de saída para CI, e nunca executam o programa analisado.
+## Histórico de versões
 
-**Pmd 1.0.4 — certificados de prova e repetição determinista:** `pmd certify` emite um certificado de prova JSON (`pmd-proof-certificate/1`) para um programa que passa na verificação — impressão semântica, capabilities declaradas/usadas, locais de efeitos, limites de chamada e um resumo de orçamento, selados com um resumo SHA-256; `pmd verify-cert` volta a verificar o programa e recalcula cada campo de forma independente (código de saída 1 se for inválido), pelo que um certificado não pode validar outro programa, capabilities mais amplas nem limites mais altos. Não é uma assinatura criptográfica: qualquer pessoa pode certificar um programa que realmente passa na verificação com exatamente essas capabilities. `pmd record` executa um programa no interpretador e grava cada efeito de capability (relógio, aleatório, ficheiros, FFI, impressão) por ordem, encadeado por hash; `pmd replay` volta a executá-lo alimentando-o com as saídas gravadas, sem ler o relógio nem o gerador aleatório, sem tocar em ficheiros nem chamar FFI, e sai com código 1 perante qualquer divergência. Uma gravação contém os dados devolvidos pelos efeitos, por isso trate-a como sensível. Os quatro também são ferramentas MCP (`certify`, `verify_cert`, `record`, `replay`; 16 no total).
+| Versão | Destaques |
+|---|---|
+| 1.0.13 | Proof pack: build a partir do código limpo, site servido pelo Pmd, API Pmd + SQLite, teste de carga HTTP registrado; correções de CI macOS/Windows. |
+| 1.0.12 | Desempenho nativo: geração x86_64 e operações de strings/JSON inline; fib, strings, JSON e arrays pequenos mais rápidos na mesma sessão de medição. |
+| 1.0.11 | Harness de benchmark para agentes de IA (50 tarefas), benchmark vector justo e documento de posicionamento. |
+| 1.0.10 | Correções multiplataforma: biblioteca FFI por plataforma nos testes, escape de caminhos Windows no `.pds` gerado, rótulos de versão na documentação. |
+| 1.0.9 | Correção HTTP no macOS (sockets bloqueantes); FFI no Windows; `bootstrap.cmd` do Lambda para Windows. |
+| 1.0.8 | Correção de CI: clippy limpo em ARM/macOS/Windows (helpers de teste x86_64-Linux atrás de cfg). |
+| 1.0.7 | Backends Windows/macOS (núcleo de 59 opcodes), opcodes SQLite (116 no total), eco WebSocket, terminação TLS. |
+| 1.0.6 | Desempenho de vector/JSON/arrays pequenos: dispatch AVX2 e fusão de loops, strings JSON zero-copy, arrays no local. |
+| 1.0.5 | Benchmarks em 11 linguagens e comparação HTTP com Go; correções de desempenho de arquivos, varredura de arrays e fib. |
+| 1.0.4 | Certificados de prova (`certify`/`verify-cert`) e record/replay determinístico; MCP cresce para 16 ferramentas. |
+| 1.0.3 | Ferramentas de análise para agentes: `repair`, `audit`, `diff`, `budget` (CLI + MCP). |
 
-**Pmd 1.0.5 — benchmarks expandidos e correções de desempenho:** a suite cresceu para 11 linguagens com uma comparação HTTP contra Go `net/http`, e inclui duas rondas de otimizações medidas. Ronda 1: o I/O de ficheiro nativo lê exatamente o tamanho `fstat` com um buffer de caminho na stack (antes: reserva de 64 KiB com duplicação, ~192 KiB de crescimento do heap por leitura pequena), escrita+leitura 44B x2000 nativa 81.1 ms (1.0.2, mais lenta que o interpretador) → 30.2 ms; `array_len`/`array_i64_get`/`array_f64_get` do interpretador emprestam o slot em vez de clonar o array inteiro a cada leitura, varredura x100k interpretador 2508.5 → 17.2 ms (~146x); omissão da verificação de validade para operandos provados no AOT (x86_64 + AArch64). Ronda 2: as listas de argumentos são alocadas na stack em vez do heap em cada chamada — com a omissão de validade, fib(27) nativo 20.4 ms (1.0.2) → 4.9 ms; o handler HTTP é chamado diretamente na thread de ligação, sem criar thread com stack de 256 MB nem reverificar por pedido — `/api/hello` sobe ~2.9x para 9564 req/s, `/` ~2.3x para 7991 req/s, perto dos 10531/11139 do Go; o copy-on-write de arrays usa `rep movsb`; o loop vector é desenrolado em 4 pares SSE2 (8 f64/iteração) — nenhum ganho é afirmado nos dois últimos, o ruído da VM partilhada esconde-o. Por que vector/JSON/arrays continuam atrás do grupo nativo: vector é SSE2 2-wide, não AVX2, com 4 passagens separadas sem fusão; JSON aloca por nó; arrays copiam a cada set. O formato binário `.pd` versão 1.2, os 112 opcodes e as 16 ferramentas MCP não mudam.
-
-**Pmd 1.0.6 — desempenho de vector, JSON e arrays pequenos:** dispatch AVX2 em tempo de execução (CPUID/OSXSAVE/XCR0) com fallback SSE2 e cadeia binop/binop/cmp/select_zero/reduce_sum fundida (um ciclo, sem vetores intermédios; NEON em AArch64): vector nativo 220.5 → 7.8 ms na mesma sessão, o mais rápido da tabela de 11 linguagens com 7.5 ms. O JSON recebeu slices de strings zero-copy, stringify por chunks, caminho rápido de inteiros e profundidade armazenada O(1) no runtime nativo, mais valores partilhados com Arc e movimento de fonte morta no interpretador (JSON interpretador 575.8 → ~290 ms mesma sessão). Arrays são alterados no local quando a fonte está comprovadamente morta e arrays pequenos que não escapam usam um scratch de pilha de 128 bytes (arrays nativo 12.2 → 7.1 ms mesma sessão). cmp/select_zero AVX2 independentes ainda não são emitidos separadamente. O formato binário `.pd` versão 1.2, os 112 opcodes e as 16 ferramentas MCP não mudam.
-
-**Pmd 1.0.7 — backends Windows/macOS, SQLite, WebSocket e TLS:** `pmd build --target windows-x86_64` gera um executável de console PE32+ (imports do kernel32: VirtualAlloc, GetStdHandle, WriteFile, ExitProcess) e `--target macos-arm64` um executável Mach-O arm64 (libSystem `_mmap`/`_write`/`_exit`, assinatura ad hoc). Ambos cobrem em 1.0.7 apenas o subconjunto inline de 59 opcodes; opcodes de operações do host (strings, JSON, arquivos, FFI, SQLite, `print_str`/`print_f`) são rejeitados pelo nome — ainda não é paridade completa Windows/macOS; Linux x86_64/AArch64 continuam os destinos completos de 116 opcodes. Quatro novos opcodes SQLite (`sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close`, 0xd3–0xd6, capability `db`) usam a `libsqlite3` do sistema via dlopen no interpretador e em binários nativos Linux; resultados são arrays JSON de objetos (limite de 100.000 linhas). O Pmd Web ganha um endpoint WebSocket echo RFC 6455 em `/ws` (eco de texto/binário, ping→pong, handshake de fechamento; não é um barramento pub/sub programável) e terminação TLS integrada via OpenSSL do sistema (`pmd serve --tls-cert PEM --tls-key PEM`; sem libssl é erro de inicialização, nunca fallback silencioso para texto puro). O GitHub Actions agora roda uma matriz macOS/Windows/Ubuntu (x86_64 + ARM64) executando nativamente as saídas PE/Mach-O/ELF. O formato binário `.pd` versão 1.2 não muda; a ISA cresce para 116 opcodes e o MCP segue com 16 ferramentas.
-
-**Pmd 1.0.12 — desempenho nativo:** a geração x86_64 conta o orçamento de passos para baixo, guarda o resultado anterior em rax, dobra const_i64 em imediatos, preenche arrays scratch pequenos com SSE e inline const_str/str_len/str_slice/str_concat/str_index_of/json_get/json_at/json_len (erros pelo runtime embutido). Mesma sessão, best-of-9 com arranque: fib(27) 5,14→3,57 ms, strings x200k 10,41→6,32 ms, JSON x200k 130,03→74,24 ms, arrays pequenos x200k 7,34→1,75 ms (VM compartilhada, ruído). Formato binário 1.2, 116 opcodes, 16 ferramentas MCP inalterados.
+Detalhes completos de cada versão: [CHANGELOG.md](./CHANGELOG.md).
 
 ## Instalação
 
-Baixe o Pmd 1.0.12 em [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): pacotes tar para Linux x86_64 e AArch64 ou o pacote Debian, verificáveis com `SHA256SUMS`.
+Baixe o Pmd 1.0.13 em [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): pacotes tar para Linux x86_64 e AArch64 ou o pacote Debian, verificáveis com `SHA256SUMS`.
 
 ```sh
 ./install.sh
@@ -63,6 +69,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-A versão estável atual é 1.0.12. A especificação completa está em [SPEC.md](SPEC.md) (em inglês); esta página é um resumo.
+A versão estável atual é 1.0.13. A especificação completa está em [SPEC.md](SPEC.md) (em inglês); esta página é um resumo.
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

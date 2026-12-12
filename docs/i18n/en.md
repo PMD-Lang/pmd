@@ -56,7 +56,7 @@ cargo build --release
 
 ## Status
 
-Version 1.0.12 (Phase 9). The full specification is SPEC.md (English); this page is a summary.
+Version 1.0.13 (Phase 9). The full specification is SPEC.md (English); this page is a summary.
 
 ## Known limits
 
@@ -64,6 +64,10 @@ Built-in TLS via system OpenSSL and a WebSocket echo endpoint at `/ws` (no HTTP/
 
 Full documentation: SPEC.md and README.md in the repository root.
 
-## Positioning (1.0.12)
+## Positioning (1.0.11)
 
 Pmd targets the AI-native secure execution runtime segment: humans set requirements and limits, agents emit programs, the verifier checks before execution, capabilities bound effects. See `docs/POSITIONING.md` for the honest WebAssembly/eBPF/LLVM IR/PCC comparison and verifier limits. Agent and fair-benchmark harnesses live in `benchmarks/agent_harness.py` and `benchmarks/fair_vector.py`; simulated-agent results are pipeline checks, not model evidence.
+
+## Proof pack (1.0.13)
+
+`docs/PROOF_PACK.md` records the reproducible end-to-end check: clean-source build, website served by Pmd, a Pmd + SQLite API (`examples/proof_pack/`), and a real HTTP load test (`benchmarks/proof_pack.py`, 2000 requests at concurrency 16, zero errors recorded 2026-12-12 on a shared VM).

@@ -41,7 +41,10 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use crate::formatter::format_source;
-use crate::pkg::{assemble_source, find_project_root, has_imports, resolved_package_entries};
+use crate::pkg::{
+    assemble_source, file_url_to_path_string, find_project_root, has_imports,
+    path_string_to_file_url, resolved_package_entries,
+};
 use crate::{assemble, cap, parse_json, stringify_json, JsonValue, Lane, Op};
 
 fn obj(pairs: Vec<(&str, JsonValue)>) -> JsonValue {
@@ -296,40 +299,21 @@ fn word_at(source: &str, line: usize, character: usize) -> Option<(String, usize
     Some((word, start_utf16, end_utf16))
 }
 
+/// LSP document URI -> filesystem path. Canonical drive, UNC, and
+/// POSIX file URIs decode to the matching path; malformed Windows
+/// spellings (backslashes, verbatim prefix) are accepted too. See
+/// `pkg::file_url_to_path_string`.
 fn uri_to_path(uri: &str) -> Option<PathBuf> {
-    let rest = uri.strip_prefix("file://")?;
-    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
-    let mut bytes: Vec<u8> = Vec::new();
-    let raw = rest.as_bytes();
-    let mut i = 0;
-    while i < raw.len() {
-        if raw[i] == b'%'
-            && i + 2 < raw.len()
-            && (raw[i + 1] as char).is_ascii_hexdigit()
-            && (raw[i + 2] as char).is_ascii_hexdigit()
-        {
-            let hex = std::str::from_utf8(&raw[i + 1..i + 3]).ok()?;
-            bytes.push(u8::from_str_radix(hex, 16).ok()?);
-            i += 3;
-        } else {
-            bytes.push(raw[i]);
-            i += 1;
-        }
-    }
-    Some(PathBuf::from(String::from_utf8(bytes).ok()?))
+    file_url_to_path_string(uri).map(PathBuf::from)
 }
 
+/// Filesystem path -> LSP document URI. A canonicalized Windows
+/// package path (verbatim prefix, backslashes) becomes a
+/// `file:///C:/...` URI with forward slashes and an unencoded
+/// drive colon -- never percent-encoded backslashes, which no
+/// client can open. See `pkg::path_string_to_file_url`.
 fn path_to_uri(path: &Path) -> String {
-    let mut out = String::from("file://");
-    for byte in path.to_string_lossy().bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(byte as char)
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
+    path_string_to_file_url(&path.to_string_lossy())
 }
 
 #[derive(Clone)]
@@ -1038,4 +1022,36 @@ pub fn serve_stdio<R: BufRead, W: Write>(mut reader: R, mut writer: W) -> Result
         }
     }
     Ok(server.exit_code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_uri_round_trip() {
+        // Canonical URI from a canonicalized (verbatim) Windows path.
+        assert_eq!(
+            path_string_to_file_url(r"\\?\C:\Users\runner\mathlib\src\lib.pds"),
+            "file:///C:/Users/runner/mathlib/src/lib.pds"
+        );
+        assert_eq!(
+            uri_to_path("file:///C:/Users/runner/app/src/main.pds"),
+            Some(PathBuf::from("C:/Users/runner/app/src/main.pds"))
+        );
+        // Percent-decoding and malformed spellings from older tools.
+        assert_eq!(
+            uri_to_path("file:///C:/a%20b/main.pds"),
+            Some(PathBuf::from("C:/a b/main.pds"))
+        );
+        assert_eq!(
+            uri_to_path(r"file://C:\Users\runner\main.pds"),
+            Some(PathBuf::from("C:/Users/runner/main.pds"))
+        );
+        assert_eq!(
+            uri_to_path("file:///srv/app/main.pds"),
+            Some(PathBuf::from("/srv/app/main.pds"))
+        );
+        assert_eq!(uri_to_path("untitled:Untitled-1"), None);
+    }
 }

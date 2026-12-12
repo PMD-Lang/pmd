@@ -6095,6 +6095,7 @@ mod sqlite {
         pub errmsg: unsafe extern "C" fn(*mut c_void) -> *const c_char,
         pub free: unsafe extern "C" fn(*mut c_void),
         pub changes: unsafe extern "C" fn(*mut c_void) -> i32,
+        pub busy_timeout: unsafe extern "C" fn(*mut c_void, i32) -> i32,
     }
 
     #[allow(clippy::missing_transmute_annotations)]
@@ -6147,6 +6148,7 @@ mod sqlite {
                 errmsg: sym!("sqlite3_errmsg"),
                 free: sym!("sqlite3_free"),
                 changes: sym!("sqlite3_changes"),
+                busy_timeout: sym!("sqlite3_busy_timeout"),
             })
         });
         api.as_ref().ok_or_else(|| {
@@ -6203,6 +6205,11 @@ fn sqlite_open(path: &str, pc: usize) -> Result<i64, String> {
         };
         return Err(format!("frame {pc}: sqlite_open {path:?}: {msg}"));
     }
+    // Concurrent handlers (thread-per-connection web server) open the
+    // same database file; without a busy timeout SQLite returns
+    // SQLITE_BUSY immediately under write contention. 10s lets short
+    // transactions serialize instead of failing the request.
+    unsafe { (api.busy_timeout)(db, 10_000) };
     static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
     let handle = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     sqlite::table().lock().unwrap().insert(handle, db as usize);

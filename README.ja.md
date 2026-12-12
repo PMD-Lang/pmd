@@ -13,7 +13,7 @@
 **Pmd は、AI エージェントが書き、検証し、実行するために設計されたバイナリプログラミング言語です。** プログラムは固定 16 バイトの命令フレームのグラフです。静的検証器が実行前に構造、境界、型、呼び出し制限、能力の許可を検査し、シンボリックアセンブリ形式（`.pds`）により人間にもエージェントにも読みやすくなっています。
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.12](https://img.shields.io/badge/Version-1.0.12-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.13](https://img.shields.io/badge/Version-1.0.13-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -39,21 +39,27 @@
 | file write+read 44B x2000 | 111.5 | 93.6 | 101.2 | 141.3 | 106.5 | 100.6 | 231.1 | 94.0 | 217.3 | 149.3 | 97.6 | 197.0 |
 | startup | 2.7 | 0.6 | 2.0 | 3.6 | 1.5 | 1.5 | 47.2 | 1.3 | 110.2 | 30.9 | 9.6 | 33.3 |
 
-**Pmd 1.0.3 — エージェント向け分析ツール:** `pmd repair` は壊れたプログラムを構造化診断と機械可読なパッチに変え、安全な修正（不足した capability、曖昧でない opcode/capability のタイプミス）を検証が通るまで繰り返し適用します。`pmd audit` は宣言済みと実際に使う capability と全ての副作用箇所を報告し、CI 向けに allow/deny ポリシーの判定を返します。`pmd diff` は正規化 SHA-256 フィンガープリント（コメントや SSA 名の変更は不可視）で2つのプログラムを比較し、opcode/capability/シグネチャの変更と挙動リスクを示します。`pmd budget` は実行フレーム数（定数ループを畳み込み）、呼び出し深度/回数、arena メモリを予算と比較します。4つとも MCP ツール（合計12）でもあり、`--json` と CI 向け終了コードに対応し、分析対象を実行しません。
+## バージョン履歴
 
-**Pmd 1.0.4 — 証明証明書と決定的リプレイ:** `pmd certify` は検証を通ったプログラムに JSON 証明証明書（`pmd-proof-certificate/1`）を発行します。意味的フィンガープリント、宣言済み／使用中の capability、副作用箇所、呼び出し制限、予算の要約を含み、SHA-256 ダイジェストで封印されます。`pmd verify-cert` はプログラムを独立に再検証し全フィールドを再計算するため（無効なら終了コード 1）、証明書が別のプログラム、より広い capability、より高い制限を正当化することはありません。暗号署名ではありません。その capability で実際に検証を通るプログラムには誰でも証明書を発行できます。`pmd record` はインタプリタでプログラムを実行し、全ての capability 副作用（時計、乱数、ファイル、FFI、表示）を順序どおりハッシュチェーン付きで記録します。`pmd replay` は記録された出力を与え直して再実行し、時計や乱数を読まず、ファイルに触れず、FFI も呼ばず、乖離があれば終了コード 1 で終わります。記録には副作用が返したデータが含まれるため、機密として扱ってください。4 つとも MCP ツールでもあります（`certify`、`verify_cert`、`record`、`replay`、合計 16）。
+| バージョン | 主な変更点 |
+|---|---|
+| 1.0.13 | プルーフパック：クリーンソースからのビルド、Pmd による Web サイト配信、Pmd + SQLite API、記録済み HTTP 負荷テスト；macOS/Windows CI 修正。 |
+| 1.0.12 | ネイティブ性能：x86_64 コード生成と文字列/JSON 操作のインライン化。同一セッション測定で fib、文字列、JSON、小配列がすべて高速化。 |
+| 1.0.11 | AI エージェント用ベンチマークハーネス（50 タスク）、公平な vector ベンチマーク、ポジショニング文書。 |
+| 1.0.10 | クロスプラットフォーム修正：テストでのプラットフォーム別 FFI ライブラリ、生成 `.pds` での Windows パスのエスケープ、ドキュメントのバージョン表記。 |
+| 1.0.9 | macOS HTTP の修正（ブロッキングソケット）、Windows での FFI、Windows 用 Lambda `bootstrap.cmd`。 |
+| 1.0.8 | CI 修正：ARM/macOS/Windows で clippy クリーン（x86_64-Linux 専用テストヘルパーを cfg ゲート）。 |
+| 1.0.7 | Windows/macOS バックエンド（59 opcode コア）、SQLite opcode（計 116）、WebSocket echo、TLS 終端。 |
+| 1.0.6 | vector/JSON/小配列の性能：AVX2 ディスパッチとループ融合、JSON 文字列のゼロコピー、配列のインプレース更新。 |
+| 1.0.5 | 11 言語ベンチマークと Go との HTTP 比較。ファイル I/O、配列スキャン、fib の性能修正。 |
+| 1.0.4 | 証明書（`certify`/`verify-cert`）と決定的な record/replay。MCP は 16 ツールに。 |
+| 1.0.3 | エージェント分析ツール：`repair`、`audit`、`diff`、`budget`（CLI + MCP）。 |
 
-**Pmd 1.0.5 — ベンチマーク拡張と性能修正：**スイートは Go `net/http` との HTTP 比較を含む 11 言語に拡大し、測定済み最適化を 2 ラウンド含む。ラウンド 1：ネイティブファイル I/O は `fstat` サイズちょうどを読み、パスバッファはスタック上（以前：64 KiB 確保して倍増、小さな読み取りごとにヒープ ~192 KiB 増加）、44B 書き込み+読み取り x2000 ネイティブ 81.1 ms（1.0.2、インタプリタより遅い）→ 30.2 ms；インタプリタの `array_len`/`array_i64_get`/`array_f64_get` は読み取りごとに配列全体を複製せずスロットを借用し、x100k 配列スキャン（インタプリタ）2508.5 → 17.2 ms（~146x）；AOT は証明済みオペランドの妥当性検査を省略（x86_64 + AArch64）。ラウンド 2：引数リストは呼び出しごとにヒープではなくスタックに確保——妥当性検査省略と合わせて fib(27) ネイティブ 20.4 ms（1.0.2）→ 4.9 ms；HTTP ハンドラは接続スレッド上で直接呼ばれ、256 MB スタックのスレッド起動もリクエストごとの再検証もない——`/api/hello` は ~2.9x の 9564 req/s、`/` は ~2.3x の 7991 req/s で、Go の 10531/11139 に近い；配列 copy-on-write は `rep movsb` を使用；ベクトルループは SSE2 4 ペアに展開（8 f64/反復）——最後の 2 つは共有 VM ノイズに埋もれるため利得を主張しない。vector/JSON/arrays がネイティブ群に遅れる理由：vector は AVX2 ではなく SSE2 2-wide で、融合なしの 4 パス；JSON はノードごとに確保；配列は set ごとに copy-on-write。`.pd` バイナリ形式バージョン 1.2、112 オペコード、16 MCP ツールは不変。
-
-**Pmd 1.0.6 — vector、JSON、小配列の性能：**AVX2 ランタイムディスパッチ（CPUID/OSXSAVE/XCR0、SSE2 フォールバック）と binop/binop/cmp/select_zero/reduce_sum チェーンの融合（単一ループ、中間ベクトルなし；AArch64 は NEON）により、同一セッションで vector ネイティブが 220.5 → 7.8 ms、11 言語表で最速の 7.5 ms になった。JSON はネイティブランタイムでゼロコピー文字列スライス、チャンク化 stringify、整数高速パス、O(1) の保存済み深さを得て、インタプリタでは Arc 共有値と死んだソースのムーブを得た（JSON インタプリタ同一セッション 575.8 → ~290 ms）。ソースが死んでいることが証明できる場合は配列をその場で set し、小さな非エスケープ配列は 128 バイトのスタック scratch を使う（arrays ネイティブ同一セッション 12.2 → 7.1 ms）。単独の AVX2 cmp/select_zero はまだ個別に発行されない。`.pd` バイナリ形式バージョン 1.2、112 opcode、16 MCP ツールは不変。
-
-**Pmd 1.0.7 — Windows/macOS バックエンド、SQLite、WebSocket、TLS：** `pmd build --target windows-x86_64` は PE32+ コンソール実行ファイル（kernel32 インポート: VirtualAlloc、GetStdHandle、WriteFile、ExitProcess）を、`--target macos-arm64` は Mach-O arm64 実行ファイル（libSystem `_mmap`/`_write`/`_exit`、アドホック署名）を出力します。どちらも 1.0.7 では 59 opcode のインライン・コア部分集合のみで、ホスト操作 opcode（文字列、JSON、ファイル I/O、FFI、SQLite、`print_str`/`print_f`）は名前付きで拒否されます。つまり Windows/macOS の完全なパリティではなく、Linux x86_64/AArch64 が引き続き全 116 opcode のターゲットです。新しい SQLite opcode 4 つ（`sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close`、0xd3–0xd6、capability `db`）は、インタープリタと Linux ネイティブバイナリで dlopen 経由でシステム `libsqlite3` を使います。クエリ結果はオブジェクトの JSON 配列です（上限 100,000 行）。Pmd Web には RFC 6455 WebSocket echo エンドポイント `/ws`（テキスト/バイナリのエコー、ping→pong、クローズハンドシェイク。プログラマブルな pub/sub バスではありません）と、システム OpenSSL による組み込み TLS 終端（`pmd serve --tls-cert PEM --tls-key PEM`。libssl がなければ起動エラーで、黙って平文にフォールバックしません）が加わりました。GitHub Actions は macOS/Windows/Ubuntu（x86_64 + ARM64）マトリクスで PE/Mach-O/ELF 出力をネイティブ実行します。`.pd` バイナリ形式バージョン 1.2 は不変、ISA は 116 opcode、MCP は 16 ツールのままです。
-
-**Pmd 1.0.12 — ネイティブ性能：** x86_64 コード生成はステップ予算をカウントダウンし、前フレーム結果を rax にキャッシュし、const_i64 を即値に畳み込み、小さい scratch 配列を SSE で埋め、const_str/str_len/str_slice/str_concat/str_index_of/json_get/json_at/json_len をインライン化しました（エラー経路は埋め込みランタイムのまま）。同一セッション best-of-9（起動込み）：fib(27) 5.14→3.57 ms、strings x200k 10.41→6.32 ms、JSON x200k 130.03→74.24 ms、小配列 x200k 7.34→1.75 ms（共有 VM、ノイズあり）。バイナリ形式 1.2、116 opcode、16 MCP ツールは不変です。
+各リリースの詳細は [CHANGELOG.md](./CHANGELOG.md) を参照してください。
 
 ## インストール
 
-[GitHub Releases](https://github.com/PMD-Lang/pmd/releases) から Pmd 1.0.12 をダウンロードしてください。Linux x86_64 / AArch64 向け tarball と Debian パッケージがあり、`SHA256SUMS` で検証できます。
+[GitHub Releases](https://github.com/PMD-Lang/pmd/releases) から Pmd 1.0.13 をダウンロードしてください。Linux x86_64 / AArch64 向け tarball と Debian パッケージがあり、`SHA256SUMS` で検証できます。
 
 ```sh
 ./install.sh
@@ -63,6 +69,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-現在の安定版は 1.0.12 です。完全な仕様は [SPEC.md](SPEC.md)（英語）をご覧ください。本ページは要約です。
+現在の安定版は 1.0.13 です。完全な仕様は [SPEC.md](SPEC.md)（英語）をご覧ください。本ページは要約です。
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

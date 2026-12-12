@@ -56,7 +56,7 @@ cargo build --release
 
 ## Stato
 
-Versione 1.0.12 (fase 9). La specifica completa è SPEC.md (inglese); questa pagina è un riassunto.
+Versione 1.0.13 (fase 9). La specifica completa è SPEC.md (inglese); questa pagina è un riassunto.
 
 ## Limiti noti
 
@@ -66,6 +66,10 @@ Documentazione completa: SPEC.md e README.md nella radice del repository.
 
 Nota: riassunto tradotto automaticamente, non ancora revisionato da madrelingua.
 
-## Posizionamento (1.0.12)
+## Posizionamento (1.0.11)
 
 Pmd punta al segmento AI-native secure execution runtime: le persone fissano requisiti e limiti, l'agente emette il programma, il verificatore controlla prima dell'esecuzione e le capability limitano gli effetti. Confronto onesto con WebAssembly/eBPF/LLVM IR/PCC e limiti del verificatore in `docs/POSITIONING.md`. Harness agente e benchmark equo: `benchmarks/agent_harness.py` e `benchmarks/fair_vector.py`; l'agente simulato valida solo la pipeline, non un modello.
+
+## Proof pack (1.0.13)
+
+`docs/PROOF_PACK.md` registra la verifica riproducibile end-to-end: build da sorgenti puliti, sito servito da Pmd, API Pmd + SQLite (`examples/proof_pack/`) e test di carico HTTP reale (`benchmarks/proof_pack.py`, 2000 richieste, concorrenza 16, zero errori il 2026-12-12 su una VM condivisa).

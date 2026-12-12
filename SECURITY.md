@@ -9,8 +9,9 @@ want to hear about it privately first.
 
 | Version | Supported |
 | --- | --- |
+| 1.0.13 | Proof pack and macOS/Windows CI fixes. |
 | 1.0.12 | Yes |
-| Older than 1.0.12 | No |
+| Older than 1.0.13 | No |
 
 Security fixes are released as new versions of the `pmd` binary. Please
 upgrade to the latest release from
