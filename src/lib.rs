@@ -4338,6 +4338,7 @@ fn get(slots: &[Option<Value>], seg_start: usize, idx: i32, pc: usize) -> Result
 /// for a large array/string/vector operand is O(n) per read — the
 /// array-scan benchmark paid a 100k-element copy per `array_i64_get`.
 /// Read-only ops (array_len/get) peek instead (1.0.5).
+#[inline]
 fn peek_slot(
     slots: &[Option<Value>],
     seg_start: usize,
@@ -4351,6 +4352,65 @@ fn peek_slot(
         .get(idx as usize - seg_start)
         .and_then(|slot| slot.as_ref())
         .ok_or_else(|| format!("frame {pc}: value %{idx} has not been computed"))
+}
+
+/// Borrowed operand accessors (1.0.14): read-only string/bytes/
+/// JSON/scalar ops peek the slot instead of cloning the value out
+/// of it first (`get` clones a String/Vec per read).
+#[inline]
+fn peek_str(
+    slots: &[Option<Value>],
+    seg_start: usize,
+    idx: i32,
+    pc: usize,
+) -> Result<&str, String> {
+    match peek_slot(slots, seg_start, idx, pc)? {
+        Value::Str(s) => Ok(s),
+        other => Err(format!("frame {pc}: expected str, got {}", other.lane())),
+    }
+}
+#[inline]
+fn peek_bytes(
+    slots: &[Option<Value>],
+    seg_start: usize,
+    idx: i32,
+    pc: usize,
+) -> Result<&[u8], String> {
+    match peek_slot(slots, seg_start, idx, pc)? {
+        Value::Bytes(b) => Ok(b),
+        other => Err(format!("frame {pc}: expected bytes, got {}", other.lane())),
+    }
+}
+#[inline]
+fn peek_json(
+    slots: &[Option<Value>],
+    seg_start: usize,
+    idx: i32,
+    pc: usize,
+) -> Result<&JsonValue, String> {
+    match peek_slot(slots, seg_start, idx, pc)? {
+        Value::Json(j) => Ok(j),
+        other => Err(format!("frame {pc}: expected json, got {}", other.lane())),
+    }
+}
+#[inline]
+fn peek_i64(slots: &[Option<Value>], seg_start: usize, idx: i32, pc: usize) -> Result<i64, String> {
+    match peek_slot(slots, seg_start, idx, pc)? {
+        Value::I64(x) => Ok(*x),
+        other => Err(format!("frame {pc}: expected i64, got {}", other.lane())),
+    }
+}
+#[inline]
+fn peek_bool(
+    slots: &[Option<Value>],
+    seg_start: usize,
+    idx: i32,
+    pc: usize,
+) -> Result<bool, String> {
+    match peek_slot(slots, seg_start, idx, pc)? {
+        Value::Bool(b) => Ok(*b),
+        other => Err(format!("frame {pc}: expected bool, got {}", other.lane())),
+    }
 }
 
 fn as_i64(v: Value, pc: usize) -> Result<i64, String> {
@@ -4375,12 +4435,6 @@ fn as_str(v: Value, pc: usize) -> Result<String, String> {
     match v {
         Value::Str(s) => Ok(s),
         other => Err(format!("frame {pc}: expected str, got {}", other.lane())),
-    }
-}
-fn as_bytes(v: Value, pc: usize) -> Result<Vec<u8>, String> {
-    match v {
-        Value::Bytes(b) => Ok(b),
-        other => Err(format!("frame {pc}: expected bytes, got {}", other.lane())),
     }
 }
 fn as_json(v: Value, pc: usize) -> Result<Arc<JsonValue>, String> {
@@ -4530,6 +4584,11 @@ pub struct DebugEvent<'a> {
     pub call_stack: &'a [String],
 }
 
+/// Per-segment dead-source cache, indexed by segment start:
+/// `(segment end, candidate frames)`; `None` candidates means the
+/// segment has none (see `Executor::take_cache`).
+type TakeCache = Vec<Option<(usize, Option<Arc<HashSet<usize>>>)>>;
+
 struct Executor<'a> {
     prog: &'a Program,
     out: RunOutput,
@@ -4547,8 +4606,44 @@ struct Executor<'a> {
     /// Effect recording / replay state (1.0.4, see `proof`).
     effects: EffectMode,
     /// Cached dead-source analysis per segment (1.0.6), so recursive
-    /// calls do not re-analyze the segment on every entry.
-    take_cache: HashMap<(usize, usize), Arc<HashSet<usize>>>,
+    /// calls do not re-analyze the segment on every entry. Indexed
+    /// by segment start (1.0.14; was a HashMap hashed per call),
+    /// storing the segment end it was computed for; `None` inside
+    /// means the segment has no dead-source candidates, so the
+    /// common recursive call clones no Arc at all.
+    take_cache: TakeCache,
+    /// Recycled SSA slot buffers (1.0.14): a segment returns its
+    /// cleared buffer here and the next call reuses it instead of
+    /// allocating `vec![None; len]` on every (recursive) entry.
+    slots_pool: Vec<Vec<Option<Value>>>,
+    /// Deferred `out.last` (1.0.14): `(segment invocation, pc)` of
+    /// the last completed frame. Cloning its value into `out.last`
+    /// on every frame cost a full copy per vector/string/args
+    /// operation; instead the value is cloned once when its
+    /// segment exits (return, fall-off, or error), which is the
+    /// first point any caller can observe `out.last`.
+    last_deferred: Option<(u64, usize)>,
+    next_segment_id: u64,
+}
+
+impl<'a> Executor<'a> {
+    fn new(prog: &'a Program, effects: EffectMode, debug_hook: Option<DebugHook>) -> Executor<'a> {
+        Executor {
+            prog,
+            out: RunOutput::default(),
+            steps: 0,
+            calls: 0,
+            rng_state: 0,
+            globals: prog.global_inits(),
+            debug_hook,
+            call_stack: Vec::new(),
+            effects,
+            take_cache: Vec::new(),
+            slots_pool: Vec::new(),
+            last_deferred: None,
+            next_segment_id: 0,
+        }
+    }
 }
 
 impl<'a> Executor<'a> {
@@ -4641,16 +4736,16 @@ impl<'a> Executor<'a> {
         Ok(())
     }
 
-    fn segment_name(&self, start: usize) -> String {
+    fn segment_name(&self, start: usize) -> &'a str {
         if start >= self.prog.main_entry {
-            return "main".to_string();
+            return "main";
         }
         self.prog
             .functions
             .iter()
             .find(|f| f.entry as usize == start)
-            .map(|f| self.prog.function_name(f).to_string())
-            .unwrap_or_else(|| "<fn>".to_string())
+            .map(|f| self.prog.function_name(f))
+            .unwrap_or("<fn>")
     }
 
     fn exec_segment(
@@ -4661,16 +4756,47 @@ impl<'a> Executor<'a> {
         captures: &[Value],
         depth: u32,
     ) -> Result<Option<Value>, String> {
-        let name = self.segment_name(start);
-        self.call_stack.push(name);
-        let result = self.exec_segment_inner(start, end, args, captures, depth);
-        self.call_stack.pop();
+        // The call stack / segment name exist only for the debug
+        // hook (1.0.14): normal runs neither search the function
+        // table nor allocate a name String per call.
+        let debug = self.debug_hook.is_some();
+        if debug {
+            let name = self.segment_name(start).to_string();
+            self.call_stack.push(name);
+        }
+        let mut slots = self.slots_pool.pop().unwrap_or_default();
+        let segment_id = self.next_segment_id;
+        self.next_segment_id += 1;
+        let result =
+            self.exec_segment_inner(start, end, args, captures, depth, &mut slots, segment_id);
+        // Resolve a deferred `out.last` belonging to this segment
+        // invocation before its slots are cleared (see
+        // `last_deferred`). A marker from an outer segment (this
+        // segment executed no frames) is left for that segment.
+        if let Some((id, pc)) = self.last_deferred {
+            if id == segment_id {
+                if let Some(Some(value)) = slots.get(pc - start) {
+                    self.out.last = Some(value.clone());
+                }
+                self.last_deferred = None;
+            }
+        }
+        // Clear before pooling so pooled buffers never keep values
+        // (or Arc references) alive into the caller.
+        slots.clear();
+        if self.slots_pool.len() < 64 && slots.capacity() <= 8192 {
+            self.slots_pool.push(slots);
+        }
+        if debug {
+            self.call_stack.pop();
+        }
         result
     }
 
     /// Execute one segment (main or a function body). Returns the
     /// function's return value, or None if execution fell off the end
     /// (only valid for main; a call turns that into an error).
+    #[allow(clippy::too_many_arguments)]
     fn exec_segment_inner(
         &mut self,
         start: usize,
@@ -4678,10 +4804,17 @@ impl<'a> Executor<'a> {
         args: &[Value],
         captures: &[Value],
         depth: u32,
+        slots: &mut Vec<Option<Value>>,
+        segment_id: u64,
     ) -> Result<Option<Value>, String> {
         let prog = self.prog;
-        let segment_name = self.segment_name(start);
-        let mut slots: Vec<Option<Value>> = vec![None; end - start];
+        let segment_name = if self.debug_hook.is_some() {
+            self.segment_name(start)
+        } else {
+            ""
+        };
+        slots.clear();
+        slots.resize_with(end - start, || None);
         let mut loops: Vec<LoopState> = Vec::new();
         let mut pc = start;
         // Dead-source analysis (1.0.6): for array set / json push /
@@ -4691,10 +4824,14 @@ impl<'a> Executor<'a> {
         // after), move the value out of its slot instead of cloning
         // it, so Arc::make_mut / Arc::try_unwrap can mutate in place
         // with no copy. Conservative: any doubt keeps the clone.
-        let take_source: Arc<HashSet<usize>> = if let Some(cached) =
-            self.take_cache.get(&(start, end))
+        let take_source: Option<Arc<HashSet<usize>>> = if let Some(cached) = self
+            .take_cache
+            .get(start)
+            .and_then(|entry| entry.as_ref())
+            .filter(|(cached_end, _)| *cached_end == end)
+            .map(|(_, set)| set.clone())
         {
-            cached.clone()
+            cached
         } else {
             let set = {
                 let mut targets: Vec<usize> = Vec::new();
@@ -4756,8 +4893,15 @@ impl<'a> Executor<'a> {
                 }
                 set
             };
-            let arc = Arc::new(set);
-            self.take_cache.insert((start, end), arc.clone());
+            let arc = if set.is_empty() {
+                None
+            } else {
+                Some(Arc::new(set))
+            };
+            if self.take_cache.len() <= start {
+                self.take_cache.resize_with(start + 1, || None);
+            }
+            self.take_cache[start] = Some((end, arc.clone()));
             arc
         };
 
@@ -4773,11 +4917,11 @@ impl<'a> Executor<'a> {
                     prog,
                     pc,
                     frame: f,
-                    function: &segment_name,
+                    function: segment_name,
                     depth,
                     segment_start: start,
                     segment_end: end,
-                    slots: &slots,
+                    slots: slots.as_slice(),
                     args,
                     captures,
                     globals: &self.globals,
@@ -4798,8 +4942,9 @@ impl<'a> Executor<'a> {
                 Op::ConstStr => {
                     let bytes = &prog.strings[f.imm as usize];
                     Value::Str(
-                        String::from_utf8(bytes.clone())
-                            .map_err(|_| format!("frame {pc}: const_str is not valid UTF-8"))?,
+                        std::str::from_utf8(bytes)
+                            .map_err(|_| format!("frame {pc}: const_str is not valid UTF-8"))?
+                            .to_owned(),
                     )
                 }
                 Op::ConstBytes => Value::Bytes(prog.strings[f.imm as usize].clone()),
@@ -4808,9 +4953,9 @@ impl<'a> Executor<'a> {
                     .get(f.imm as usize)
                     .cloned()
                     .ok_or_else(|| format!("frame {pc}: param {} not supplied", f.imm))?,
-                Op::Arg => Value::Args(vec![get(&slots, start, f.a, pc)?]),
+                Op::Arg => Value::Args(vec![get(slots, start, f.a, pc)?]),
                 Op::ArgPush => {
-                    let mut list = match get(&slots, start, f.a, pc)? {
+                    let mut list = match get(slots, start, f.a, pc)? {
                         Value::Args(list) => list,
                         other => {
                             return Err(format!(
@@ -4819,7 +4964,7 @@ impl<'a> Executor<'a> {
                             ))
                         }
                     };
-                    list.push(get(&slots, start, f.b, pc)?);
+                    list.push(get(slots, start, f.b, pc)?);
                     Value::Args(list)
                 }
                 Op::Call => {
@@ -4839,10 +4984,12 @@ impl<'a> Executor<'a> {
                             prog.function_name(callee)
                         ));
                     }
-                    let call_args: Vec<Value> = if f.a < 0 {
-                        Vec::new()
+                    // Borrow the argument list from its slot
+                    // (1.0.14) instead of cloning the Vec per call.
+                    let call_args: &[Value] = if f.a < 0 {
+                        &[]
                     } else {
-                        match get(&slots, start, f.a, pc)? {
+                        match peek_slot(slots, start, f.a, pc)? {
                             Value::Args(list) => list,
                             other => {
                                 return Err(format!(
@@ -4853,8 +5000,8 @@ impl<'a> Executor<'a> {
                         }
                     };
                     let (entry, len) = (callee.entry as usize, callee.len as usize);
-                    let name = prog.function_name(callee).to_string();
-                    match self.exec_segment(entry, entry + len, &call_args, &[], depth + 1)? {
+                    let name = prog.function_name(callee);
+                    match self.exec_segment(entry, entry + len, call_args, &[], depth + 1)? {
                         Some(v) => v,
                         None => {
                             return Err(format!(
@@ -4864,13 +5011,14 @@ impl<'a> Executor<'a> {
                     }
                 }
                 Op::Return => {
-                    let v = get(&slots, start, f.a, pc)?;
+                    let v = get(slots, start, f.a, pc)?;
                     self.out.last = Some(v.clone());
+                    self.last_deferred = None;
                     return Ok(Some(v));
                 }
                 Op::AddF | Op::SubF | Op::MulF | Op::DivF => {
-                    let a = get(&slots, start, f.a, pc)?;
-                    let b = get(&slots, start, f.b, pc)?;
+                    let a = peek_slot(slots, start, f.a, pc)?;
+                    let b = peek_slot(slots, start, f.b, pc)?;
                     let apply = |x: f64, y: f64| match f.op {
                         Op::AddF => x + y,
                         Op::SubF => x - y,
@@ -4878,30 +5026,30 @@ impl<'a> Executor<'a> {
                         _ => x / y,
                     };
                     match (a, b) {
-                        (Value::F64(x), Value::F64(y)) => Value::F64(apply(x, y)),
+                        (Value::F64(x), Value::F64(y)) => Value::F64(apply(*x, *y)),
                         (Value::VecF64(xs), Value::F64(y)) => {
-                            Value::VecF64(xs.iter().map(|&x| apply(x, y)).collect())
+                            Value::VecF64(xs.iter().map(|&x| apply(x, *y)).collect())
                         }
                         (Value::F64(x), Value::VecF64(ys)) => {
-                            Value::VecF64(ys.iter().map(|&y| apply(x, y)).collect())
+                            Value::VecF64(ys.iter().map(|&y| apply(*x, y)).collect())
                         }
                         (Value::VecF64(xs), Value::VecF64(ys)) => {
                             if xs.len() != ys.len() {
                                 return Err(format!("frame {pc}: vector length mismatch"));
                             }
-                            Value::VecF64(xs.iter().zip(&ys).map(|(&x, &y)| apply(x, y)).collect())
+                            Value::VecF64(xs.iter().zip(ys).map(|(&x, &y)| apply(x, y)).collect())
                         }
                         _ => return Err(format!("frame {pc}: bad operands")),
                     }
                 }
-                Op::NegF => match get(&slots, start, f.a, pc)? {
-                    Value::F64(x) => Value::F64(-x),
+                Op::NegF => match peek_slot(slots, start, f.a, pc)? {
+                    Value::F64(x) => Value::F64(-*x),
                     Value::VecF64(xs) => Value::VecF64(xs.iter().map(|x| -x).collect()),
                     _ => return Err(format!("frame {pc}: bad operand")),
                 },
                 Op::AddI | Op::SubI | Op::MulI | Op::DivI => {
-                    let x = as_i64(get(&slots, start, f.a, pc)?, pc)?;
-                    let y = as_i64(get(&slots, start, f.b, pc)?, pc)?;
+                    let x = peek_i64(slots, start, f.a, pc)?;
+                    let y = peek_i64(slots, start, f.b, pc)?;
                     let r = match f.op {
                         Op::AddI => x.checked_add(y),
                         Op::SubI => x.checked_sub(y),
@@ -4916,33 +5064,33 @@ impl<'a> Executor<'a> {
                     Value::I64(r.ok_or_else(|| format!("frame {pc}: integer overflow"))?)
                 }
                 Op::CmpGtF | Op::CmpLtF | Op::CmpEqF => {
-                    let a = get(&slots, start, f.a, pc)?;
-                    let b = get(&slots, start, f.b, pc)?;
+                    let a = peek_slot(slots, start, f.a, pc)?;
+                    let b = peek_slot(slots, start, f.b, pc)?;
                     let apply = |x: f64, y: f64| match f.op {
                         Op::CmpGtF => x > y,
                         Op::CmpLtF => x < y,
                         _ => x == y,
                     };
                     match (a, b) {
-                        (Value::F64(x), Value::F64(y)) => Value::Bool(apply(x, y)),
+                        (Value::F64(x), Value::F64(y)) => Value::Bool(apply(*x, *y)),
                         (Value::VecF64(xs), Value::F64(y)) => {
-                            Value::VecBool(xs.iter().map(|&x| apply(x, y)).collect())
+                            Value::VecBool(xs.iter().map(|&x| apply(x, *y)).collect())
                         }
                         (Value::F64(x), Value::VecF64(ys)) => {
-                            Value::VecBool(ys.iter().map(|&y| apply(x, y)).collect())
+                            Value::VecBool(ys.iter().map(|&y| apply(*x, y)).collect())
                         }
                         (Value::VecF64(xs), Value::VecF64(ys)) => {
                             if xs.len() != ys.len() {
                                 return Err(format!("frame {pc}: vector length mismatch"));
                             }
-                            Value::VecBool(xs.iter().zip(&ys).map(|(&x, &y)| apply(x, y)).collect())
+                            Value::VecBool(xs.iter().zip(ys).map(|(&x, &y)| apply(x, y)).collect())
                         }
                         _ => return Err(format!("frame {pc}: bad operands")),
                     }
                 }
                 Op::CmpGtI | Op::CmpLtI | Op::CmpEqI => {
-                    let x = as_i64(get(&slots, start, f.a, pc)?, pc)?;
-                    let y = as_i64(get(&slots, start, f.b, pc)?, pc)?;
+                    let x = peek_i64(slots, start, f.a, pc)?;
+                    let y = peek_i64(slots, start, f.b, pc)?;
                     Value::Bool(match f.op {
                         Op::CmpGtI => x > y,
                         Op::CmpLtI => x < y,
@@ -4950,15 +5098,15 @@ impl<'a> Executor<'a> {
                     })
                 }
                 Op::Select => {
-                    let mask = get(&slots, start, f.a, pc)?;
-                    let a = get(&slots, start, f.b, pc)?;
-                    let b = get(&slots, start, f.imm, pc)?;
+                    let mask = peek_slot(slots, start, f.a, pc)?;
+                    let a = peek_slot(slots, start, f.b, pc)?;
+                    let b = peek_slot(slots, start, f.imm, pc)?;
                     match (mask, a, b) {
                         (Value::Bool(m), x, y) => {
-                            if m {
-                                x
+                            if *m {
+                                x.clone()
                             } else {
-                                y
+                                y.clone()
                             }
                         }
                         (Value::VecBool(ms), Value::VecF64(xs), Value::VecF64(ys)) => {
@@ -4967,8 +5115,8 @@ impl<'a> Executor<'a> {
                             }
                             Value::VecF64(
                                 ms.iter()
-                                    .zip(&xs)
-                                    .zip(&ys)
+                                    .zip(xs)
+                                    .zip(ys)
                                     .map(|((&m, &x), &y)| if m { x } else { y })
                                     .collect(),
                             )
@@ -4977,17 +5125,17 @@ impl<'a> Executor<'a> {
                     }
                 }
                 Op::SelectZero => {
-                    let mask = get(&slots, start, f.a, pc)?;
-                    let v = get(&slots, start, f.b, pc)?;
+                    let mask = peek_slot(slots, start, f.a, pc)?;
+                    let v = peek_slot(slots, start, f.b, pc)?;
                     match (mask, v) {
-                        (Value::Bool(m), Value::F64(x)) => Value::F64(if m { x } else { 0.0 }),
+                        (Value::Bool(m), Value::F64(x)) => Value::F64(if *m { *x } else { 0.0 }),
                         (Value::VecBool(ms), Value::VecF64(xs)) => {
                             if ms.len() != xs.len() {
                                 return Err(format!("frame {pc}: vector length mismatch"));
                             }
                             Value::VecF64(
                                 ms.iter()
-                                    .zip(&xs)
+                                    .zip(xs)
                                     .map(|(&m, &x)| if m { x } else { 0.0 })
                                     .collect(),
                             )
@@ -4995,16 +5143,16 @@ impl<'a> Executor<'a> {
                         _ => return Err(format!("frame {pc}: bad operands")),
                     }
                 }
-                Op::ReduceSum => match get(&slots, start, f.a, pc)? {
+                Op::ReduceSum => match peek_slot(slots, start, f.a, pc)? {
                     Value::VecF64(xs) => Value::F64(xs.iter().sum()),
                     _ => return Err(format!("frame {pc}: bad operand")),
                 },
-                Op::ReduceCount => match get(&slots, start, f.a, pc)? {
+                Op::ReduceCount => match peek_slot(slots, start, f.a, pc)? {
                     Value::VecBool(ms) => Value::I64(ms.iter().filter(|&&m| m).count() as i64),
                     _ => return Err(format!("frame {pc}: bad operand")),
                 },
                 Op::AssertFinite => {
-                    let v = get(&slots, start, f.a, pc)?;
+                    let v = get(slots, start, f.a, pc)?;
                     let ok = match &v {
                         Value::F64(x) => x.is_finite(),
                         Value::VecF64(xs) => xs.iter().all(|x| x.is_finite()),
@@ -5016,7 +5164,7 @@ impl<'a> Executor<'a> {
                     v
                 }
                 Op::PrintF => {
-                    let x = as_f64(get(&slots, start, f.a, pc)?, pc)?;
+                    let x = as_f64(get(slots, start, f.a, pc)?, pc)?;
                     let line = format!("{x}");
                     let v = self.effect(pc, "print_f", JsonValue::Str(line.clone()), |_| {
                         Ok(Value::F64(x))
@@ -5025,7 +5173,7 @@ impl<'a> Executor<'a> {
                     v
                 }
                 Op::PrintI => {
-                    let x = as_i64(get(&slots, start, f.a, pc)?, pc)?;
+                    let x = as_i64(get(slots, start, f.a, pc)?, pc)?;
                     let line = format!("{x}");
                     let v = self.effect(pc, "print_i", JsonValue::Str(line.clone()), |_| {
                         Ok(Value::I64(x))
@@ -5034,7 +5182,7 @@ impl<'a> Executor<'a> {
                     v
                 }
                 Op::PrintStr => {
-                    let s = as_str(get(&slots, start, f.a, pc)?, pc)?;
+                    let s = as_str(get(slots, start, f.a, pc)?, pc)?;
                     let v = self.effect(pc, "print_str", JsonValue::Str(s.clone()), |_| {
                         Ok(Value::Str(s.clone()))
                     })?;
@@ -5042,7 +5190,7 @@ impl<'a> Executor<'a> {
                     v
                 }
                 Op::PrintBool => {
-                    let b = as_bool(get(&slots, start, f.a, pc)?, pc)?;
+                    let b = as_bool(get(slots, start, f.a, pc)?, pc)?;
                     let line = format!("{b}");
                     let v = self.effect(pc, "print_bool", JsonValue::Str(line.clone()), |_| {
                         Ok(Value::Bool(b))
@@ -5051,14 +5199,14 @@ impl<'a> Executor<'a> {
                     v
                 }
                 Op::JumpIfFalse => {
-                    let cond = as_bool(get(&slots, start, f.a, pc)?, pc)?;
+                    let cond = peek_bool(slots, start, f.a, pc)?;
                     if !cond {
                         next = f.imm as usize;
                     }
                     Value::Bool(cond)
                 }
                 Op::LoopStart => {
-                    let count = as_i64(get(&slots, start, f.a, pc)?, pc)?;
+                    let count = peek_i64(slots, start, f.a, pc)?;
                     if !(0..=MAX_LOOP_ITERATIONS).contains(&count) {
                         return Err(format!(
                             "frame {pc}: loop count {count} out of allowed range"
@@ -5097,81 +5245,81 @@ impl<'a> Executor<'a> {
                 }
                 // Strings / bytes. str_len is the UTF-8 byte length;
                 // slices use byte indices and must land on char boundaries.
-                Op::StrLen => Value::I64(as_str(get(&slots, start, f.a, pc)?, pc)?.len() as i64),
-                Op::BytesLen => {
-                    Value::I64(as_bytes(get(&slots, start, f.a, pc)?, pc)?.len() as i64)
-                }
+                Op::StrLen => Value::I64(peek_str(slots, start, f.a, pc)?.len() as i64),
+                Op::BytesLen => Value::I64(peek_bytes(slots, start, f.a, pc)?.len() as i64),
                 Op::StrConcat => {
-                    let a = as_str(get(&slots, start, f.a, pc)?, pc)?;
-                    let b = as_str(get(&slots, start, f.b, pc)?, pc)?;
+                    let a = peek_str(slots, start, f.a, pc)?;
+                    let b = peek_str(slots, start, f.b, pc)?;
                     check_size(a.len() + b.len(), pc, "str_concat result")?;
                     let mut out = String::with_capacity(a.len() + b.len());
-                    out.push_str(&a);
-                    out.push_str(&b);
+                    out.push_str(a);
+                    out.push_str(b);
                     Value::Str(out)
                 }
                 Op::BytesConcat => {
-                    let mut a = as_bytes(get(&slots, start, f.a, pc)?, pc)?;
-                    let b = as_bytes(get(&slots, start, f.b, pc)?, pc)?;
+                    let a = peek_bytes(slots, start, f.a, pc)?;
+                    let b = peek_bytes(slots, start, f.b, pc)?;
                     check_size(a.len() + b.len(), pc, "bytes_concat result")?;
-                    a.extend_from_slice(&b);
-                    Value::Bytes(a)
+                    let mut out = Vec::with_capacity(a.len() + b.len());
+                    out.extend_from_slice(a);
+                    out.extend_from_slice(b);
+                    Value::Bytes(out)
                 }
                 Op::StrEq => {
-                    let a = as_str(get(&slots, start, f.a, pc)?, pc)?;
-                    let b = as_str(get(&slots, start, f.b, pc)?, pc)?;
+                    let a = peek_str(slots, start, f.a, pc)?;
+                    let b = peek_str(slots, start, f.b, pc)?;
                     Value::Bool(a == b)
                 }
                 Op::StrCmp => {
-                    let a = as_str(get(&slots, start, f.a, pc)?, pc)?;
-                    let b = as_str(get(&slots, start, f.b, pc)?, pc)?;
-                    Value::I64(match a.cmp(&b) {
+                    let a = peek_str(slots, start, f.a, pc)?;
+                    let b = peek_str(slots, start, f.b, pc)?;
+                    Value::I64(match a.cmp(b) {
                         std::cmp::Ordering::Less => -1,
                         std::cmp::Ordering::Equal => 0,
                         std::cmp::Ordering::Greater => 1,
                     })
                 }
                 Op::BytesEq => {
-                    let a = as_bytes(get(&slots, start, f.a, pc)?, pc)?;
-                    let b = as_bytes(get(&slots, start, f.b, pc)?, pc)?;
+                    let a = peek_bytes(slots, start, f.a, pc)?;
+                    let b = peek_bytes(slots, start, f.b, pc)?;
                     Value::Bool(a == b)
                 }
                 Op::StrContains => {
-                    let a = as_str(get(&slots, start, f.a, pc)?, pc)?;
-                    let b = as_str(get(&slots, start, f.b, pc)?, pc)?;
-                    Value::Bool(a.contains(&b))
+                    let a = peek_str(slots, start, f.a, pc)?;
+                    let b = peek_str(slots, start, f.b, pc)?;
+                    Value::Bool(a.contains(b))
                 }
                 Op::StrToBytes => {
-                    Value::Bytes(as_str(get(&slots, start, f.a, pc)?, pc)?.into_bytes())
+                    Value::Bytes(peek_str(slots, start, f.a, pc)?.as_bytes().to_vec())
                 }
                 Op::BytesToStr => {
-                    let b = as_bytes(get(&slots, start, f.a, pc)?, pc)?;
-                    Value::Str(String::from_utf8(b).map_err(|_| {
-                        format!("frame {pc}: bytes_to_str: bytes are not valid UTF-8")
-                    })?)
+                    let b = peek_bytes(slots, start, f.a, pc)?;
+                    Value::Str(
+                        std::str::from_utf8(b)
+                            .map_err(|_| {
+                                format!("frame {pc}: bytes_to_str: bytes are not valid UTF-8")
+                            })?
+                            .to_owned(),
+                    )
                 }
-                Op::I64ToStr => {
-                    Value::Str(format!("{}", as_i64(get(&slots, start, f.a, pc)?, pc)?))
-                }
-                Op::F64ToStr => {
-                    Value::Str(format!("{}", as_f64(get(&slots, start, f.a, pc)?, pc)?))
-                }
+                Op::I64ToStr => Value::Str(format!("{}", as_i64(get(slots, start, f.a, pc)?, pc)?)),
+                Op::F64ToStr => Value::Str(format!("{}", as_f64(get(slots, start, f.a, pc)?, pc)?)),
                 Op::StrToI64 => {
-                    let s = as_str(get(&slots, start, f.a, pc)?, pc)?;
+                    let s = peek_str(slots, start, f.a, pc)?;
                     Value::I64(s.trim().parse::<i64>().map_err(|_| {
                         format!("frame {pc}: str_to_i64: cannot parse {s:?} as i64")
                     })?)
                 }
                 Op::StrToF64 => {
-                    let s = as_str(get(&slots, start, f.a, pc)?, pc)?;
+                    let s = peek_str(slots, start, f.a, pc)?;
                     Value::F64(s.trim().parse::<f64>().map_err(|_| {
                         format!("frame {pc}: str_to_f64: cannot parse {s:?} as f64")
                     })?)
                 }
                 Op::StrSlice => {
-                    let s = as_str(get(&slots, start, f.a, pc)?, pc)?;
-                    let lo = as_i64(get(&slots, start, f.b, pc)?, pc)?;
-                    let hi = as_i64(get(&slots, start, f.imm, pc)?, pc)?;
+                    let s = peek_str(slots, start, f.a, pc)?;
+                    let lo = peek_i64(slots, start, f.b, pc)?;
+                    let hi = peek_i64(slots, start, f.imm, pc)?;
                     let (lo, hi) = checked_slice(lo, hi, s.len(), pc, "str")?;
                     if !s.is_char_boundary(lo) || !s.is_char_boundary(hi) {
                         return Err(format!(
@@ -5181,23 +5329,23 @@ impl<'a> Executor<'a> {
                     Value::Str(s[lo..hi].to_string())
                 }
                 Op::BytesSlice => {
-                    let b = as_bytes(get(&slots, start, f.a, pc)?, pc)?;
-                    let lo = as_i64(get(&slots, start, f.b, pc)?, pc)?;
-                    let hi = as_i64(get(&slots, start, f.imm, pc)?, pc)?;
+                    let b = peek_bytes(slots, start, f.a, pc)?;
+                    let lo = peek_i64(slots, start, f.b, pc)?;
+                    let hi = peek_i64(slots, start, f.imm, pc)?;
                     let (lo, hi) = checked_slice(lo, hi, b.len(), pc, "bytes")?;
                     Value::Bytes(b[lo..hi].to_vec())
                 }
                 Op::BytesGet => {
-                    let b = as_bytes(get(&slots, start, f.a, pc)?, pc)?;
-                    let idx = as_i64(get(&slots, start, f.b, pc)?, pc)?;
+                    let b = peek_bytes(slots, start, f.a, pc)?;
+                    let idx = peek_i64(slots, start, f.b, pc)?;
                     let idx = checked_index(idx, b.len(), pc, "bytes")?;
                     Value::I64(b[idx] as i64)
                 }
                 // Arrays: bounded regions with copy-on-write set semantics
                 // (the input array value is unchanged; a new one is returned).
                 Op::ArrayI64New => {
-                    let len = as_i64(get(&slots, start, f.a, pc)?, pc)?;
-                    let fill = as_i64(get(&slots, start, f.b, pc)?, pc)?;
+                    let len = as_i64(get(slots, start, f.a, pc)?, pc)?;
+                    let fill = as_i64(get(slots, start, f.b, pc)?, pc)?;
                     if len < 0 || len as usize > MAX_ARRAY_ELEMENTS {
                         return Err(format!(
                             "frame {pc}: array length {len} out of allowed range 0..={MAX_ARRAY_ELEMENTS}"
@@ -5206,8 +5354,8 @@ impl<'a> Executor<'a> {
                     Value::ArrI64(Arc::new(vec![fill; len as usize]))
                 }
                 Op::ArrayF64New => {
-                    let len = as_i64(get(&slots, start, f.a, pc)?, pc)?;
-                    let fill = as_f64(get(&slots, start, f.b, pc)?, pc)?;
+                    let len = as_i64(get(slots, start, f.a, pc)?, pc)?;
+                    let fill = as_f64(get(slots, start, f.b, pc)?, pc)?;
                     if len < 0 || len as usize > MAX_ARRAY_ELEMENTS {
                         return Err(format!(
                             "frame {pc}: array length {len} out of allowed range 0..={MAX_ARRAY_ELEMENTS}"
@@ -5215,7 +5363,7 @@ impl<'a> Executor<'a> {
                     }
                     Value::ArrF64(Arc::new(vec![fill; len as usize]))
                 }
-                Op::ArrayLen => match peek_slot(&slots, start, f.a, pc)? {
+                Op::ArrayLen => match peek_slot(slots, start, f.a, pc)? {
                     Value::ArrI64(xs) => Value::I64(xs.len() as i64),
                     Value::ArrF64(xs) => Value::I64(xs.len() as i64),
                     other => {
@@ -5226,8 +5374,8 @@ impl<'a> Executor<'a> {
                     }
                 },
                 Op::ArrayI64Get => {
-                    let idx = as_i64(get(&slots, start, f.b, pc)?, pc)?;
-                    let xs = match peek_slot(&slots, start, f.a, pc)? {
+                    let idx = peek_i64(slots, start, f.b, pc)?;
+                    let xs = match peek_slot(slots, start, f.a, pc)? {
                         Value::ArrI64(xs) => xs,
                         other => {
                             return Err(format!(
@@ -5240,17 +5388,18 @@ impl<'a> Executor<'a> {
                     Value::I64(xs[idx])
                 }
                 Op::ArrayI64Set => {
-                    let mut xs = match if take_source.contains(&pc) {
+                    let mut xs = match if take_source.as_ref().is_some_and(|set| set.contains(&pc))
+                    {
                         {
-                            if let Ok(v) = peek_slot(&slots, start, f.a, pc) {
+                            if let Ok(v) = peek_slot(slots, start, f.a, pc) {
                                 if last_shares(&self.out.last, v) {
                                     self.out.last = None;
                                 }
                             }
-                            take_slot(&mut slots, start, f.a, pc)?
+                            take_slot(slots, start, f.a, pc)?
                         }
                     } else {
-                        get(&slots, start, f.a, pc)?
+                        get(slots, start, f.a, pc)?
                     } {
                         Value::ArrI64(xs) => xs,
                         other => {
@@ -5260,15 +5409,15 @@ impl<'a> Executor<'a> {
                             ))
                         }
                     };
-                    let idx = as_i64(get(&slots, start, f.b, pc)?, pc)?;
+                    let idx = peek_i64(slots, start, f.b, pc)?;
                     let idx = checked_index(idx, xs.len(), pc, "array")?;
-                    let val = as_i64(get(&slots, start, f.imm, pc)?, pc)?;
+                    let val = peek_i64(slots, start, f.imm, pc)?;
                     Arc::make_mut(&mut xs)[idx] = val;
                     Value::ArrI64(xs)
                 }
                 Op::ArrayF64Get => {
-                    let idx = as_i64(get(&slots, start, f.b, pc)?, pc)?;
-                    let xs = match peek_slot(&slots, start, f.a, pc)? {
+                    let idx = peek_i64(slots, start, f.b, pc)?;
+                    let xs = match peek_slot(slots, start, f.a, pc)? {
                         Value::ArrF64(xs) => xs,
                         other => {
                             return Err(format!(
@@ -5281,17 +5430,18 @@ impl<'a> Executor<'a> {
                     Value::F64(xs[idx])
                 }
                 Op::ArrayF64Set => {
-                    let mut xs = match if take_source.contains(&pc) {
+                    let mut xs = match if take_source.as_ref().is_some_and(|set| set.contains(&pc))
+                    {
                         {
-                            if let Ok(v) = peek_slot(&slots, start, f.a, pc) {
+                            if let Ok(v) = peek_slot(slots, start, f.a, pc) {
                                 if last_shares(&self.out.last, v) {
                                     self.out.last = None;
                                 }
                             }
-                            take_slot(&mut slots, start, f.a, pc)?
+                            take_slot(slots, start, f.a, pc)?
                         }
                     } else {
-                        get(&slots, start, f.a, pc)?
+                        get(slots, start, f.a, pc)?
                     } {
                         Value::ArrF64(xs) => xs,
                         other => {
@@ -5301,50 +5451,50 @@ impl<'a> Executor<'a> {
                             ))
                         }
                     };
-                    let idx = as_i64(get(&slots, start, f.b, pc)?, pc)?;
+                    let idx = peek_i64(slots, start, f.b, pc)?;
                     let idx = checked_index(idx, xs.len(), pc, "array")?;
-                    let val = as_f64(get(&slots, start, f.imm, pc)?, pc)?;
+                    let val = as_f64(get(slots, start, f.imm, pc)?, pc)?;
                     Arc::make_mut(&mut xs)[idx] = val;
                     Value::ArrF64(xs)
                 }
-                Op::I64ToF64 => Value::F64(as_i64(get(&slots, start, f.a, pc)?, pc)? as f64),
+                Op::I64ToF64 => Value::F64(as_i64(get(slots, start, f.a, pc)?, pc)? as f64),
                 Op::F64ToI64 => {
-                    let x = as_f64(get(&slots, start, f.a, pc)?, pc)?;
+                    let x = as_f64(get(slots, start, f.a, pc)?, pc)?;
                     if !x.is_finite() || x < i64::MIN as f64 || x >= 9_223_372_036_854_775_808.0 {
                         return Err(format!("frame {pc}: f64_to_i64: {x} is out of i64 range"));
                     }
                     Value::I64(x as i64)
                 }
-                Op::NotBool => Value::Bool(!as_bool(get(&slots, start, f.a, pc)?, pc)?),
+                Op::NotBool => Value::Bool(!as_bool(get(slots, start, f.a, pc)?, pc)?),
                 Op::AndBool => {
-                    let a = as_bool(get(&slots, start, f.a, pc)?, pc)?;
-                    let b = as_bool(get(&slots, start, f.b, pc)?, pc)?;
+                    let a = as_bool(get(slots, start, f.a, pc)?, pc)?;
+                    let b = as_bool(get(slots, start, f.b, pc)?, pc)?;
                     Value::Bool(a && b)
                 }
                 Op::OrBool => {
-                    let a = as_bool(get(&slots, start, f.a, pc)?, pc)?;
-                    let b = as_bool(get(&slots, start, f.b, pc)?, pc)?;
+                    let a = as_bool(get(slots, start, f.a, pc)?, pc)?;
+                    let b = as_bool(get(slots, start, f.b, pc)?, pc)?;
                     Value::Bool(a || b)
                 }
                 // JSON
                 Op::JsonParse => {
-                    let s = as_str(get(&slots, start, f.a, pc)?, pc)?;
+                    let s = peek_str(slots, start, f.a, pc)?;
                     Value::Json(Arc::new(
-                        parse_json(&s).map_err(|e| format!("frame {pc}: {e}"))?,
+                        parse_json(s).map_err(|e| format!("frame {pc}: {e}"))?,
                     ))
                 }
                 Op::JsonStringify => {
-                    let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
-                    Value::Str(stringify_json(&j).map_err(|e| format!("frame {pc}: {e}"))?)
+                    let j = peek_json(slots, start, f.a, pc)?;
+                    Value::Str(stringify_json(j).map_err(|e| format!("frame {pc}: {e}"))?)
                 }
                 Op::JsonType => {
-                    let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
+                    let j = peek_json(slots, start, f.a, pc)?;
                     Value::Str(j.type_name().to_string())
                 }
                 Op::JsonGet => {
-                    let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
-                    let key = as_str(get(&slots, start, f.b, pc)?, pc)?;
-                    match &*j {
+                    let j = peek_json(slots, start, f.a, pc)?;
+                    let key = peek_str(slots, start, f.b, pc)?;
+                    match j {
                         JsonValue::Obj(pairs) => Value::Json(Arc::new(
                             pairs
                                 .iter()
@@ -5361,9 +5511,9 @@ impl<'a> Executor<'a> {
                     }
                 }
                 Op::JsonAt => {
-                    let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
-                    let idx = as_i64(get(&slots, start, f.b, pc)?, pc)?;
-                    match &*j {
+                    let j = peek_json(slots, start, f.a, pc)?;
+                    let idx = peek_i64(slots, start, f.b, pc)?;
+                    match j {
                         JsonValue::Arr(items) => {
                             let idx = checked_index(idx, items.len(), pc, "json array")?;
                             Value::Json(Arc::new(items[idx].clone()))
@@ -5377,8 +5527,8 @@ impl<'a> Executor<'a> {
                     }
                 }
                 Op::JsonLen => {
-                    let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
-                    match &*j {
+                    let j = peek_json(slots, start, f.a, pc)?;
+                    match j {
                         JsonValue::Arr(items) => Value::I64(items.len() as i64),
                         JsonValue::Obj(pairs) => Value::I64(pairs.len() as i64),
                         JsonValue::Str(s) => Value::I64(s.len() as i64),
@@ -5391,8 +5541,8 @@ impl<'a> Executor<'a> {
                     }
                 }
                 Op::JsonAsI64 => {
-                    let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
-                    match &*j {
+                    let j = peek_json(slots, start, f.a, pc)?;
+                    match j {
                         JsonValue::Num(x)
                             if *x == x.trunc()
                                 && *x >= i64::MIN as f64
@@ -5409,8 +5559,8 @@ impl<'a> Executor<'a> {
                     }
                 }
                 Op::JsonAsF64 => {
-                    let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
-                    match &*j {
+                    let j = peek_json(slots, start, f.a, pc)?;
+                    match j {
                         JsonValue::Num(x) => Value::F64(*x),
                         other => {
                             return Err(format!(
@@ -5421,8 +5571,8 @@ impl<'a> Executor<'a> {
                     }
                 }
                 Op::JsonAsStr => {
-                    let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
-                    match &*j {
+                    let j = peek_json(slots, start, f.a, pc)?;
+                    match j {
                         JsonValue::Str(s) => Value::Str(s.clone()),
                         other => {
                             return Err(format!(
@@ -5433,8 +5583,8 @@ impl<'a> Executor<'a> {
                     }
                 }
                 Op::JsonAsBool => {
-                    let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
-                    match &*j {
+                    let j = peek_json(slots, start, f.a, pc)?;
+                    match j {
                         JsonValue::Bool(b) => Value::Bool(*b),
                         other => {
                             return Err(format!(
@@ -5446,11 +5596,11 @@ impl<'a> Executor<'a> {
                 }
                 Op::JsonNull => Value::Json(Arc::new(JsonValue::Null)),
                 Op::JsonFromI64 => Value::Json(Arc::new(JsonValue::Num(as_i64(
-                    get(&slots, start, f.a, pc)?,
+                    get(slots, start, f.a, pc)?,
                     pc,
                 )? as f64))),
                 Op::JsonFromF64 => {
-                    let x = as_f64(get(&slots, start, f.a, pc)?, pc)?;
+                    let x = as_f64(get(slots, start, f.a, pc)?, pc)?;
                     if !x.is_finite() {
                         return Err(format!(
                             "frame {pc}: json_from_f64: non-finite numbers are not JSON"
@@ -5458,31 +5608,30 @@ impl<'a> Executor<'a> {
                     }
                     Value::Json(Arc::new(JsonValue::Num(x)))
                 }
-                Op::JsonFromStr => Value::Json(Arc::new(JsonValue::Str(as_str(
-                    get(&slots, start, f.a, pc)?,
-                    pc,
-                )?))),
+                Op::JsonFromStr => Value::Json(Arc::new(JsonValue::Str(
+                    peek_str(slots, start, f.a, pc)?.to_owned(),
+                ))),
                 Op::JsonFromBool => Value::Json(Arc::new(JsonValue::Bool(as_bool(
-                    get(&slots, start, f.a, pc)?,
+                    get(slots, start, f.a, pc)?,
                     pc,
                 )?))),
                 Op::JsonPush => {
                     let j = as_json(
-                        if take_source.contains(&pc) {
+                        if take_source.as_ref().is_some_and(|set| set.contains(&pc)) {
                             {
-                                if let Ok(v) = peek_slot(&slots, start, f.a, pc) {
+                                if let Ok(v) = peek_slot(slots, start, f.a, pc) {
                                     if last_shares(&self.out.last, v) {
                                         self.out.last = None;
                                     }
                                 }
-                                take_slot(&mut slots, start, f.a, pc)?
+                                take_slot(slots, start, f.a, pc)?
                             }
                         } else {
-                            get(&slots, start, f.a, pc)?
+                            get(slots, start, f.a, pc)?
                         },
                         pc,
                     )?;
-                    let v = as_json(get(&slots, start, f.b, pc)?, pc)?;
+                    let v = peek_json(slots, start, f.b, pc)?;
                     let j = Arc::try_unwrap(j).unwrap_or_else(|rc| (*rc).clone());
                     let mut items = match j {
                         JsonValue::Null => Vec::new(),
@@ -5494,7 +5643,7 @@ impl<'a> Executor<'a> {
                             ))
                         }
                     };
-                    items.push((*v).clone());
+                    items.push(v.clone());
                     let out = JsonValue::Arr(items);
                     if json_depth(&out) > MAX_JSON_DEPTH {
                         return Err(format!("frame {pc}: json nesting too deep"));
@@ -5503,22 +5652,22 @@ impl<'a> Executor<'a> {
                 }
                 Op::JsonSet => {
                     let j = as_json(
-                        if take_source.contains(&pc) {
+                        if take_source.as_ref().is_some_and(|set| set.contains(&pc)) {
                             {
-                                if let Ok(v) = peek_slot(&slots, start, f.a, pc) {
+                                if let Ok(v) = peek_slot(slots, start, f.a, pc) {
                                     if last_shares(&self.out.last, v) {
                                         self.out.last = None;
                                     }
                                 }
-                                take_slot(&mut slots, start, f.a, pc)?
+                                take_slot(slots, start, f.a, pc)?
                             }
                         } else {
-                            get(&slots, start, f.a, pc)?
+                            get(slots, start, f.a, pc)?
                         },
                         pc,
                     )?;
-                    let key = as_str(get(&slots, start, f.b, pc)?, pc)?;
-                    let v = as_json(get(&slots, start, f.imm, pc)?, pc)?;
+                    let key = peek_str(slots, start, f.b, pc)?;
+                    let v = peek_json(slots, start, f.imm, pc)?;
                     let j = Arc::try_unwrap(j).unwrap_or_else(|rc| (*rc).clone());
                     let mut pairs = match j {
                         JsonValue::Null => Vec::new(),
@@ -5530,10 +5679,10 @@ impl<'a> Executor<'a> {
                             ))
                         }
                     };
-                    if let Some(slot) = pairs.iter_mut().find(|(k, _)| *k == key) {
-                        slot.1 = (*v).clone();
+                    if let Some(slot) = pairs.iter_mut().find(|(k, _)| k == key) {
+                        slot.1 = v.clone();
                     } else {
-                        pairs.push((key, (*v).clone()));
+                        pairs.push((key.to_owned(), v.clone()));
                     }
                     let out = JsonValue::Obj(pairs);
                     if json_depth(&out) > MAX_JSON_DEPTH {
@@ -5553,7 +5702,7 @@ impl<'a> Executor<'a> {
                     Ok(Value::I64(now.as_millis() as i64))
                 })?,
                 Op::RandomSeed => {
-                    let seed = as_i64(get(&slots, start, f.a, pc)?, pc)?;
+                    let seed = as_i64(get(slots, start, f.a, pc)?, pc)?;
                     let v = self.effect(
                         pc,
                         "random_seed",
@@ -5573,7 +5722,7 @@ impl<'a> Executor<'a> {
                     })?
                 }
                 Op::RandomRange => {
-                    let bound = as_i64(get(&slots, start, f.a, pc)?, pc)?;
+                    let bound = as_i64(get(slots, start, f.a, pc)?, pc)?;
                     self.effect(
                         pc,
                         "random_range",
@@ -5595,7 +5744,7 @@ impl<'a> Executor<'a> {
                     Ok(Value::F64(x as f64 / (1u64 << 53) as f64))
                 })?,
                 Op::FileReadStr => {
-                    let path = as_str(get(&slots, start, f.a, pc)?, pc)?;
+                    let path = as_str(get(slots, start, f.a, pc)?, pc)?;
                     self.effect(pc, "file_read_str", JsonValue::Str(path.clone()), |_| {
                         let meta = std::fs::metadata(&path)
                             .map_err(|e| format!("frame {pc}: file_read_str {path:?}: {e}"))?;
@@ -5610,8 +5759,8 @@ impl<'a> Executor<'a> {
                     })?
                 }
                 Op::FileWriteStr | Op::FileAppendStr => {
-                    let path = as_str(get(&slots, start, f.a, pc)?, pc)?;
-                    let content = as_str(get(&slots, start, f.b, pc)?, pc)?;
+                    let path = as_str(get(slots, start, f.a, pc)?, pc)?;
+                    let content = as_str(get(slots, start, f.b, pc)?, pc)?;
                     let op_name = f.op.name();
                     let input = JsonValue::Obj(vec![
                         ("path".to_string(), JsonValue::Str(path.clone())),
@@ -5634,7 +5783,7 @@ impl<'a> Executor<'a> {
                     })?
                 }
                 Op::FileExists => {
-                    let path = as_str(get(&slots, start, f.a, pc)?, pc)?;
+                    let path = as_str(get(slots, start, f.a, pc)?, pc)?;
                     self.effect(pc, "file_exists", JsonValue::Str(path.clone()), |_| {
                         Ok(Value::Bool(std::path::Path::new(&path).exists()))
                     })?
@@ -5642,30 +5791,30 @@ impl<'a> Executor<'a> {
                 // Phase 4 routing helpers. str_index_of returns the byte
                 // index of the first occurrence, or -1 when absent.
                 Op::StrStartsWith => {
-                    let a = as_str(get(&slots, start, f.a, pc)?, pc)?;
-                    let b = as_str(get(&slots, start, f.b, pc)?, pc)?;
-                    Value::Bool(a.starts_with(&b))
+                    let a = peek_str(slots, start, f.a, pc)?;
+                    let b = peek_str(slots, start, f.b, pc)?;
+                    Value::Bool(a.starts_with(b))
                 }
                 Op::StrEndsWith => {
-                    let a = as_str(get(&slots, start, f.a, pc)?, pc)?;
-                    let b = as_str(get(&slots, start, f.b, pc)?, pc)?;
-                    Value::Bool(a.ends_with(&b))
+                    let a = peek_str(slots, start, f.a, pc)?;
+                    let b = peek_str(slots, start, f.b, pc)?;
+                    Value::Bool(a.ends_with(b))
                 }
                 Op::StrIndexOf => {
-                    let a = as_str(get(&slots, start, f.a, pc)?, pc)?;
-                    let b = as_str(get(&slots, start, f.b, pc)?, pc)?;
-                    Value::I64(a.find(&b).map(|i| i as i64).unwrap_or(-1))
+                    let a = peek_str(slots, start, f.a, pc)?;
+                    let b = peek_str(slots, start, f.b, pc)?;
+                    Value::I64(a.find(b).map(|i| i as i64).unwrap_or(-1))
                 }
                 Op::JsonValid => {
-                    let s = as_str(get(&slots, start, f.a, pc)?, pc)?;
-                    Value::Bool(parse_json(&s).is_ok())
+                    let s = peek_str(slots, start, f.a, pc)?;
+                    Value::Bool(parse_json(s).is_ok())
                 }
                 // Phase 7: closures / globals / result / FFI.
                 Op::ClosureNew => {
                     let captures: Vec<Value> = if f.a < 0 {
                         Vec::new()
                     } else {
-                        match get(&slots, start, f.a, pc)? {
+                        match get(slots, start, f.a, pc)? {
                             Value::Args(list) => list,
                             other => {
                                 return Err(format!(
@@ -5685,8 +5834,8 @@ impl<'a> Executor<'a> {
                     .cloned()
                     .ok_or_else(|| format!("frame {pc}: capture {} not supplied", f.imm))?,
                 Op::CallClosure => {
-                    let (func, captured) = match get(&slots, start, f.a, pc)? {
-                        Value::Closure { func, captures } => (func, captures),
+                    let (func, captured) = match peek_slot(slots, start, f.a, pc)? {
+                        Value::Closure { func, captures } => (*func, captures.as_slice()),
                         other => {
                             return Err(format!(
                                 "frame {pc}: call_closure needs a closure, got {}",
@@ -5694,7 +5843,7 @@ impl<'a> Executor<'a> {
                             ))
                         }
                     };
-                    let arg = as_i64(get(&slots, start, f.b, pc)?, pc)?;
+                    let arg = peek_i64(slots, start, f.b, pc)?;
                     let callee = prog.functions.get(func).ok_or_else(|| {
                         format!("frame {pc}: closure target {func} out of bounds")
                     })?;
@@ -5719,7 +5868,7 @@ impl<'a> Executor<'a> {
                         entry,
                         entry + len,
                         &[Value::I64(arg)],
-                        &captured,
+                        captured,
                         depth + 1,
                     )? {
                         Some(v) => v,
@@ -5736,7 +5885,7 @@ impl<'a> Executor<'a> {
                     .cloned()
                     .ok_or_else(|| format!("frame {pc}: global {} out of bounds", f.imm))?,
                 Op::GlobalSet => {
-                    let v = get(&slots, start, f.a, pc)?;
+                    let v = get(slots, start, f.a, pc)?;
                     let slot = self
                         .globals
                         .get_mut(f.imm as usize)
@@ -5744,9 +5893,9 @@ impl<'a> Executor<'a> {
                     *slot = v.clone();
                     v
                 }
-                Op::ResultOk => Value::ResultI64(Ok(as_i64(get(&slots, start, f.a, pc)?, pc)?)),
-                Op::ResultErr => Value::ResultI64(Err(as_str(get(&slots, start, f.a, pc)?, pc)?)),
-                Op::ResultIsOk => match get(&slots, start, f.a, pc)? {
+                Op::ResultOk => Value::ResultI64(Ok(as_i64(get(slots, start, f.a, pc)?, pc)?)),
+                Op::ResultErr => Value::ResultI64(Err(as_str(get(slots, start, f.a, pc)?, pc)?)),
+                Op::ResultIsOk => match get(slots, start, f.a, pc)? {
                     Value::ResultI64(r) => Value::Bool(r.is_ok()),
                     other => {
                         return Err(format!(
@@ -5755,7 +5904,7 @@ impl<'a> Executor<'a> {
                         ))
                     }
                 },
-                Op::ResultUnwrap => match get(&slots, start, f.a, pc)? {
+                Op::ResultUnwrap => match get(slots, start, f.a, pc)? {
                     Value::ResultI64(Ok(v)) => Value::I64(v),
                     Value::ResultI64(Err(msg)) => {
                         return Err(format!("frame {pc}: result_unwrap on Err: {msg}"))
@@ -5767,7 +5916,7 @@ impl<'a> Executor<'a> {
                         ))
                     }
                 },
-                Op::ResultTry => match get(&slots, start, f.a, pc)? {
+                Op::ResultTry => match get(slots, start, f.a, pc)? {
                     Value::ResultI64(Ok(v)) => Value::I64(v),
                     // Propagate: return the Err from the enclosing
                     // function immediately (verifier proved it returns
@@ -5783,8 +5932,8 @@ impl<'a> Executor<'a> {
                     }
                 },
                 Op::ResultUnwrapOr => {
-                    let default = as_i64(get(&slots, start, f.b, pc)?, pc)?;
-                    match get(&slots, start, f.a, pc)? {
+                    let default = as_i64(get(slots, start, f.b, pc)?, pc)?;
+                    match get(slots, start, f.a, pc)? {
                         Value::ResultI64(Ok(v)) => Value::I64(v),
                         Value::ResultI64(Err(_)) => Value::I64(default),
                         other => {
@@ -5795,7 +5944,7 @@ impl<'a> Executor<'a> {
                         }
                     }
                 }
-                Op::ResultErrMsg => match get(&slots, start, f.a, pc)? {
+                Op::ResultErrMsg => match get(slots, start, f.a, pc)? {
                     Value::ResultI64(Ok(_)) => Value::Str(String::new()),
                     Value::ResultI64(Err(msg)) => Value::Str(msg),
                     other => {
@@ -5810,7 +5959,7 @@ impl<'a> Executor<'a> {
                     let args: Vec<Value> = if f.a < 0 {
                         Vec::new()
                     } else {
-                        match get(&slots, start, f.a, pc)? {
+                        match get(slots, start, f.a, pc)? {
                             Value::Args(list) => list,
                             other => {
                                 return Err(format!(
@@ -5834,14 +5983,14 @@ impl<'a> Executor<'a> {
                 // 1.0.7 SQLite stdlib. Replay returns the recorded
                 // result without touching any database file.
                 Op::SqliteOpen => {
-                    let path = as_str(get(&slots, start, f.a, pc)?, pc)?;
+                    let path = as_str(get(slots, start, f.a, pc)?, pc)?;
                     self.effect(pc, "sqlite_open", JsonValue::Str(path.clone()), |_| {
                         sqlite_open(&path, pc).map(Value::I64)
                     })?
                 }
                 Op::SqliteExec => {
-                    let handle = as_i64(get(&slots, start, f.a, pc)?, pc)?;
-                    let sql = as_str(get(&slots, start, f.b, pc)?, pc)?;
+                    let handle = as_i64(get(slots, start, f.a, pc)?, pc)?;
+                    let sql = as_str(get(slots, start, f.b, pc)?, pc)?;
                     let input = JsonValue::Obj(vec![
                         ("handle".to_string(), JsonValue::Num(handle as f64)),
                         ("sql".to_string(), JsonValue::Str(sql.clone())),
@@ -5851,8 +6000,8 @@ impl<'a> Executor<'a> {
                     })?
                 }
                 Op::SqliteQuery => {
-                    let handle = as_i64(get(&slots, start, f.a, pc)?, pc)?;
-                    let sql = as_str(get(&slots, start, f.b, pc)?, pc)?;
+                    let handle = as_i64(get(slots, start, f.a, pc)?, pc)?;
+                    let sql = as_str(get(slots, start, f.b, pc)?, pc)?;
                     let input = JsonValue::Obj(vec![
                         ("handle".to_string(), JsonValue::Num(handle as f64)),
                         ("sql".to_string(), JsonValue::Str(sql.clone())),
@@ -5862,13 +6011,13 @@ impl<'a> Executor<'a> {
                     })?
                 }
                 Op::SqliteClose => {
-                    let handle = as_i64(get(&slots, start, f.a, pc)?, pc)?;
+                    let handle = as_i64(get(slots, start, f.a, pc)?, pc)?;
                     self.effect(pc, "sqlite_close", JsonValue::Num(handle as f64), |_| {
                         sqlite_close(handle, pc).map(Value::Bool)
                     })?
                 }
             };
-            self.out.last = Some(value.clone());
+            self.last_deferred = Some((segment_id, pc));
             slots[pc - start] = Some(value);
             pc = next;
         }
@@ -6040,9 +6189,11 @@ fn ffi_call(_spec: &FfiSpec, _args: &[Value], pc: usize) -> Result<Value, String
     ))
 }
 
-/// SQLite stdlib (1.0.7), gated by the `db` capability. Uses the
-/// system `libsqlite3` through dlopen/dlsym, exactly like FFI, so
-/// there is no bundled copy and no external crate. Handles are
+/// SQLite stdlib (1.0.7; Windows interpreter support 1.0.14),
+/// gated by the `db` capability. Uses the system `libsqlite3`
+/// through dlopen/dlsym on Unix and LoadLibraryA/GetProcAddress
+/// on Windows, exactly like FFI, so there is no bundled copy and
+/// no external crate. Handles are
 /// opaque i64 indexes into a process-wide table (never raw
 /// pointers), so a Pmd program cannot forge a database pointer.
 /// `sqlite_query` returns rows as a JSON array of objects
@@ -6051,18 +6202,23 @@ fn ffi_call(_spec: &FfiSpec, _args: &[Value], pc: usize) -> Result<Value, String
 /// prefixed `blob:`). Library names tried, in order:
 /// libsqlite3.so.0, libsqlite3.so, libsqlite3.dylib,
 /// /usr/lib/libsqlite3.dylib, winsqlite3.dll, sqlite3.dll.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod sqlite {
     use std::collections::HashMap;
-    #[cfg(unix)]
-    use std::ffi::CStr;
-    use std::ffi::{c_char, c_void, CString};
+    use std::ffi::{c_char, c_void, CStr, CString};
     use std::sync::{Mutex, OnceLock};
 
+    #[cfg(unix)]
     extern "C" {
         fn dlopen(filename: *const c_char, flag: i32) -> *mut c_void;
         fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     }
+    #[cfg(windows)]
+    extern "system" {
+        fn LoadLibraryA(filename: *const c_char) -> *mut c_void;
+        fn GetProcAddress(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+    #[cfg(unix)]
     const RTLD_NOW: i32 = 2;
 
     pub struct Api {
@@ -6102,16 +6258,29 @@ mod sqlite {
     pub fn api(pc: usize) -> Result<&'static Api, String> {
         static API: OnceLock<Option<Api>> = OnceLock::new();
         let api = API.get_or_init(|| unsafe {
+            #[cfg(unix)]
             let names = [
                 "libsqlite3.so.0",
                 "libsqlite3.so",
                 "libsqlite3.dylib",
                 "/usr/lib/libsqlite3.dylib",
             ];
+            // winsqlite3.dll ships with Windows 10/11; a bare
+            // sqlite3.dll next to the executable / on PATH is the
+            // usual user-installed fallback (1.0.14).
+            #[cfg(windows)]
+            let names = ["winsqlite3.dll", "sqlite3.dll"];
             let mut handle: *mut c_void = std::ptr::null_mut();
             for name in names {
                 if let Ok(cs) = CString::new(name) {
-                    handle = dlopen(cs.as_ptr(), RTLD_NOW);
+                    #[cfg(unix)]
+                    {
+                        handle = dlopen(cs.as_ptr(), RTLD_NOW);
+                    }
+                    #[cfg(windows)]
+                    {
+                        handle = LoadLibraryA(cs.as_ptr());
+                    }
                     if !handle.is_null() {
                         break;
                     }
@@ -6123,7 +6292,10 @@ mod sqlite {
             macro_rules! sym {
                 ($name:literal) => {{
                     let cs = CString::new($name).unwrap();
+                    #[cfg(unix)]
                     let addr = dlsym(handle, cs.as_ptr());
+                    #[cfg(windows)]
+                    let addr = GetProcAddress(handle, cs.as_ptr());
                     if addr.is_null() {
                         return None;
                     }
@@ -6152,10 +6324,11 @@ mod sqlite {
             })
         });
         api.as_ref().ok_or_else(|| {
-            format!(
-                "frame {pc}: sqlite: system libsqlite3 not found \
-                 (tried libsqlite3.so.0, libsqlite3.so, libsqlite3.dylib)"
-            )
+            #[cfg(windows)]
+            let tried = "winsqlite3.dll, sqlite3.dll";
+            #[cfg(unix)]
+            let tried = "libsqlite3.so.0, libsqlite3.so, libsqlite3.dylib";
+            format!("frame {pc}: sqlite: system libsqlite3 not found (tried {tried})")
         })
     }
 
@@ -6176,7 +6349,7 @@ mod sqlite {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn sqlite_db(handle: i64, pc: usize) -> Result<*mut std::ffi::c_void, String> {
     sqlite::table()
         .lock()
@@ -6186,7 +6359,7 @@ fn sqlite_db(handle: i64, pc: usize) -> Result<*mut std::ffi::c_void, String> {
         .ok_or_else(|| format!("frame {pc}: sqlite: handle {handle} is not open"))
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn sqlite_open(path: &str, pc: usize) -> Result<i64, String> {
     use std::ffi::{c_void, CString};
     let api = sqlite::api(pc)?;
@@ -6216,7 +6389,7 @@ fn sqlite_open(path: &str, pc: usize) -> Result<i64, String> {
     Ok(handle)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn sqlite_exec(handle: i64, sql: &str, pc: usize) -> Result<i64, String> {
     use std::ffi::{c_char, CString};
     let api = sqlite::api(pc)?;
@@ -6249,7 +6422,7 @@ fn sqlite_exec(handle: i64, sql: &str, pc: usize) -> Result<i64, String> {
     Ok(unsafe { (api.changes)(db) } as i64)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn sqlite_query(handle: i64, sql: &str, pc: usize) -> Result<String, String> {
     use std::ffi::{c_void, CStr, CString};
     let api = sqlite::api(pc)?;
@@ -6339,7 +6512,7 @@ fn sqlite_query(handle: i64, sql: &str, pc: usize) -> Result<String, String> {
     Ok(out)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn sqlite_close(handle: i64, pc: usize) -> Result<bool, String> {
     let api = sqlite::api(pc)?;
     let db = sqlite::table().lock().unwrap().remove(&handle);
@@ -6360,28 +6533,32 @@ fn sqlite_close(handle: i64, pc: usize) -> Result<bool, String> {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn sqlite_open(_path: &str, pc: usize) -> Result<i64, String> {
     Err(format!(
-        "frame {pc}: sqlite is only supported on Unix-like platforms in this build"
+        "frame {pc}: sqlite: system libsqlite3 not found \
+         (unsupported platform in this build)"
     ))
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn sqlite_exec(_handle: i64, _sql: &str, pc: usize) -> Result<i64, String> {
     Err(format!(
-        "frame {pc}: sqlite is only supported on Unix-like platforms in this build"
+        "frame {pc}: sqlite: system libsqlite3 not found \
+         (unsupported platform in this build)"
     ))
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn sqlite_query(_handle: i64, _sql: &str, pc: usize) -> Result<String, String> {
     Err(format!(
-        "frame {pc}: sqlite is only supported on Unix-like platforms in this build"
+        "frame {pc}: sqlite: system libsqlite3 not found \
+         (unsupported platform in this build)"
     ))
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn sqlite_close(_handle: i64, pc: usize) -> Result<bool, String> {
     Err(format!(
-        "frame {pc}: sqlite is only supported on Unix-like platforms in this build"
+        "frame {pc}: sqlite: system libsqlite3 not found \
+         (unsupported platform in this build)"
     ))
 }
 
@@ -6399,18 +6576,7 @@ pub fn run(prog: &Program) -> Result<RunOutput, String> {
             .name("pmd-interpreter".to_string())
             .stack_size(256 * 1024 * 1024)
             .spawn_scoped(scope, || {
-                let mut exec = Executor {
-                    prog,
-                    out: RunOutput::default(),
-                    steps: 0,
-                    calls: 0,
-                    rng_state: 0,
-                    globals: prog.global_inits(),
-                    debug_hook: None,
-                    call_stack: Vec::new(),
-                    effects: EffectMode::Live,
-                    take_cache: HashMap::new(),
-                };
+                let mut exec = Executor::new(prog, EffectMode::Live, None);
                 exec.exec_segment(prog.main_entry, prog.frames.len(), &[], &[], 0)?;
                 Ok(exec.out)
             })
@@ -6432,18 +6598,7 @@ pub fn run_with_debug_hook(prog: &Program, hook: DebugHook) -> Result<RunOutput,
             .name("pmd-debugger".to_string())
             .stack_size(256 * 1024 * 1024)
             .spawn_scoped(scope, move || {
-                let mut exec = Executor {
-                    prog,
-                    out: RunOutput::default(),
-                    steps: 0,
-                    calls: 0,
-                    rng_state: 0,
-                    globals: prog.global_inits(),
-                    debug_hook: Some(hook),
-                    call_stack: Vec::new(),
-                    effects: EffectMode::Live,
-                    take_cache: HashMap::new(),
-                };
+                let mut exec = Executor::new(prog, EffectMode::Live, Some(hook));
                 exec.exec_segment(prog.main_entry, prog.frames.len(), &[], &[], 0)?;
                 Ok(exec.out)
             })
@@ -6505,18 +6660,7 @@ pub fn call_function(
             .name("pmd-call".to_string())
             .stack_size(256 * 1024 * 1024)
             .spawn_scoped(scope, || {
-                let mut exec = Executor {
-                    prog,
-                    out: RunOutput::default(),
-                    steps: 0,
-                    calls: 0,
-                    rng_state: 0,
-                    globals: prog.global_inits(),
-                    debug_hook: None,
-                    call_stack: Vec::new(),
-                    effects: EffectMode::Live,
-                    take_cache: HashMap::new(),
-                };
+                let mut exec = Executor::new(prog, EffectMode::Live, None);
                 let value = exec
                     .exec_segment(entry, entry + len, args, &[], 0)?
                     .ok_or_else(|| format!("function {name} ended without a return"))?;
@@ -6567,18 +6711,7 @@ pub(crate) fn call_function_direct(
         }
     }
     let (entry, len) = (func.entry as usize, func.len as usize);
-    let mut exec = Executor {
-        prog,
-        out: RunOutput::default(),
-        steps: 0,
-        calls: 0,
-        rng_state: 0,
-        globals: prog.global_inits(),
-        debug_hook: None,
-        call_stack: Vec::new(),
-        effects: EffectMode::Live,
-        take_cache: HashMap::new(),
-    };
+    let mut exec = Executor::new(prog, EffectMode::Live, None);
     let value = exec
         .exec_segment(entry, entry + len, args, &[], 0)?
         .ok_or_else(|| format!("function {name} ended without a return"))?;
@@ -6609,18 +6742,7 @@ fn execute_with_effects(
             .name("pmd-record-replay".to_string())
             .stack_size(256 * 1024 * 1024)
             .spawn_scoped(scope, move || {
-                let mut exec = Executor {
-                    prog,
-                    out: RunOutput::default(),
-                    steps: 0,
-                    calls: 0,
-                    rng_state: 0,
-                    globals: prog.global_inits(),
-                    debug_hook: None,
-                    call_stack: Vec::new(),
-                    effects: mode,
-                    take_cache: HashMap::new(),
-                };
+                let mut exec = Executor::new(prog, mode, None);
                 let outcome = exec.exec_segment(entry, entry + len, &args, &[], 0);
                 let finish = exec.finish_replay();
                 let (last, mut error) = match outcome {

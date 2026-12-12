@@ -56,7 +56,7 @@ cargo build --release
 
 ## Trạng thái
 
-Phiên bản 1.0.13 (Giai đoạn 9). Đặc tả đầy đủ ở SPEC.md (tiếng Anh); trang này là bản tóm tắt.
+Phiên bản 1.0.14 (Giai đoạn 9). Đặc tả đầy đủ ở SPEC.md (tiếng Anh); trang này là bản tóm tắt.
 
 ## Giới hạn đã biết
 
@@ -71,3 +71,7 @@ Pmd hướng tới phân khúc AI-native secure execution runtime: con người 
 ## Proof pack (1.0.13)
 
 `docs/PROOF_PACK.md` ghi quy trình kiểm chứng tái lập: build từ mã nguồn sạch, website do Pmd phục vụ, API Pmd + SQLite (`examples/proof_pack/`), benchmark tải HTTP thật (`benchmarks/proof_pack.py`, 2000 request, đồng thời 16, 0 lỗi ghi nhận 2026-12-12 trên VM dùng chung).
+
+## Sửa Windows, `.well-known` và hiệu năng (1.0.14)
+
+Trình ghi PE cho Windows nay phát byte SIB cho các biến cục bộ `[rsp+disp]` trong helper `write_all` (thiếu nó, displacement bị giải mã thành SIB sai), test giai thừa của tập con lõi định nghĩa `%one` trước lệnh nhảy và khẳng định output của interpreter trên mọi host, và interpreter nạp SQLite trên Windows qua `LoadLibraryA` (`winsqlite3.dll`, rồi `sqlite3.dll`; thiếu thư viện vẫn là lỗi có tên `libsqlite3 not found`). `pmd serve` phục vụ segment đầu tiên đúng bằng `.well-known` (ví dụ `/.well-known/mcp.json`); mọi dot-segment khác vẫn 403. Interpreter không còn cấp phát tên segment/mục call-stack hay buffer slot cho mỗi lần gọi, tra cache dead-source theo segment, và peek operand chuỗi/JSON/vector thay vì clone; code native x86_64 bỏ qua việc materialize các `const_i64` mà mọi lần dùng đều gấp thành immediate và cache con trỏ danh sách tham số trong rax qua `arg`/`arg_push`/`call`. Định dạng nhị phân 1.2, 116 opcode, 16 tool MCP không đổi. Việc chạy native trên Windows vẫn cần job CI windows-2025 xác nhận.

@@ -1,4 +1,5 @@
-# SQLite stdlib (1.0.7): system libsqlite3, capability `db`.
+# SQLite stdlib (1.0.7): system libsqlite3, capability `db`
+# (Windows interpreter: winsqlite3.dll / sqlite3.dll).
 # sqlite_open returns an opaque i64 handle; sqlite_exec returns the
 # number of changed rows; sqlite_query returns rows as a JSON array
 # of objects; sqlite_close returns true.

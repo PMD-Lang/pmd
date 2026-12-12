@@ -56,10 +56,18 @@ fn start_example_server() -> Fixture {
     std::fs::write(public.join("note.txt"), "plain text").unwrap();
     std::fs::write(public.join("404.html"), "<h1>custom 404</h1>").unwrap();
     std::fs::write(public.join(".env"), "SECRET=dotfile").unwrap();
+    std::fs::create_dir_all(public.join(".well-known")).unwrap();
+    std::fs::write(public.join(".well-known/mcp.json"), "{\"mcpServers\":{}}").unwrap();
+    std::fs::write(public.join(".well-known/.env"), "SECRET=wellknown").unwrap();
+    std::fs::create_dir_all(public.join("sub/.well-known")).unwrap();
+    std::fs::write(public.join("sub/.well-known/mcp.json"), "SECRET=nested").unwrap();
     std::fs::write(public.join("sub/index.html"), "<h1>sub</h1>").unwrap();
     std::fs::write(root.join("secret.txt"), "SECRET=outside").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(root.join("secret.txt"), public.join("link.txt")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("secret.txt"), public.join(".well-known/link.txt"))
+        .unwrap();
 
     let handler_src = std::fs::read_to_string(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/web_server/src/main.pds"),
@@ -303,6 +311,42 @@ fn traversal_and_dotfiles_are_blocked() {
         let resp = get(addr, "/link.txt");
         assert_eq!(resp.status, 403);
         assert!(!resp.body_text().contains("SECRET"));
+    }
+}
+
+#[test]
+fn well_known_first_segment_is_served() {
+    // 1.0.14: exactly `.well-known` as the first segment is the
+    // one dot-segment exception (MCP discovery etc.); every other
+    // dot-segment stays 403, including inside `.well-known/`.
+    let fx = start_example_server();
+    let addr = fx.addr();
+    let mcp = get(addr, "/.well-known/mcp.json");
+    assert_eq!(mcp.status, 200);
+    assert_eq!(
+        mcp.header("content-type"),
+        Some("application/json; charset=utf-8")
+    );
+    assert!(mcp.body_text().contains("mcpServers"));
+    // The /static/ alias maps onto the same docroot file.
+    assert_eq!(get(addr, "/static/.well-known/mcp.json").status, 200);
+    #[cfg(unix)]
+    {
+        // Symlink escape through .well-known is still blocked.
+        let resp = get(addr, "/.well-known/link.txt");
+        assert_eq!(resp.status, 403);
+        assert!(!resp.body_text().contains("SECRET"));
+    }
+    for path in [
+        "/.well-known/.env",
+        "/.well-known/../.env",
+        "/.well-knownx/mcp.json",
+        "/sub/.well-known/mcp.json",
+        "/.env",
+    ] {
+        let resp = get(addr, path);
+        assert_eq!(resp.status, 403, "{path}");
+        assert!(!resp.body_text().contains("SECRET"), "{path}");
     }
 }
 

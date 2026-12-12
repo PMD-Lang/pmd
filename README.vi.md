@@ -21,11 +21,11 @@ binary native độc lập, nhỏ gọn — không cần LLVM, không cần link
 - Website: <https://pmdlang.com>
 - Mã nguồn: <https://github.com/PMD-Lang/pmd>
 - Liên hệ: <thuong@pmdlang.com>
-- Bản phát hành hiện tại: **Pmd 1.0.13**
+- Bản phát hành hiện tại: **Pmd 1.0.14**
 - Giấy phép: **MIT OR Apache-2.0**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.13](https://img.shields.io/badge/Version-1.0.13-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.14](https://img.shields.io/badge/Version-1.0.14-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -280,7 +280,7 @@ binary toolchain `pmd` là 3,131,864 B; build sạch toolchain
 
 ## Cài đặt
 
-> **Trạng thái:** Pmd 1.0.13 là bản phát hành ổn định hiện tại. Pmd **chưa
+> **Trạng thái:** Pmd 1.0.14 là bản phát hành ổn định hiện tại. Pmd **chưa
 > có trong kho gói Ubuntu chính thức** — `sudo apt install pmd` hiện chưa
 > dùng được. Các đường hỗ trợ là gói `.deb`, tarball phát hành, script cài
 > đặt, hoặc build từ mã nguồn bằng Cargo. Kho APT riêng và, dài hạn, đưa
@@ -290,12 +290,12 @@ binary toolchain `pmd` là 3,131,864 B; build sạch toolchain
 
 ### Ubuntu / Debian (gói `.deb`)
 
-Tải `pmd_1.0.13_amd64.deb` từ trang phát hành tại
+Tải `pmd_1.0.14_amd64.deb` từ trang phát hành tại
 <https://github.com/PMD-Lang/pmd/releases> (hoặc từ <https://pmdlang.com>),
 rồi cài bằng APT để phụ thuộc được xử lý tự động:
 
 ```bash
-sudo apt install ./pmd_1.0.13_amd64.deb
+sudo apt install ./pmd_1.0.14_amd64.deb
 pmd --version
 ```
 
@@ -305,14 +305,14 @@ việc hoặc VPS.
 ### Tarball Linux
 
 Tarball phát hành có cho `x86_64` và `AArch64`
-(`pmd-1.0.13-linux-x86_64.tar.gz`, `pmd-1.0.13-linux-aarch64.tar.gz`), kèm
+(`pmd-1.0.14-linux-x86_64.tar.gz`, `pmd-1.0.14-linux-aarch64.tar.gz`), kèm
 `SHA256SUMS` để kiểm tra. Archive giải nén thành thư mục con
-`pmd-1.0.13-linux-x86_64/` chứa binary `pmd`, các file giấy phép và script
+`pmd-1.0.14-linux-x86_64/` chứa binary `pmd`, các file giấy phép và script
 cài đặt:
 
 ```bash
-tar -xzf pmd-1.0.13-linux-x86_64.tar.gz
-cd pmd-1.0.13-linux-x86_64
+tar -xzf pmd-1.0.14-linux-x86_64.tar.gz
+cd pmd-1.0.14-linux-x86_64
 ./install.sh            # mặc định cài vào ~/.local
 pmd --version
 ```
@@ -324,8 +324,8 @@ hoặc tải archive phát hành phù hợp từ GitHub Releases:
 
 ```bash
 ./install.sh                          # từ thư mục này / tarball
-PMD_DOWNLOAD=1 ./install.sh           # tải Pmd 1.0.13 từ GitHub
-PMD_VERSION=1.0.13 PMD_DOWNLOAD=1 ./install.sh ~/.local
+PMD_DOWNLOAD=1 ./install.sh           # tải Pmd 1.0.14 từ GitHub
+PMD_VERSION=1.0.14 PMD_DOWNLOAD=1 ./install.sh ~/.local
 ```
 
 Script nằm ở [`install.sh`](./install.sh) trong repo; hãy đọc trước khi
@@ -341,7 +341,7 @@ git clone https://github.com/PMD-Lang/pmd.git
 cd pmd
 cargo build --release
 ./target/release/pmd --version
-# pmd 1.0.13
+# pmd 1.0.14
 ```
 
 Build chính Pmd chỉ cần Cargo — không có crate ngoài nào. Cài binary vào
@@ -449,7 +449,9 @@ File tĩnh được phục vụ từ thư mục gốc tài liệu (`public/` m�
 bằng `--docroot <path>`) với `Content-Type` đúng theo đuôi file; đường dẫn
 không tồn tại trả `404.html` đã tạo sẵn (JSON dưới `/api/`), `HEAD` trả
 header không body, method không hỗ trợ trả `405`, và các nỗ lực vượt thư
-mục, dotfile, thoát qua symlink đều bị chặn.
+mục, dotfile, thoát qua symlink đều bị chặn (segment đầu tiên đúng
+bằng `.well-known` thì được phục vụ, ví dụ `/.well-known/mcp.json`;
+dotfile bên trong nó vẫn bị chặn).
 
 **Triển khai trên VPS:** sao chép dự án lên máy chủ, cài Pmd (gói `.deb`
 hoặc tarball ở trên), và chạy `pmd serve` dưới systemd, thường đứng sau
@@ -559,7 +561,7 @@ giới bên ngoài đều đứng sau quyền capability của nó:
 | Thời gian và ngẫu nhiên | Mili giây kỷ nguyên Unix (`clock`); PRNG SplitMix64 có hạt giống (`random`) |
 | Mạng | Runtime máy chủ TCP sau `net` (Pmd Web) |
 | FFI | Gọi C-ABI theo capability (`ffi`) vào thư viện dùng chung |
-| SQLite | `sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close` (`db`), `libsqlite3` hệ thống qua dlopen |
+| SQLite | `sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close` (`db`), `libsqlite3` hệ thống qua dlopen (Windows: `winsqlite3.dll`/`sqlite3.dll` qua LoadLibraryA) |
 
 Các dự án ví dụ trong [`examples/`](./examples/) luyện từng lĩnh vực:
 hello, hàm, closure, chuỗi, mảng, JSON, file I/O, FFI, gói, registry, web
@@ -645,10 +647,10 @@ Hướng dẫn cloud nằm trên website tại <https://pmdlang.com/cloud/>.
 
 ## Trạng thái dự án và lộ trình
 
-Pmd 1.0.13 là bản phát hành ổn định hiện tại: ngôn ngữ, bộ kiểm chứng,
+Pmd 1.0.14 là bản phát hành ổn định hiện tại: ngôn ngữ, bộ kiểm chứng,
 trình biên dịch native, framework web, runtime Lambda, quản lý gói, máy
 chủ MCP/LSP, trình định dạng và debugger đều hoàn chỉnh và đã kiểm tra —
-169 test, với CI chạy định dạng, clippy, toàn bộ bộ test và kiểm tra build
+191 test (Linux), với CI chạy định dạng, clippy, toàn bộ bộ test và kiểm tra build
 AArch64 ở mỗi lần push. Gói phát hành (`.deb`, tarball `x86_64` và
 `AArch64`, `SHA256SUMS`) được xuất bản trên GitHub Releases, và website
 chính thức <https://pmdlang.com> đang hoạt động. Các giới hạn đã biết được
@@ -699,6 +701,7 @@ liệu trích dẫn nằm trong [`CITATION.cff`](./CITATION.cff).
 
 | Phiên bản | Điểm nổi bật |
 |---|---|
+| 1.0.14 | Sửa Windows (mã hóa SIB cho PE, SQLite qua winsqlite3.dll), phục vụ tĩnh `.well-known`, hiệu năng interpreter/native. |
 | 1.0.13 | Proof pack: build từ mã nguồn sạch, website do Pmd phục vụ, API Pmd + SQLite, benchmark tải HTTP đã ghi lại; sửa CI macOS/Windows. |
 | 1.0.12 | Hiệu năng native: codegen x86_64 và inline thao tác chuỗi/JSON; fib, chuỗi, JSON và mảng nhỏ đều nhanh hơn trong cùng phiên đo. |
 | 1.0.11 | Bộ benchmark cho AI agent (50 tác vụ), benchmark vector công bằng và tài liệu định vị. |

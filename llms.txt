@@ -1,6 +1,6 @@
 # Pmd
 
-> Pmd (`.pd`) 1.0.13 is a general-purpose programming language designed
+> Pmd (`.pd`) 1.0.14 is a general-purpose programming language designed
 > for AI agents to write software in. Programs are fixed 16-byte
 > (128-bit) binary instruction frames in SSA form — 116 opcodes, typed
 > lanes, declared capabilities, bounded recursion — verified in a
@@ -14,7 +14,7 @@
 - Source: https://github.com/PMD-Lang/pmd
 - Contact: thuong@pmdlang.com
 - License: MIT OR Apache-2.0
-- Current release: Pmd 1.0.13
+- Current release: Pmd 1.0.14
 
 ## Performance (1.0.6 benchmarks)
 
@@ -101,7 +101,7 @@ Pmd `/api/hello` 4964 req/s vs Go `net/http` 4893 (`/health`
   arrays, JSON (parse/stringify/get/set), file I/O, time, seeded
   random, vector dataflow over arenas, capability-gated C-ABI FFI,
   and SQLite (`sqlite_open`/`sqlite_exec`/`sqlite_query`/
-  `sqlite_close`, cap `db`, system `libsqlite3` via dlopen).
+  `sqlite_close`, cap `db`, system `libsqlite3` via dlopen (Windows: winsqlite3.dll/sqlite3.dll via LoadLibraryA)).
 
 ## Example
 

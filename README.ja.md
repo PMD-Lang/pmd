@@ -13,7 +13,7 @@
 **Pmd は、AI エージェントが書き、検証し、実行するために設計されたバイナリプログラミング言語です。** プログラムは固定 16 バイトの命令フレームのグラフです。静的検証器が実行前に構造、境界、型、呼び出し制限、能力の許可を検査し、シンボリックアセンブリ形式（`.pds`）により人間にもエージェントにも読みやすくなっています。
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.13](https://img.shields.io/badge/Version-1.0.13-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.14](https://img.shields.io/badge/Version-1.0.14-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -43,6 +43,7 @@
 
 | バージョン | 主な変更点 |
 |---|---|
+| 1.0.14 | Windows 修正（PE の SIB エンコーディング、winsqlite3.dll 経由の SQLite）、`.well-known` 静的配信、インタープリタ/ネイティブ性能。 |
 | 1.0.13 | プルーフパック：クリーンソースからのビルド、Pmd による Web サイト配信、Pmd + SQLite API、記録済み HTTP 負荷テスト；macOS/Windows CI 修正。 |
 | 1.0.12 | ネイティブ性能：x86_64 コード生成と文字列/JSON 操作のインライン化。同一セッション測定で fib、文字列、JSON、小配列がすべて高速化。 |
 | 1.0.11 | AI エージェント用ベンチマークハーネス（50 タスク）、公平な vector ベンチマーク、ポジショニング文書。 |
@@ -59,7 +60,7 @@
 
 ## インストール
 
-[GitHub Releases](https://github.com/PMD-Lang/pmd/releases) から Pmd 1.0.13 をダウンロードしてください。Linux x86_64 / AArch64 向け tarball と Debian パッケージがあり、`SHA256SUMS` で検証できます。
+[GitHub Releases](https://github.com/PMD-Lang/pmd/releases) から Pmd 1.0.14 をダウンロードしてください。Linux x86_64 / AArch64 向け tarball と Debian パッケージがあり、`SHA256SUMS` で検証できます。
 
 ```sh
 ./install.sh
@@ -69,6 +70,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-現在の安定版は 1.0.13 です。完全な仕様は [SPEC.md](SPEC.md)（英語）をご覧ください。本ページは要約です。
+現在の安定版は 1.0.14 です。完全な仕様は [SPEC.md](SPEC.md)（英語）をご覧ください。本ページは要約です。
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

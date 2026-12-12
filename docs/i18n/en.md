@@ -56,7 +56,7 @@ cargo build --release
 
 ## Status
 
-Version 1.0.13 (Phase 9). The full specification is SPEC.md (English); this page is a summary.
+Version 1.0.14 (Phase 9). The full specification is SPEC.md (English); this page is a summary.
 
 ## Known limits
 
@@ -71,3 +71,7 @@ Pmd targets the AI-native secure execution runtime segment: humans set requireme
 ## Proof pack (1.0.13)
 
 `docs/PROOF_PACK.md` records the reproducible end-to-end check: clean-source build, website served by Pmd, a Pmd + SQLite API (`examples/proof_pack/`), and a real HTTP load test (`benchmarks/proof_pack.py`, 2000 requests at concurrency 16, zero errors recorded 2026-12-12 on a shared VM).
+
+## Windows fixes, `.well-known`, and performance (1.0.14)
+
+The Windows PE writer now emits the SIB byte for `[rsp+disp]` locals in its `write_all` helper (without it the displacement decoded as a bogus SIB), the core-subset factorial test defines `%one` before the jump and asserts interpreter output on every host, and the interpreter loads SQLite on Windows via `LoadLibraryA` (`winsqlite3.dll`, then `sqlite3.dll`; a missing library is still the named `libsqlite3 not found` error). `pmd serve` serves a first path segment of exactly `.well-known` (e.g. `/.well-known/mcp.json`); all other dot-segments stay 403. The interpreter no longer allocates a segment name/call-stack entry or slot buffer per call, indexes its dead-source cache by segment, and peeks string/JSON/vector operands instead of cloning them; x86_64 native code skips materializing `const_i64` values whose uses all fold into immediates and caches argument-list pointers in rax through `arg`/`arg_push`/`call`. Binary format 1.2, 116 opcodes, 16 MCP tools unchanged. Native Windows execution still needs the windows-2025 CI job to confirm.

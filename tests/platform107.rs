@@ -16,9 +16,9 @@ cap stdio
 fn fact(i64) -> i64 {
   %n = param 0
   %two = const_i64 2
+  %one = const_i64 1
   %is_base = cmp_lt_i %n %two
   %j = jump_if_false %is_base recurse
-  %one = const_i64 1
   %r = return %one
   label recurse:
   %n1 = sub_i %n %one
@@ -60,13 +60,6 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-#[cfg_attr(
-    not(any(
-        all(target_os = "windows", target_arch = "x86_64"),
-        all(target_os = "macos", target_arch = "aarch64")
-    )),
-    allow(dead_code)
-)]
 fn expected_core() -> String {
     let prog = assemble(CORE).unwrap();
     run(&prog)
@@ -75,6 +68,16 @@ fn expected_core() -> String {
         .iter()
         .map(|l| format!("{l}\n"))
         .collect()
+}
+
+#[test]
+fn core_interpreter_output_on_every_host() {
+    // Regression: %one must be defined before the jump that skips
+    // the base case, or the recurse path reads an uncomputed slot
+    // in the interpreter (native slots read as zero and hid it).
+    // Asserted here so every host checks it, not only the
+    // Windows/macOS execution tests below.
+    assert_eq!(expected_core(), "3628800\n42\ntrue\n");
 }
 
 #[test]
@@ -106,6 +109,26 @@ fn pe_structure_and_imports() {
         "ExitProcess",
     ] {
         assert!(text.contains(name), "PE imports {name}");
+    }
+    // SIB regression (1.0.14): [rsp+disp32] loads/stores in the
+    // Windows write_all helper must emit SIB 0x24 (scale 0, no
+    // index, base rsp) after the ModRM byte whose r/m field is
+    // 100; without it the displacement bytes decode as a bogus
+    // SIB and the helper corrupts its locals.
+    for seq in [
+        // mov [rsp+64], rsi ; mov [rsp+72], rdx
+        &[0x48, 0x89, 0xb4, 0x24, 64, 0, 0, 0][..],
+        &[0x48, 0x89, 0x94, 0x24, 72, 0, 0, 0][..],
+        // mov rdx, [rsp+72] ; mov rcx, [rsp+56]
+        &[0x48, 0x8b, 0x94, 0x24, 72, 0, 0, 0][..],
+        &[0x48, 0x8b, 0x8c, 0x24, 56, 0, 0, 0][..],
+        // mov [rsp+32], rax (WriteFile 5th argument slot)
+        &[0x48, 0x89, 0x84, 0x24, 32, 0, 0, 0][..],
+    ] {
+        assert!(
+            bytes.windows(seq.len()).any(|w| w == seq),
+            "PE contains SIB-encoded {seq:02x?}"
+        );
     }
     // Deterministic.
     let again = compile_aot(&prog, AotTarget::WindowsX86_64).unwrap();

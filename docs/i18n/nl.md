@@ -56,7 +56,7 @@ cargo build --release
 
 ## Status
 
-Versie 1.0.13 (fase 9). De volledige specificatie is SPEC.md (Engels); deze pagina is een samenvatting.
+Versie 1.0.14 (fase 9). De volledige specificatie is SPEC.md (Engels); deze pagina is een samenvatting.
 
 ## Bekende grenzen
 
@@ -73,3 +73,7 @@ Pmd richt zich op het segment AI-native secure execution runtime: mensen stellen
 ## Proof pack (1.0.13)
 
 `docs/PROOF_PACK.md` legt de reproduceerbare end-to-end controle vast: build uit schone broncode, website geserveerd door Pmd, Pmd + SQLite API (`examples/proof_pack/`) en echte HTTP-loadtest (`benchmarks/proof_pack.py`, 2000 verzoeken, gelijktijdigheid 16, nul fouten op 2026-12-12 op een gedeelde VM).
+
+## Windows-fixes, `.well-known` en prestaties (1.0.14)
+
+De Windows-PE-schrijver emitteert nu de SIB-byte voor `[rsp+disp]`-locals in zijn `write_all`-helper (zonder die werd de displacement als een valse SIB gedecodeerd), de faculteitstest van de kernset definieert `%one` vóór de sprong en controleert de interpreteruitvoer op elke host, en de interpreter laadt SQLite op Windows via `LoadLibraryA` (`winsqlite3.dll`, daarna `sqlite3.dll`; een ontbrekende bibliotheek blijft de benoemde fout `libsqlite3 not found`). `pmd serve` bedient een eerste padsegment dat exact `.well-known` is (bijv. `/.well-known/mcp.json`); alle andere puntsegmenten blijven 403. De interpreter alloceert niet langer per aanroep segmentnaam/call-stack-item of slotbuffer, indexeert zijn dead-source-cache per segment en peekt string-/JSON-/vectoroperanden in plaats van ze te klonen; native x86_64-code slaat het materialiseren over van `const_i64`-waarden waarvan alle gebruiken tot immediates vouwen en cachet de argumentlijstpointer in rax door `arg`/`arg_push`/`call`. Binair formaat 1.2, 116 opcodes, 16 MCP-tools ongewijzigd. Native Windows-uitvoering moet nog worden bevestigd door de windows-2025-CI-job.

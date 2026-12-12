@@ -22,11 +22,11 @@ linker.
 - Website: <https://pmdlang.com>
 - Source repository: <https://github.com/PMD-Lang/pmd>
 - Contact: <thuong@pmdlang.com>
-- Current release: **Pmd 1.0.13**
+- Current release: **Pmd 1.0.14**
 - License: **MIT OR Apache-2.0**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.13](https://img.shields.io/badge/Version-1.0.13-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.14](https://img.shields.io/badge/Version-1.0.14-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -285,7 +285,7 @@ toolchain binary is 3,131,864 B; a clean toolchain build takes
 
 ## Installation
 
-> **Status:** Pmd 1.0.13 is the current stable release. Pmd is **not yet in
+> **Status:** Pmd 1.0.14 is the current stable release. Pmd is **not yet in
 > the official Ubuntu package archive** — `sudo apt install pmd` does not
 > work today. The supported routes are the `.deb` package, the release
 > tarball, the install script, or building from source with Cargo. A
@@ -296,12 +296,12 @@ toolchain binary is 3,131,864 B; a clean toolchain build takes
 
 ### Ubuntu / Debian (`.deb` package)
 
-Download `pmd_1.0.13_amd64.deb` from the release page at
+Download `pmd_1.0.14_amd64.deb` from the release page at
 <https://github.com/PMD-Lang/pmd/releases> (or from <https://pmdlang.com>),
 then install it with APT so dependencies are resolved automatically:
 
 ```bash
-sudo apt install ./pmd_1.0.13_amd64.deb
+sudo apt install ./pmd_1.0.14_amd64.deb
 pmd --version
 ```
 
@@ -311,14 +311,14 @@ or a VPS.
 ### Linux tarball
 
 Release tarballs are published for `x86_64` and `AArch64`
-(`pmd-1.0.13-linux-x86_64.tar.gz`, `pmd-1.0.13-linux-aarch64.tar.gz`),
+(`pmd-1.0.14-linux-x86_64.tar.gz`, `pmd-1.0.14-linux-aarch64.tar.gz`),
 together with `SHA256SUMS` for verification. The archive extracts into a
-`pmd-1.0.13-linux-x86_64/` subdirectory containing the `pmd` binary, the
+`pmd-1.0.14-linux-x86_64/` subdirectory containing the `pmd` binary, the
 license files, and an install script:
 
 ```bash
-tar -xzf pmd-1.0.13-linux-x86_64.tar.gz
-cd pmd-1.0.13-linux-x86_64
+tar -xzf pmd-1.0.14-linux-x86_64.tar.gz
+cd pmd-1.0.14-linux-x86_64
 ./install.sh            # installs to ~/.local by default
 pmd --version
 ```
@@ -331,8 +331,8 @@ Releases:
 
 ```bash
 ./install.sh                          # from this directory / tarball
-PMD_DOWNLOAD=1 ./install.sh           # download Pmd 1.0.13 from GitHub
-PMD_VERSION=1.0.13 PMD_DOWNLOAD=1 ./install.sh ~/.local
+PMD_DOWNLOAD=1 ./install.sh           # download Pmd 1.0.14 from GitHub
+PMD_VERSION=1.0.14 PMD_DOWNLOAD=1 ./install.sh ~/.local
 ```
 
 The script is [`install.sh`](./install.sh) in this repository; read it
@@ -348,7 +348,7 @@ git clone https://github.com/PMD-Lang/pmd.git
 cd pmd
 cargo build --release
 ./target/release/pmd --version
-# pmd 1.0.13
+# pmd 1.0.14
 ```
 
 Building Pmd itself needs only Cargo — there are no external crates.
@@ -457,7 +457,9 @@ served from the document root (`public/` by default, changeable with
 `--docroot <path>`) with the correct `Content-Type` per extension; unknown
 paths return the scaffolded `404.html` (JSON under `/api/`), `HEAD` returns
 headers without a body, unsupported methods return `405`, and
-path-traversal, dotfile, and symlink-escape attempts are blocked.
+path-traversal, dotfile, and symlink-escape attempts are blocked
+  (a first path segment of exactly `.well-known` is served, so
+  `/.well-known/mcp.json` works; dotfiles inside it stay blocked).
 
 **Deploying on a VPS:** copy the project to the server, install Pmd (`.deb`
 package or tarball above), and run `pmd serve` under systemd, typically
@@ -569,7 +571,7 @@ grant where it touches the outside world:
 | Time and randomness | Unix epoch milliseconds (`clock`); seeded SplitMix64 PRNG (`random`) |
 | Networking | TCP server runtime behind `net` (Pmd Web) |
 | FFI | Capability-gated C-ABI calls (`ffi`) into shared libraries |
-| SQLite | `sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close` (`db`), system `libsqlite3` via dlopen |
+| SQLite | `sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close` (`db`), system `libsqlite3` via dlopen (Windows: `winsqlite3.dll`/`sqlite3.dll` via LoadLibraryA) |
 
 Example projects in [`examples/`](./examples/) exercise each area: hello,
 functions, closures, strings, arrays, JSON, file I/O, FFI, packages, a
@@ -658,9 +660,9 @@ The cloud guide is on the website at <https://pmdlang.com/cloud/>.
 
 ## Project Status and Roadmap
 
-Pmd 1.0.13 is the current stable release: the language, verifier, native
+Pmd 1.0.14 is the current stable release: the language, verifier, native
 compiler, web framework, Lambda runtime, package manager, MCP/LSP servers,
-formatter, and debugger are complete and tested — 169 tests, with CI
+formatter, and debugger are complete and tested — 191 tests (Linux), with CI
 running format, clippy, the full test suite, and an AArch64 build check on
 every push. Release packages (`.deb`, `x86_64` and `AArch64` tarballs,
 `SHA256SUMS`) are published on GitHub Releases, and the official website,
@@ -713,6 +715,7 @@ Redistributions must preserve the attribution notice in
 
 | Version | Highlights |
 |---|---|
+| 1.0.14 | Windows fixes (PE SIB encoding, SQLite via winsqlite3.dll), `.well-known` static serving, interpreter/native performance. |
 | 1.0.13 | Proof pack: clean-source build, website served by Pmd, Pmd + SQLite API, recorded HTTP load test; macOS/Windows CI fixes. |
 | 1.0.12 | Native performance: x86_64 codegen and inline string/JSON ops; fib, strings, JSON and small arrays all faster in the same measurement session. |
 | 1.0.11 | AI-agent benchmark harness (50 tasks), fair vector benchmark, and positioning document. |

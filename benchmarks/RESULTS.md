@@ -289,3 +289,36 @@ keep-alive, zero errors on every route:
 Handlers run interpreted per request; the SQLite route opens the
 database per request. Single-host loopback numbers on a noisy VM —
 re-run before quoting. See `docs/PROOF_PACK.md`.
+
+## Interpreter/native round (1.0.14, recorded 2026-12-12)
+
+Focused same-session measurement on a shared VM: the 1.0.13 and
+1.0.14 release toolchains built side by side, workloads from
+`benchmarks/bench.py`, wall clock including process startup,
+best of 9 runs interleaved old/new (startup: best of 20),
+outputs asserted equal. Medians in parentheses. A full
+`bench.py --quick --skip-http` run earlier in the session (before
+the deferred-`out.last` change) showed a native-strings spike
+(19.8 ms) that the interleaved re-measurement below does not
+reproduce (6.4 -> 6.9 ms best, 7.5 -> 7.1 ms median) — shared-host
+noise, not a code-path change: native strings/JSON/startup code
+is unchanged in 1.0.14 apart from dead-`const_i64` elision
+outside their loops.
+
+| Workload | Interp 1.0.13 | Interp 1.0.14 | Native 1.0.13 | Native 1.0.14 |
+|---|---:|---:|---:|---:|
+| fib(27) recursion | 475.8 (489.1) | 195.7 (202.0) | 3.9 (4.1) | 3.6 (4.0) |
+| strings slice/concat/len/index x200k | 79.3 (81.5) | 37.9 (38.6) | 6.4 (7.5) | 6.9 (7.1) |
+| json parse/get/stringify x200k | 251.7 (258.8) | 209.6 (214.8) | 75.7 (78.1) | 76.3 (89.7) |
+| vector arena 1M f64, 10 passes | 154.2 (162.4) | 100.8 (104.2) | 6.9 (7.4) | 6.9 (7.3) |
+| arrays create/set/get x200k (size 16) | 70.3 (73.0) | 49.8 (53.4) | 1.9 (2.2) | 1.9 (2.1) |
+| arrays scan get x100k (size 100k) | 14.4 (14.7) | 10.3 (10.7) | 0.7 (0.9) | 0.8 (0.9) |
+| file write+read 44B x2000 | 36.3 (38.4) | 36.2 (37.1) | 30.5 (30.8) | 30.1 (30.5) |
+| startup (print hello) | 1.5 (1.7) | 1.5 (1.7) | 0.2 (0.3) | 0.3 (0.3) |
+
+Interpreter gains come from pooled slot buffers, no per-call
+segment-name/call-stack allocation, segment-indexed dead-source
+cache, borrowed argument lists, peeked operands, and deferred
+`out.last` cloning. Native fib gains from dead-`const_i64`
+elision and rax argument-list caching. Do not compare absolute
+values with earlier records on other hosts.

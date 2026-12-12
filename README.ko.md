@@ -13,7 +13,7 @@
 **Pmd는 AI 에이전트가 작성하고, 검증하고, 실행하도록 설계된 바이너리 프로그래밍 언어입니다.** 프로그램은 고정 16바이트 명령 프레임의 그래프입니다. 정적 검증기가 실행 전에 구조, 경계, 타입, 호출 제한, 권한 부여를 검사하며, 기호 어셈블리 형식(`.pds`) 덕분에 사람과 에이전트 모두 읽기 쉽습니다.
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.13](https://img.shields.io/badge/Version-1.0.13-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.14](https://img.shields.io/badge/Version-1.0.14-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -43,6 +43,7 @@
 
 | 버전 | 주요 변경 사항 |
 |---|---|
+| 1.0.14 | Windows 수정(PE SIB 인코딩, winsqlite3.dll을 통한 SQLite), `.well-known` 정적 제공, 인터프리터/네이티브 성능. |
 | 1.0.13 | 프루프 팩: 클린 소스 빌드, Pmd가 제공하는 웹사이트, Pmd + SQLite API, 기록된 HTTP 부하 테스트; macOS/Windows CI 수정. |
 | 1.0.12 | 네이티브 성능: x86_64 코드젠과 문자열/JSON 연산 인라인. 같은 세션 측정에서 fib, 문자열, JSON, 작은 배열 모두 빨라짐. |
 | 1.0.11 | AI 에이전트 벤치마크 하니스(작업 50개), 공정한 vector 벤치마크, 포지셔닝 문서. |
@@ -59,7 +60,7 @@
 
 ## 설치
 
-[GitHub Releases](https://github.com/PMD-Lang/pmd/releases)에서 Pmd 1.0.13을 내려받으세요. Linux x86_64·AArch64 tarball과 Debian 패키지가 있으며 `SHA256SUMS`로 검증할 수 있습니다.
+[GitHub Releases](https://github.com/PMD-Lang/pmd/releases)에서 Pmd 1.0.14을 내려받으세요. Linux x86_64·AArch64 tarball과 Debian 패키지가 있으며 `SHA256SUMS`로 검증할 수 있습니다.
 
 ```sh
 ./install.sh
@@ -69,6 +70,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-현재 안정 버전은 1.0.13입니다. 전체 사양은 [SPEC.md](SPEC.md)(영어)를 참고하세요. 이 페이지는 요약입니다.
+현재 안정 버전은 1.0.14입니다. 전체 사양은 [SPEC.md](SPEC.md)(영어)를 참고하세요. 이 페이지는 요약입니다.
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

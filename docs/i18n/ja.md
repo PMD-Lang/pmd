@@ -56,7 +56,7 @@ cargo build --release
 
 ## ステータス
 
-バージョン 1.0.13（フェーズ 9）。完全な仕様は SPEC.md（英語）です。本ページは要約です。
+バージョン 1.0.14（フェーズ 9）。完全な仕様は SPEC.md（英語）です。本ページは要約です。
 
 ## 既知の制限
 
@@ -73,3 +73,7 @@ Pmd は AI ネイティブな安全実行ランタイムを目指します。人
 ## プルーフパック (1.0.13)
 
 `docs/PROOF_PACK.md` に再現可能なエンドツーエンド確認を記録：クリーンソースからのビルド、Pmd による Web サイト配信、Pmd + SQLite API（`examples/proof_pack/`）、実 HTTP 負荷テスト（`benchmarks/proof_pack.py`、2000 リクエスト・同時 16、2026-12-12 共有 VM でエラー 0）。
+
+## Windows 修正、`.well-known`、性能 (1.0.14)
+
+Windows PE ライターは `write_all` ヘルパーの `[rsp+disp]` ローカルに SIB バイトを出すようになり（ないと変位が誤った SIB として解釈された）、コア部分集合の階乗テストはジャンプ前に `%one` を定義して全ホストでインタープリタ出力を検証し、インタープリタは Windows で `LoadLibraryA` 経由で SQLite を読み込む（`winsqlite3.dll`、次に `sqlite3.dll`。ライブラリがなければ従来どおり名前付きエラー `libsqlite3 not found`）。`pmd serve` は最初のパスセグメントがちょうど `.well-known` の場合に配信し（例: `/.well-known/mcp.json`）、他のドットセグメントは 403 のまま。インタープリタは呼び出しごとのセグメント名/コールスタック項目やスロットバッファの割り当てをやめ、dead-source キャッシュをセグメントで索引し、文字列/JSON/ベクトルのオペランドをクローンせず peek する。x86_64 ネイティブコードは、用途がすべて即値に畳まれる `const_i64` の実体化を省き、`arg`/`arg_push`/`call` を通して引数リストポインタを rax にキャッシュする。バイナリ形式 1.2、116 opcode、16 MCP ツールは不変。Windows ネイティブ実行は windows-2025 CI ジョブでの確認が引き続き必要。

@@ -13,7 +13,7 @@
 **Pmd est un langage de programmation binaire conçu pour que les agents IA écrivent des logiciels avec, les vérifient et les exécutent.** Les programmes sont des graphes de trames d'instructions fixes de 16 octets. Un vérificateur statique contrôle la structure, les bornes, les types, les limites d'appel et les autorisations avant toute exécution, et la forme assembleur symbolique (`.pds`) garde les programmes lisibles pour les humains comme pour les agents.
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.13](https://img.shields.io/badge/Version-1.0.13-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.14](https://img.shields.io/badge/Version-1.0.14-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -43,6 +43,7 @@
 
 | Version | Points forts |
 |---|---|
+| 1.0.14 | Correctifs Windows (encodage SIB du PE, SQLite via winsqlite3.dll), service statique `.well-known`, performances interpréteur/natif. |
 | 1.0.13 | Proof pack : build depuis les sources propres, site servi par Pmd, API Pmd + SQLite, test de charge HTTP enregistré ; correctifs CI macOS/Windows. |
 | 1.0.12 | Performance native : génération x86_64 et opérations chaînes/JSON en ligne ; fib, chaînes, JSON et petits tableaux plus rapides dans la même session de mesure. |
 | 1.0.11 | Harnais de benchmark pour agents IA (50 tâches), benchmark vector équitable et document de positionnement. |
@@ -59,7 +60,7 @@ Détails complets de chaque version : [CHANGELOG.md](./CHANGELOG.md).
 
 ## Installation
 
-Téléchargez Pmd 1.0.13 depuis les [GitHub Releases](https://github.com/PMD-Lang/pmd/releases) : archives pour Linux x86_64 et AArch64 ou paquet Debian, vérifiables avec `SHA256SUMS`.
+Téléchargez Pmd 1.0.14 depuis les [GitHub Releases](https://github.com/PMD-Lang/pmd/releases) : archives pour Linux x86_64 et AArch64 ou paquet Debian, vérifiables avec `SHA256SUMS`.
 
 ```sh
 ./install.sh
@@ -69,6 +70,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-La version stable actuelle est 1.0.13. La spécification complète se trouve dans [SPEC.md](SPEC.md) (en anglais) ; cette page est un résumé.
+La version stable actuelle est 1.0.14. La spécification complète se trouve dans [SPEC.md](SPEC.md) (en anglais) ; cette page est un résumé.
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

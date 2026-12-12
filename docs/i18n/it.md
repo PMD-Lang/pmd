@@ -56,7 +56,7 @@ cargo build --release
 
 ## Stato
 
-Versione 1.0.13 (fase 9). La specifica completa è SPEC.md (inglese); questa pagina è un riassunto.
+Versione 1.0.14 (fase 9). La specifica completa è SPEC.md (inglese); questa pagina è un riassunto.
 
 ## Limiti noti
 
@@ -73,3 +73,7 @@ Pmd punta al segmento AI-native secure execution runtime: le persone fissano req
 ## Proof pack (1.0.13)
 
 `docs/PROOF_PACK.md` registra la verifica riproducibile end-to-end: build da sorgenti puliti, sito servito da Pmd, API Pmd + SQLite (`examples/proof_pack/`) e test di carico HTTP reale (`benchmarks/proof_pack.py`, 2000 richieste, concorrenza 16, zero errori il 2026-12-12 su una VM condivisa).
+
+## Correzioni Windows, `.well-known` e prestazioni (1.0.14)
+
+Lo scrittore PE di Windows ora emette il byte SIB per i locali `[rsp+disp]` del suo helper `write_all` (senza, lo spostamento veniva decodificato come un falso SIB), il test fattoriale del sottoinsieme core definisce `%one` prima del salto e verifica l'output dell'interprete su ogni host, e l'interprete carica SQLite su Windows via `LoadLibraryA` (`winsqlite3.dll`, poi `sqlite3.dll`; una libreria assente resta l'errore nominato `libsqlite3 not found`). `pmd serve` serve un primo segmento di percorso esattamente uguale a `.well-known` (ad es. `/.well-known/mcp.json`); tutti gli altri segmenti con punto restano 403. L'interprete non alloca più nome del segmento/voce dello stack di chiamata o buffer di slot per chiamata, indicizza la sua cache dead-source per segmento e fa peek degli operandi stringa/JSON/vettore invece di clonarli; il codice nativo x86_64 salta la materializzazione dei valori `const_i64` i cui usi si piegano tutti in immediati e mette in cache il puntatore alla lista degli argomenti in rax attraverso `arg`/`arg_push`/`call`. Formato binario 1.2, 116 opcode, 16 strumenti MCP invariati. L'esecuzione nativa su Windows deve ancora essere confermata dal job CI windows-2025.

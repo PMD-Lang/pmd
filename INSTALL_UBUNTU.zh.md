@@ -1,10 +1,10 @@
-# 在 Ubuntu 上安装 Pmd 1.0.13
+# 在 Ubuntu 上安装 Pmd 1.0.14
 
 [en](INSTALL_UBUNTU.md) · [vi](INSTALL_UBUNTU.vi.md) · **zh** · [ja](INSTALL_UBUNTU.ja.md) · [ko](INSTALL_UBUNTU.ko.md) · [ru](INSTALL_UBUNTU.ru.md) · [de](INSTALL_UBUNTU.de.md) · [fr](INSTALL_UBUNTU.fr.md) · [es](INSTALL_UBUNTU.es.md) · [pt](INSTALL_UBUNTU.pt.md) · [it](INSTALL_UBUNTU.it.md) · [nl](INSTALL_UBUNTU.nl.md)
 
-Pmd 1.0.13 以单个 `pmd` 二进制文件形式分发。本指南介绍在 Ubuntu（及其他基于 Debian 的发行版）上的四种安装方式：`.deb` 软件包、发布版 tarball、随附的 `install.sh` 脚本，以及使用 Cargo 从源码构建。
+Pmd 1.0.14 以单个 `pmd` 二进制文件形式分发。本指南介绍在 Ubuntu（及其他基于 Debian 的发行版）上的四种安装方式：`.deb` 软件包、发布版 tarball、随附的 `install.sh` 脚本，以及使用 Cargo 从源码构建。
 
-> **注意：** Pmd **尚未进入 Ubuntu/Debian 官方 apt 仓库**，因此 `apt install pmd` 无法使用。请从 GitHub 发布页下载下面的软件包：<https://github.com/PMD-Lang/pmd/releases/tag/v1.0.13>。
+> **注意：** Pmd **尚未进入 Ubuntu/Debian 官方 apt 仓库**，因此 `apt install pmd` 无法使用。请从 GitHub 发布页下载下面的软件包：<https://github.com/PMD-Lang/pmd/releases/tag/v1.0.14>。
 
 ## 系统要求
 
@@ -14,20 +14,20 @@ Pmd 1.0.13 以单个 `pmd` 二进制文件形式分发。本指南介绍在 Ubun
 
 ## 方式 1 — .deb 软件包（x86_64，推荐）
 
-从 v1.0.13 发布页下载 `pmd_1.0.13_amd64.deb`，然后用 apt 安装以自动解决依赖：
+从 v1.0.14 发布页下载 `pmd_1.0.14_amd64.deb`，然后用 apt 安装以自动解决依赖：
 
 ```bash
-sudo apt install ./pmd_1.0.13_amd64.deb
+sudo apt install ./pmd_1.0.14_amd64.deb
 ```
 
-（等效命令：`sudo dpkg -i pmd_1.0.13_amd64.deb`。）二进制文件将安装到 `/usr/bin/pmd`。`.deb` 目前仅提供 amd64 版；arm64 请使用下面的 tarball 或 `install.sh`。
+（等效命令：`sudo dpkg -i pmd_1.0.14_amd64.deb`。）二进制文件将安装到 `/usr/bin/pmd`。`.deb` 目前仅提供 amd64 版；arm64 请使用下面的 tarball 或 `install.sh`。
 
 ## 方式 2 — 发布版 tarball（x86_64 或 AArch64）
 
-下载与你的架构匹配的 tarball——`pmd-1.0.13-linux-x86_64.tar.gz` 或 `pmd-1.0.13-linux-aarch64.tar.gz`——然后解压并安装二进制文件：
+下载与你的架构匹配的 tarball——`pmd-1.0.14-linux-x86_64.tar.gz` 或 `pmd-1.0.14-linux-aarch64.tar.gz`——然后解压并安装二进制文件：
 
 ```bash
-tar -xzf pmd-1.0.13-linux-x86_64.tar.gz   # 或 ...-aarch64.tar.gz
+tar -xzf pmd-1.0.14-linux-x86_64.tar.gz   # 或 ...-aarch64.tar.gz
 sudo install -m 755 pmd /usr/local/bin/pmd
 ```
 
@@ -51,7 +51,7 @@ PMD_DOWNLOAD=1 ./install.sh
 或从已下载的 tarball 安装：
 
 ```bash
-PMD_TARBALL=./pmd-1.0.13-linux-x86_64.tar.gz ./install.sh
+PMD_TARBALL=./pmd-1.0.14-linux-x86_64.tar.gz ./install.sh
 ```
 
 设置 `PMD_VERSION` 可固定其他版本。脚本会自动检测 x86_64 与 AArch64，并在安装目录不在 `PATH` 中时给出警告。
@@ -71,7 +71,7 @@ sudo install -m 755 target/release/pmd /usr/local/bin/pmd
 
 ```bash
 pmd --version
-# pmd 1.0.13
+# pmd 1.0.14
 ```
 
 可选：快速测试内置 Web 服务器（提供当前目录以及 `/health` 和 `/metrics`）：

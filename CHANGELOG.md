@@ -7,6 +7,64 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 for the toolchain. The `.pd` binary format is versioned separately; see
 `SPEC.md`.
 
+## [1.0.14] - 2026-12-12
+
+### Fixed
+
+- **Windows PE `[rsp+disp]` encoding**: x86_64 `load_base_disp` /
+  `store_base_disp` now emit the SIB byte `0x24` when the base
+  register's low bits are `100` (rsp/r12). Without it, the Windows
+  `write_all` helper's stack locals decoded their displacement as
+  a bogus SIB. A host-independent PE byte regression test pins the
+  encodings, and `cargo clippy --target x86_64-pc-windows-gnu`
+  passes; native Windows execution still needs the windows-2025
+  CI job to confirm.
+- **Core-subset test program**: `tests/platform107.rs` `CORE`
+  defined `%one` after the jump that skips the base case, so the
+  recurse path read an uncomputed slot in the interpreter (native
+  slots read as zero and hid it). `%one` now sits before the jump,
+  and a new test asserts the interpreter output (`3628800`, `42`,
+  `true`) on every host.
+- **SQLite on Windows (interpreter)**: the `db` opcodes now load
+  `winsqlite3.dll`, then `sqlite3.dll`, via
+  `LoadLibraryA`/`GetProcAddress` instead of returning "only
+  supported on Unix-like platforms". A missing library is still
+  the named `libsqlite3 not found` error. Native Windows AOT
+  remains the 59-opcode core subset without SQLite.
+- **`pmd serve` `.well-known`**: a first path segment exactly
+  equal to `.well-known` is served (e.g. `/.well-known/mcp.json`,
+  also via `/static/`); every other dot-segment — including
+  dotfiles inside `.well-known/` and symlink escapes through it —
+  stays `403`. SPEC and docs updated in all 12 languages.
+
+### Performance
+
+- **Interpreter**: segment name / call-stack entries are only
+  built for the debug hook, SSA slot buffers are pooled across
+  calls, the dead-source cache is indexed by segment instead of
+  hashed per call (and clones no `Arc` for segments with no
+  candidates), argument/capture lists are borrowed instead of
+  cloned per call, string/bytes/JSON/vector/scalar operands are
+  peeked instead of cloned out of their slots, and `out.last` is
+  deferred — cloned once at segment exit instead of per frame.
+- **Native x86_64**: `const_i64` frames whose every use folds
+  into an immediate (add/sub/mul/cmp `b` operand) are no longer
+  materialized — step counting and validity bytes are preserved,
+  so a jump-skipped constant still errors — and argument-list
+  pointers stay cached in rax through `arg`/`arg_push`/`call`
+  (including the `arg` operand word0).
+- Same-session focused measurement (best of 9 including startup,
+  startup best of 20, interleaved old/new, shared VM),
+  interpreter before -> after: fib(27) 475.8 -> 195.7 ms,
+  strings x200k 79.3 -> 37.9 ms, JSON x200k 251.7 -> 209.6 ms,
+  vector 154.2 -> 100.8 ms, small arrays x200k 70.3 -> 49.8 ms,
+  array scan x100k 14.4 -> 10.3 ms, file I/O and startup tied;
+  native fib 3.9 -> 3.6 ms, other native rows unchanged within
+  noise. Absolute numbers are not comparable across
+  hosts/sessions; see `benchmarks/RESULTS.md`.
+
+Binary format 1.2, 116 opcodes, and 16 MCP tools are unchanged.
+
 ## [1.0.13] - 2026-12-12
 
 ### Added

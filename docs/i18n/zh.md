@@ -56,7 +56,7 @@ cargo build --release
 
 ## 状态
 
-版本 1.0.13（第 9 阶段）。完整规范见 SPEC.md（英文）；本页为摘要。
+版本 1.0.14（第 9 阶段）。完整规范见 SPEC.md（英文）；本页为摘要。
 
 ## 已知限制
 
@@ -73,3 +73,7 @@ Pmd 面向 AI 原生安全执行运行时：人设定需求与限制，智能体
 ## 证明包 (1.0.13)
 
 `docs/PROOF_PACK.md` 记录可复现的端到端检查：干净源码构建、由 Pmd 提供网站服务、Pmd + SQLite API（`examples/proof_pack/`），以及真实 HTTP 负载测试（`benchmarks/proof_pack.py`，2000 请求、并发 16，2026-12-12 在共享 VM 上记录为零错误）。
+
+## Windows 修复、`.well-known` 与性能 (1.0.14)
+
+Windows PE 写入器现在为 `write_all` 辅助函数中的 `[rsp+disp]` 局部变量发出 SIB 字节（缺少它时位移会被解码为错误的 SIB），核心子集阶乘测试在跳转前定义 `%one` 并在每个主机上断言解释器输出，解释器在 Windows 上通过 `LoadLibraryA` 加载 SQLite（`winsqlite3.dll`，然后 `sqlite3.dll`；缺少库仍是具名错误 `libsqlite3 not found`）。`pmd serve` 提供第一个路径段恰为 `.well-known` 的文件（例如 `/.well-known/mcp.json`）；其他所有点段仍返回 403。解释器不再为每次调用分配段名/调用栈条目或槽缓冲区，按段索引 dead-source 缓存，并 peek 字符串/JSON/向量操作数而非克隆；x86_64 原生代码跳过物化所有用途都折叠为立即数的 `const_i64`，并通过 `arg`/`arg_push`/`call` 在 rax 中缓存参数列表指针。二进制格式 1.2、116 个 opcode、16 个 MCP 工具不变。Windows 原生执行仍需 windows-2025 CI 任务确认。

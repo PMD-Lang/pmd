@@ -1,6 +1,6 @@
 # AGENTS.md — writing Pmd as an AI agent
 
-Pmd 1.0.13 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
+Pmd 1.0.14 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
 language designed for AI agents to write software in. This file is the short
 operating manual for writing correct `.pds` programs. The full
 reference is `llms-full.txt`; the specification is `SPEC.md`; runnable
@@ -309,4 +309,7 @@ line, and end with `; hint: ...`. MCP failures also carry a stable
   `call_function`, and built-in TLS needs system OpenSSL
   (`pmd serve --tls-cert PEM --tls-key PEM`); `/ws` is a WebSocket
   echo endpoint, not a programmable pub/sub bus. SQLite uses the
-  system `libsqlite3` (`examples/sqlite.pds`).
+  system `libsqlite3` (`examples/sqlite.pds`; on Windows the
+  interpreter loads `winsqlite3.dll`/`sqlite3.dll`). `pmd serve`
+  serves a first path segment of exactly `.well-known`
+  (e.g. `/.well-known/mcp.json`); other dotfiles stay 403.

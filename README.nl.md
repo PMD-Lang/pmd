@@ -13,7 +13,7 @@
 **Pmd is een binaire programmeertaal die is ontworpen zodat AI-agenten er software in schrijven, verifiëren en uitvoeren.** Programma's zijn grafen van vaste instructieframes van 16 bytes. Een statische verificator controleert vóór uitvoering de structuur, grenzen, typen, aanroeplimieten en capaciteitsrechten, en de symbolische assemblervorm (`.pds`) houdt programma's leesbaar voor mensen en agenten.
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.13](https://img.shields.io/badge/Version-1.0.13-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.14](https://img.shields.io/badge/Version-1.0.14-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -43,6 +43,7 @@
 
 | Versie | Belangrijkste wijzigingen |
 |---|---|
+| 1.0.14 | Windows-fixes (SIB-codering in PE, SQLite via winsqlite3.dll), statische `.well-known`-bediening, interpreter-/native prestaties. |
 | 1.0.13 | Proof pack: build uit schone broncode, website geserveerd door Pmd, Pmd + SQLite API, vastgelegde HTTP-loadtest; macOS/Windows CI-fixes. |
 | 1.0.12 | Native prestaties: x86_64-codegeneratie en inline string-/JSON-bewerkingen; fib, strings, JSON en kleine arrays sneller in dezelfde meetsessie. |
 | 1.0.11 | Benchmarkharnas voor AI-agenten (50 taken), eerlijke vectorbenchmark en positioneringsdocument. |
@@ -59,7 +60,7 @@ Volledige details van elke release: [CHANGELOG.md](./CHANGELOG.md).
 
 ## Installatie
 
-Download Pmd 1.0.13 van [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): tarballs voor Linux x86_64 en AArch64 of het Debian-pakket, te verifiëren met `SHA256SUMS`.
+Download Pmd 1.0.14 van [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): tarballs voor Linux x86_64 en AArch64 of het Debian-pakket, te verifiëren met `SHA256SUMS`.
 
 ```sh
 ./install.sh
@@ -69,6 +70,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-De huidige stabiele versie is 1.0.13. De volledige specificatie staat in [SPEC.md](SPEC.md) (Engels); deze pagina is een samenvatting.
+De huidige stabiele versie is 1.0.14. De volledige specificatie staat in [SPEC.md](SPEC.md) (Engels); deze pagina is een samenvatting.
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

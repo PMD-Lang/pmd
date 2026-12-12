@@ -13,7 +13,7 @@
 **Pmd è un linguaggio di programmazione binario progettato perché gli agenti IA lo scrivano, lo verifichino e lo eseguano.** I programmi sono grafi di frame di istruzioni fissi da 16 byte. Un verificatore statico controlla struttura, limiti, tipi, limiti di chiamata e permessi di capacità prima dell'esecuzione, e la forma assembler simbolica (`.pds`) mantiene i programmi leggibili per umani e agenti.
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.13](https://img.shields.io/badge/Version-1.0.13-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.14](https://img.shields.io/badge/Version-1.0.14-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -43,6 +43,7 @@
 
 | Versione | Novità principali |
 |---|---|
+| 1.0.14 | Correzioni Windows (codifica SIB nel PE, SQLite via winsqlite3.dll), servizio statico `.well-known`, prestazioni interprete/nativo. |
 | 1.0.13 | Proof pack: build da sorgenti puliti, sito servito da Pmd, API Pmd + SQLite, test di carico HTTP registrato; correzioni CI macOS/Windows. |
 | 1.0.12 | Prestazioni native: generazione x86_64 e operazioni stringhe/JSON inline; fib, stringhe, JSON e piccoli array più veloci nella stessa sessione di misura. |
 | 1.0.11 | Harness di benchmark per agenti IA (50 attività), benchmark vector equo e documento di posizionamento. |
@@ -59,7 +60,7 @@ Dettagli completi di ogni versione: [CHANGELOG.md](./CHANGELOG.md).
 
 ## Installazione
 
-Scarica Pmd 1.0.13 da [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): archivi tar per Linux x86_64 e AArch64 o pacchetto Debian, verificabili con `SHA256SUMS`.
+Scarica Pmd 1.0.14 da [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): archivi tar per Linux x86_64 e AArch64 o pacchetto Debian, verificabili con `SHA256SUMS`.
 
 ```sh
 ./install.sh
@@ -69,6 +70,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-La versione stabile attuale è 1.0.13. La specifica completa è in [SPEC.md](SPEC.md) (in inglese); questa pagina è un riassunto.
+La versione stabile attuale è 1.0.14. La specifica completa è in [SPEC.md](SPEC.md) (in inglese); questa pagina è un riassunto.
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

@@ -56,7 +56,7 @@ cargo build --release
 
 ## 상태
 
-버전 1.0.13(9단계). 전체 사양은 SPEC.md(영어)이며, 이 페이지는 요약입니다.
+버전 1.0.14(9단계). 전체 사양은 SPEC.md(영어)이며, 이 페이지는 요약입니다.
 
 ## 알려진 제한
 
@@ -73,3 +73,7 @@ Pmd는 AI 네이티브 보안 실행 런타임을 지향합니다. 사람이 요
 ## 프루프 팩 (1.0.13)
 
 `docs/PROOF_PACK.md`에 재현 가능한 엔드투엔드 검사를 기록했습니다: 클린 소스 빌드, Pmd가 제공하는 웹사이트, Pmd + SQLite API(`examples/proof_pack/`), 실제 HTTP 부하 테스트(`benchmarks/proof_pack.py`, 2000 요청, 동시성 16, 2026-12-12 공유 VM에서 오류 0).
+
+## Windows 수정, `.well-known`, 성능 (1.0.14)
+
+Windows PE 라이터는 이제 `write_all` 헬퍼의 `[rsp+disp]` 로컬에 SIB 바이트를 내보내고(없으면 변위가 잘못된 SIB로 디코딩됨), 코어 부분집합 팩토리얼 테스트는 점프 전에 `%one`을 정의하고 모든 호스트에서 인터프리터 출력을 단언하며, 인터프리터는 Windows에서 `LoadLibraryA`로 SQLite를 로드한다(`winsqlite3.dll`, 그다음 `sqlite3.dll`; 라이브러리가 없으면 여전히 이름 있는 오류 `libsqlite3 not found`). `pmd serve`는 첫 경로 세그먼트가 정확히 `.well-known`인 경우 제공하며(예: `/.well-known/mcp.json`), 다른 모든 점 세그먼트는 403으로 남는다. 인터프리터는 호출마다 세그먼트 이름/콜스택 항목이나 슬롯 버퍼를 할당하지 않고, dead-source 캐시를 세그먼트별로 인덱싱하며, 문자열/JSON/벡터 피연산자를 복제하지 않고 peek한다. x86_64 네이티브 코드는 모든 사용이 즉시값으로 접히는 `const_i64`의 실체화를 건너뛰고 `arg`/`arg_push`/`call`을 거쳐 인수 목록 포인터를 rax에 캐시한다. 바이너리 형식 1.2, 116 opcode, 16 MCP 도구는 그대로다. Windows 네이티브 실행은 여전히 windows-2025 CI 작업의 확인이 필요하다.

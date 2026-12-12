@@ -827,9 +827,13 @@ enum StaticResult {
 
 /// Resolve a decoded URL path inside the docroot. `/static/<rest>` is a
 /// prefix route onto the docroot root; any other path maps directly.
-/// Segments starting with `.` (dotfiles, `.`, `..`) are forbidden, and
-/// the canonicalized file must stay inside the canonicalized docroot,
-/// which also blocks symlink escapes.
+/// Segments starting with `.` (dotfiles, `.`, `..`) are forbidden,
+/// with one exception (1.0.14): a first segment that is exactly
+/// `.well-known` is served, so `/.well-known/mcp.json` and friends
+/// work; dot-segments anywhere else (including inside
+/// `.well-known/`) stay forbidden. The canonicalized file must stay
+/// inside the canonicalized docroot, which also blocks symlink
+/// escapes.
 fn resolve_static(docroot: &Path, path: &str) -> StaticResult {
     let rel = if let Some(rest) = path.strip_prefix("/static/") {
         rest
@@ -839,13 +843,15 @@ fn resolve_static(docroot: &Path, path: &str) -> StaticResult {
         path.trim_start_matches('/')
     };
     let mut candidate = docroot.to_path_buf();
+    let mut first = true;
     for segment in rel.split('/') {
         if segment.is_empty() {
             continue;
         }
-        if segment.starts_with('.') {
+        if segment.starts_with('.') && !(first && segment == ".well-known") {
             return StaticResult::Forbidden;
         }
+        first = false;
         // A decoded segment must be a single normal component.
         let mut comps = Path::new(segment).components();
         match (comps.next(), comps.next()) {

@@ -205,8 +205,10 @@ Calls build an argument list with `arg` (first argument) and `arg_push`
   rows as a JSON array of objects (NULL -> null, INTEGER/FLOAT ->
   number, TEXT -> string, BLOB -> `blob:<hex>`; at most 100,000
   rows), and `sqlite_close handle` returns true. The system
-  `libsqlite3` is loaded with `dlopen` (no bundled copy); a missing
-  library is a deterministic named error. See `examples/sqlite.pds`.
+  `libsqlite3` is loaded with `dlopen` on Unix and with
+  `LoadLibraryA` on Windows (`winsqlite3.dll`, then `sqlite3.dll`;
+  no bundled copy); a missing library is the deterministic named
+  error `libsqlite3 not found`. See `examples/sqlite.pds`.
 
 ## 6. Opcodes (116 total)
 
@@ -591,8 +593,10 @@ fn handle(str, str, str, str, str) -> str
   extension: html/css/js/json/svg/png/jpg/gif/webp/ico/txt/md/xml/
   wasm/pdf/woff/woff2, else `application/octet-stream`.
 - Path safety: the path is percent-decoded first, then any segment
-  starting with `.` (dotfiles, `.`, `..` — including `.well-known`)
-  is `403`, backslash/control characters are `400`, and the
+  starting with `.` (dotfiles, `.`, `..`) is `403`, with one
+  exception: a first segment exactly equal to `.well-known` is
+  served (so `/.well-known/mcp.json` works; dot-segments inside it
+  are still `403`). Backslash/control characters are `400`, and the
   canonicalized file must stay inside the canonicalized docroot, so
   symlink escapes are `403` too. Static files are capped at 16 MiB.
 - `404`: `public/404.html` when present (except under `/api/`, which
@@ -1255,7 +1259,7 @@ FFI system library, Windows Lambda `bootstrap.cmd`), and the
 1.0.10 cross-platform test fixes (per-platform FFI library in the
 error test, escaped Windows host paths in generated `.pds`
 source). Toolchain
-version 1.0.13; no external crates (git dependencies use the system git CLI;
+version 1.0.14; no external crates (git dependencies use the system git CLI;
 the embedded runtime blobs are built from `runtime/pmd_rt.rs` with
 rustc and committed; building Pmd itself needs only cargo).
 

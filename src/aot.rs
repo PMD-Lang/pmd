@@ -481,6 +481,14 @@ struct Plan {
     /// segment: stack offset of a 128-byte (16-element) scratch
     /// area used instead of a heap allocation when len <= 16.
     array_off: HashMap<usize, i32>,
+    /// const_i64 frames that need no materialization on x86_64
+    /// (1.0.14): the value fits an imm32 and every use is the
+    /// `b` operand of an add/sub/mul/cmp that folds it into an
+    /// immediate (or it has no uses at all). The frame still
+    /// counts against the step limit and still sets its validity
+    /// byte, so a jump skipping it errors exactly as before.
+    /// Empty on AArch64, which has no imm folding yet.
+    dead_const_i64: std::collections::HashSet<usize>,
 }
 
 /// A five-frame chain `t1 = binop`, `t2 = binop t1 _`,
@@ -566,7 +574,7 @@ fn proven_computed(plan: &Plan, seg: usize, pc: usize, operand: i32) -> bool {
     true
 }
 
-fn build_plan(prog: &Program, _target: AotTarget) -> Result<Plan, String> {
+fn build_plan(prog: &Program, target: AotTarget) -> Result<Plan, String> {
     // Verification (including capability checks for print/file/time/
     // random/ffi) is the only gate: Phase 7 AOT covers every opcode and
     // every lane on both targets.
@@ -652,6 +660,34 @@ fn build_plan(prog: &Program, _target: AotTarget) -> Result<Plan, String> {
         .filter(|f| f.op == Op::JumpIfFalse)
         .map(|f| f.imm as usize)
         .collect();
+
+    // Dead const_i64 materialization (1.0.14, x86_64 only): see
+    // Plan::dead_const_i64. A use qualifies only as the folded
+    // `b` operand; any other reference (including the same frame
+    // also appearing as `a`) keeps the constant materialized.
+    let mut dead_const_i64 = std::collections::HashSet::new();
+    if matches!(target, AotTarget::X86_64 | AotTarget::WindowsX86_64) {
+        for (pc, f) in prog.frames.iter().enumerate() {
+            if f.op != Op::ConstI64 {
+                continue;
+            }
+            let value = prog.consts[f.imm as usize] as i64;
+            if i32::try_from(value).is_err() {
+                continue;
+            }
+            let folded_only = uses[pc].iter().all(|&u| {
+                let use_frame = prog.frames[u];
+                matches!(
+                    use_frame.op,
+                    Op::AddI | Op::SubI | Op::MulI | Op::CmpGtI | Op::CmpLtI | Op::CmpEqI
+                ) && use_frame.b == pc as i32
+                    && use_frame.a != pc as i32
+            });
+            if folded_only {
+                dead_const_i64.insert(pc);
+            }
+        }
+    }
 
     // Fused elementwise chains ending in reduce_sum (1.0.6).
     let mut fused: HashMap<usize, FusedChain> = HashMap::new();
@@ -795,6 +831,7 @@ fn build_plan(prog: &Program, _target: AotTarget) -> Result<Plan, String> {
         fused,
         array_inplace,
         array_off,
+        dead_const_i64,
     };
     // Conservative: any a/b/imm field that names an earlier frame of
     // the segment and is not proven computed keeps validity bytes
@@ -1208,7 +1245,7 @@ pub fn compile_aot(prog: &Program, target: AotTarget) -> Result<Vec<u8>, String>
             }
             if !unsupported.is_empty() {
                 return Err(format!(
-                    "target {} supports the core opcode subset only in 1.0.13;                      unsupported host-operation opcode(s): {}",
+                    "target {} supports the core opcode subset only in 1.0.14;                      unsupported host-operation opcode(s): {}",
                     target.name(),
                     unsupported.join(", ")
                 ));
@@ -2853,18 +2890,30 @@ mod x86 {
             self.load_operand_len(RDX, seg, operand);
             self.store_result2(seg, cur, RAX, RDX);
         }
-        /// mov reg, [base + disp32]
+        /// mov reg, [base + disp32]. A base whose low bits are 100
+        /// (rsp / r12) needs a SIB byte: ModRM r/m=100 means "SIB
+        /// follows", so emit 0x24 (scale 0, index=100 = none,
+        /// base=100, extended by REX.B for r12) before the
+        /// displacement (1.0.14; the Windows write_all helper's
+        /// [rsp+disp] locals were mis-encoded without it).
         fn load_base_disp(&mut self, reg: u8, base: u8, disp: i32) {
             self.rex(true, reg >= 8, false, base >= 8);
             self.code.emit(&[0x8b]);
             self.modrm(2, reg, base);
+            if base & 7 == 4 {
+                self.code.emit(&[0x24]);
+            }
             self.code.emit(&disp.to_le_bytes());
         }
-        /// mov [base + disp32], reg
+        /// mov [base + disp32], reg (SIB byte for rsp/r12 bases,
+        /// see `load_base_disp`).
         fn store_base_disp(&mut self, reg: u8, base: u8, disp: i32) {
             self.rex(true, reg >= 8, false, base >= 8);
             self.code.emit(&[0x89]);
             self.modrm(2, reg, base);
+            if base & 7 == 4 {
+                self.code.emit(&[0x24]);
+            }
             self.code.emit(&disp.to_le_bytes());
         }
         /// mov reg, [base + index*scale + disp8]
@@ -2978,9 +3027,18 @@ mod x86 {
             }
             match f.op {
                 Op::ConstF64 | Op::ConstI64 => {
-                    let bits = self.prog.consts[f.imm as usize];
-                    self.mov_imm64(RAX, bits);
-                    self.store_result(seg, pc, RAX);
+                    if self.plan.dead_const_i64.contains(&pc) {
+                        // Every use folds this constant into an
+                        // immediate (1.0.14): no mov/store. The
+                        // step count above and the validity byte
+                        // keep jump-skipped reads erroring.
+                        self.set_valid(seg, pc);
+                        self.rax_cache = None;
+                    } else {
+                        let bits = self.prog.consts[f.imm as usize];
+                        self.mov_imm64(RAX, bits);
+                        self.store_result(seg, pc, RAX);
+                    }
                 }
                 Op::ConstBool => {
                     self.mov_imm64(RAX, f.imm as u64);
@@ -2999,6 +3057,15 @@ mod x86 {
                 }
                 Op::Arg => {
                     self.check_valid(seg, pc, f.a);
+                    // Previous frame's word0 still in rax (1.0.14):
+                    // park it in rcx instead of reloading the slot.
+                    // The len word still loads from the slot, so
+                    // non-scalar arguments are unaffected.
+                    let cached =
+                        f.a >= 0 && self.rax_cache == Some(f.a as usize) && f.a as usize + 1 == pc;
+                    if cached {
+                        self.mov_rr(RCX, RAX);
+                    }
                     // lea rax,[rbx+arg_off] — stack argument list.
                     self.rex(true, false, false, false);
                     self.code.emit(&[0x8d]);
@@ -3009,7 +3076,9 @@ mod x86 {
                     self.store_imm_off(off + 8, 1);
                     self.set_valid(seg, pc);
                     let aoff = self.seg(seg).slot_off(f.a as usize);
-                    self.load_off(RCX, aoff);
+                    if !cached {
+                        self.load_off(RCX, aoff);
+                    }
                     self.load_off(RDX, aoff + 8);
                     self.store_base_disp(RCX, RAX, 0);
                     self.store_base_disp(RDX, RAX, 8);
@@ -3055,6 +3124,11 @@ mod x86 {
                     self.shl_imm(10, 4);
                     self.store_indexed_disp(RCX, RDI, 10, 0, 0);
                     self.store_indexed_disp(RDX, RDI, 10, 0, 8);
+                    // rax still holds the new list pointer (the
+                    // copy loop never touches it), so the usual
+                    // arg_push -> call sequence skips the slot
+                    // load (1.0.14).
+                    self.rax_cache = Some(pc);
                 }
                 Op::Call => {
                     let callee = &self.prog.functions[f.imm as usize];

@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use pmd::{assemble, compile_aot, run, AotTarget};
+use pmd::{assemble, compile_aot, run, run_recorded, AotTarget, Value};
 
 fn temp_dir(name: &str) -> PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -244,5 +244,115 @@ fn json_fast_paths() {
          %s2 = json_stringify %obj2\n\
          %p3 = print_str %s1\n\
          %p4 = print_str %s2\n",
+    );
+}
+
+/// 1.0.14 native paths: dead const_i64 (all uses imm-folded),
+/// Arg operand/result rax caching through arg/arg_push/call, and
+/// a jump-skipped dead constant still erroring natively.
+#[test]
+fn dead_const_and_arg_cache() {
+    check(
+        "dead_const_folded_uses",
+        "cap stdio\n\
+         fn fact(i64) -> i64 {\n\
+           %n = param 0\n\
+           %one = const_i64 1\n\
+           %two = const_i64 2\n\
+           %is_base = cmp_lt_i %n %two\n\
+           %j = jump_if_false %is_base recurse\n\
+           %r = return %one\n\
+           label recurse:\n\
+           %n1 = sub_i %n %one\n\
+           %rec = call fact %n1\n\
+           %res = mul_i %n %rec\n\
+           %out = return %res\n\
+         }\n\
+         %ten = const_i64 10\n\
+         %f = call fact %ten\n\
+         %p = print_i %f\n",
+    );
+    // Non-scalar first argument computed immediately before `arg`
+    // (word0 from rax cache, len word from the slot), then
+    // arg_push -> call (list pointer from rax cache).
+    check(
+        "arg_cache_string_and_multi",
+        "cap stdio\n\
+         fn pick(str, i64, i64) -> str {\n\
+           %s = param 0\n\
+           %out = return %s\n\
+         }\n\
+         %n = const_i64 7\n\
+         %m = const_i64 8\n\
+         %a = const_str \"hel\"\n\
+         %b = const_str \"lo\"\n\
+         %s = str_concat %a %b\n\
+         %r = call pick %s %n %m\n\
+         %p = print_str %r\n",
+    );
+    // The folded use must not resurrect a constant a jump
+    // skipped: interpreter and native both error.
+    let src = "cap stdio\n\
+               %t = const_bool false\n\
+               %j = jump_if_false %t skip\n\
+               %one = const_i64 1\n\
+               label skip:\n\
+               %x = const_i64 10\n\
+               %y = add_i %x %one\n\
+               %p = print_i %y\n";
+    let prog = assemble(src).unwrap();
+    let err = run(&prog).unwrap_err();
+    assert!(err.contains("has not been computed"), "{err}");
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        let bytes = compile_aot(&prog, AotTarget::X86_64).unwrap();
+        let dir = temp_dir("dead_const_skipped");
+        let path = dir.join("prog");
+        std::fs::write(&path, &bytes).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let out = Command::new(&path).output().unwrap();
+        assert!(!out.status.success(), "native must error on skipped const");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("has not been computed"),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// 1.0.14 deferred `out.last`: the last completed frame's value
+/// is cloned once at segment exit, not per frame — including
+/// string/vector results, jump-to-end, and the recorded `last`
+/// on an error path.
+#[test]
+fn deferred_last_value() {
+    let prog = assemble(
+        "cap stdio\n%a = const_str \"hel\"\n%b = const_str \"lo\"\n%s = str_concat %a %b\n",
+    )
+    .unwrap();
+    assert_eq!(run(&prog).unwrap().last, Some(Value::Str("hello".into())));
+
+    let prog = assemble(
+        "cap stdio\n%t = const_bool false\n%j = jump_if_false %t done\n%x = const_i64 1\nlabel done:\n%y = const_i64 2\n",
+    )
+    .unwrap();
+    assert_eq!(run(&prog).unwrap().last, Some(Value::I64(2)));
+
+    let prog = assemble("cap stdio\n%z = const_i64 0\n%a = const_str \"kept\"\n%q = div_i %z %z\n")
+        .unwrap();
+    let recorded = run_recorded(&prog);
+    assert_eq!(recorded.last, Some(Value::Str("kept".into())));
+    assert!(
+        recorded
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("division by zero"),
+        "{:?}",
+        recorded.error
     );
 }

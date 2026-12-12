@@ -109,7 +109,9 @@ script must not leave the server's stdout on an undrained pipe.
 - HTTP handlers run interpreted per request (thread-per-connection);
   this is a correctness and operability proof, not a claim to beat
   Go/Rust HTTP stacks.
-- SQLite is the system `libsqlite3` via dlopen, Unix only; the
-  Windows interpreter has no SQLite yet.
+- SQLite is the system `libsqlite3` via dlopen (Windows:
+  `winsqlite3.dll`/`sqlite3.dll` via LoadLibraryA in the
+  interpreter; native Windows AOT remains the 59-opcode core
+  subset without SQLite).
 - The load numbers are single-host loopback measurements on a shared
   VM. Re-run the script on the target machine before quoting them.
