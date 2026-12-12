@@ -451,6 +451,68 @@ struct Plan {
     /// For Arg/ArgPush frames: stack offset of the 128-byte
     /// argument-list scratch area (1.0.5).
     arg_off: HashMap<usize, i32>,
+    /// Fused elementwise chains ending in `reduce_sum` (1.0.6),
+    /// keyed by the first frame; the next four frames are skipped
+    /// by the x86_64 backend (AArch64 emits them normally).
+    fused: HashMap<usize, FusedChain>,
+    /// ArraySet frames whose source array is provably unique and
+    /// dead after the set, so the set mutates in place (1.0.6).
+    array_inplace: std::collections::HashSet<usize>,
+    /// ArrayNew/ArraySet frames whose result cannot escape the
+    /// segment: stack offset of a 128-byte (16-element) scratch
+    /// area used instead of a heap allocation when len <= 16.
+    array_off: HashMap<usize, i32>,
+}
+
+/// A five-frame chain `t1 = binop`, `t2 = binop t1 _`,
+/// `mask = cmp t2 _`, `kept = select_zero mask t2`,
+/// `sum = reduce_sum kept` where every intermediate is used only
+/// by the next frame. Emitted as one loop with no intermediate
+/// vector allocations (1.0.6).
+#[derive(Clone, Copy)]
+struct FusedChain {
+    op1: Op,
+    op2: Op,
+    cmp: Op,
+}
+
+/// Which frame-index fields an opcode reads as operands:
+/// (a, b, imm). Conservative mirror of the verifier's operand
+/// rules; used for use-count / escape analysis.
+fn operand_fields(op: Op) -> (bool, bool, bool) {
+    match op {
+        Op::ConstF64
+        | Op::ConstI64
+        | Op::ConstBool
+        | Op::ConstStr
+        | Op::ConstBytes
+        | Op::LoadArena
+        | Op::Param
+        | Op::Capture
+        | Op::LoopIndex
+        | Op::LoopEnd
+        | Op::GlobalGet
+        | Op::JsonNull
+        | Op::TimeNowMs
+        | Op::RandomNextI64
+        | Op::RandomF64 => (false, false, false),
+        Op::Select
+        | Op::StrSlice
+        | Op::BytesSlice
+        | Op::JsonSet
+        | Op::ArrayI64Set
+        | Op::ArrayF64Set => (true, true, true),
+        Op::Arg
+        | Op::Call
+        | Op::Return
+        | Op::JumpIfFalse
+        | Op::LoopStart
+        | Op::GlobalSet
+        | Op::ClosureNew
+        | Op::FfiCallI64
+        | Op::FfiCallStr => (true, false, false),
+        _ => (true, true, false),
+    }
 }
 
 /// Whether frame `operand` is guaranteed computed before `pc`
@@ -544,13 +606,131 @@ fn build_plan(prog: &Program, _target: AotTarget) -> Result<Plan, String> {
         }
     }
 
-    // Argument-list stack scratch offsets (1.0.5).
+    // Use lists per frame (operand references within the segment),
+    // for fusion / in-place / escape analysis (1.0.6).
+    let mut uses: Vec<Vec<usize>> = vec![Vec::new(); prog.frames.len()];
+    for seg in &segments {
+        for (pc, f) in prog.frames.iter().enumerate().take(seg.end).skip(seg.start) {
+            let f = *f;
+            let (ua, ub, ui) = operand_fields(f.op);
+            for (used, operand) in [(ua, f.a), (ub, f.b), (ui, f.imm)] {
+                if used && operand >= seg.start as i32 && (operand as usize) < pc {
+                    uses[operand as usize].push(pc);
+                }
+            }
+        }
+    }
+    let jump_targets: std::collections::HashSet<usize> = prog
+        .frames
+        .iter()
+        .filter(|f| f.op == Op::JumpIfFalse)
+        .map(|f| f.imm as usize)
+        .collect();
+
+    // Fused elementwise chains ending in reduce_sum (1.0.6).
+    let mut fused: HashMap<usize, FusedChain> = HashMap::new();
+    for seg in &segments {
+        let mut pc = seg.start;
+        while pc + 4 < seg.end {
+            let f: Vec<crate::Frame> = prog.frames[pc..pc + 5].to_vec();
+            let binop = |op: Op| matches!(op, Op::AddF | Op::SubF | Op::MulF | Op::DivF);
+            let vec_lane = |i: i32| i >= seg.start as i32 && lanes[i as usize] == Lane::VecF64;
+            let ok = binop(f[0].op)
+                && binop(f[1].op)
+                && matches!(f[2].op, Op::CmpGtF | Op::CmpLtF | Op::CmpEqF)
+                && f[3].op == Op::SelectZero
+                && f[4].op == Op::ReduceSum
+                && lanes[pc] == Lane::VecF64
+                && lanes[pc + 1] == Lane::VecF64
+                && lanes[pc + 2] == Lane::VecBool
+                && lanes[pc + 3] == Lane::VecF64
+                && (vec_lane(f[0].a) || vec_lane(f[0].b))
+                && f[1].a == pc as i32
+                && f[2].a == (pc + 1) as i32
+                && f[3].a == (pc + 2) as i32
+                && f[3].b == (pc + 1) as i32
+                && f[4].a == (pc + 3) as i32
+                && uses[pc] == [pc + 1]
+                && uses[pc + 1] == [pc + 2, pc + 3]
+                && uses[pc + 2] == [pc + 3]
+                && uses[pc + 3] == [pc + 4]
+                && !(pc + 1..=pc + 4).any(|t| jump_targets.contains(&t));
+            if ok {
+                fused.insert(
+                    pc,
+                    FusedChain {
+                        op1: f[0].op,
+                        op2: f[1].op,
+                        cmp: f[2].op,
+                    },
+                );
+                pc += 5;
+            } else {
+                pc += 1;
+            }
+        }
+    }
+
+    // Array in-place set + small-array stack scratch (1.0.6). An
+    // array value is non-escaping when every use is a len/get/set
+    // inside the segment; it is unique for in-place set when it
+    // was freshly created here, never aliased (only len/get/set
+    // uses), this set is its last use, and no loop boundary sits
+    // between definition and set (so a later iteration cannot
+    // observe the mutation through the original value).
+    let array_use = |op: Op| {
+        matches!(
+            op,
+            Op::ArrayLen | Op::ArrayI64Get | Op::ArrayF64Get | Op::ArrayI64Set | Op::ArrayF64Set
+        )
+    };
+    let mut array_inplace = std::collections::HashSet::new();
+    let mut array_stack: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    for seg in &segments {
+        for (pc, f) in prog.frames.iter().enumerate().take(seg.end).skip(seg.start) {
+            let f = *f;
+            if matches!(
+                f.op,
+                Op::ArrayI64New | Op::ArrayF64New | Op::ArrayI64Set | Op::ArrayF64Set
+            ) && uses[pc].iter().all(|&u| array_use(prog.frames[u].op))
+            {
+                array_stack.insert(pc);
+            }
+            if matches!(f.op, Op::ArrayI64Set | Op::ArrayF64Set) && f.a >= seg.start as i32 {
+                let src = f.a as usize;
+                let fresh = matches!(
+                    prog.frames[src].op,
+                    Op::ArrayI64New | Op::ArrayF64New | Op::ArrayI64Set | Op::ArrayF64Set
+                );
+                let boundary = prog.frames[src + 1..pc]
+                    .iter()
+                    .any(|g| matches!(g.op, Op::LoopStart | Op::LoopEnd));
+                if fresh
+                    && !boundary
+                    && uses[src].iter().all(|&u| array_use(prog.frames[u].op))
+                    && uses[src].iter().max() == Some(&pc)
+                {
+                    array_inplace.insert(pc);
+                }
+            }
+        }
+    }
+
+    // Argument-list + small-array stack scratch offsets. Each
+    // scratch area is 128 bytes (8 argument entries / 16 array
+    // elements); values that outgrow it fall back to the heap.
     let mut arg_off = HashMap::new();
+    let mut array_off = HashMap::new();
     for seg in segments.iter_mut() {
         let mut next = seg.arg_base();
         for (pc, frame) in prog.frames.iter().enumerate().take(seg.end).skip(seg.start) {
+            let frame = *frame;
             if matches!(frame.op, Op::Arg | Op::ArgPush) {
                 arg_off.insert(pc, next);
+                next += 128;
+            }
+            if array_stack.contains(&pc) && !array_inplace.contains(&pc) {
+                array_off.insert(pc, next);
                 next += 128;
             }
         }
@@ -586,6 +766,9 @@ fn build_plan(prog: &Program, _target: AotTarget) -> Result<Plan, String> {
         loops,
         seg_needs_validity: Vec::new(),
         arg_off,
+        fused,
+        array_inplace,
+        array_off,
     };
     // Conservative: any a/b/imm field that names an earlier frame of
     // the segment and is not proven computed keeps validity bytes
@@ -1455,6 +1638,116 @@ mod x86 {
             self.cmp_rr(scratch, 9);
             self.jcc(CC_A, tail);
         }
+
+        // ----- AVX2 (1.0.6): 4-wide f64, runtime-dispatched -----
+        /// Data-page cell (ctx[14], past the runtime context)
+        /// holding 1 when AVX2 + OS YMM state are usable.
+        const AVX2_FLAG_OFF: i32 = 112;
+
+        /// Detect AVX2 once at startup: CPUID max leaf, AVX +
+        /// OSXSAVE, XCR0 XMM/YMM state, CPUID.7 EBX AVX2 bit.
+        /// Clobbers rax/rbx/rcx/rdx (all free in _start).
+        fn emit_avx2_detect(&mut self) {
+            let no = self.code.label();
+            let done = self.code.label();
+            self.xor_rr(RAX, RAX);
+            self.code.emit(&[0x0f, 0xa2]); // cpuid
+            self.cmp_imm(RAX, 7);
+            self.jcc(CC_B, no);
+            self.mov_imm64(RAX, 1);
+            self.code.emit(&[0x0f, 0xa2]); // cpuid
+            self.and_imm(RCX, 0x1800_0000); // OSXSAVE | AVX
+            self.cmp_imm(RCX, 0x1800_0000);
+            self.jcc(CC_NE, no);
+            self.xor_rr(RCX, RCX);
+            self.code.emit(&[0x0f, 0x01, 0xd0]); // xgetbv
+            self.and_imm(RAX, 6); // XMM + YMM state
+            self.cmp_imm(RAX, 6);
+            self.jcc(CC_NE, no);
+            self.mov_imm64(RAX, 7);
+            self.xor_rr(RCX, RCX);
+            self.code.emit(&[0x0f, 0xa2]); // cpuid
+            self.test_rr(RBX, RBX);
+            self.and_imm(RBX, 0x20); // AVX2
+            self.jcc(CC_E, no);
+            self.lea_label(RAX, self.data_label);
+            self.mov_imm64(RCX, 1);
+            self.store_base_disp(RCX, RAX, Self::AVX2_FLAG_OFF);
+            self.jmp(done);
+            self.code.place(no);
+            self.code.place(done);
+        }
+
+        /// Jump to `label` when AVX2 is unavailable. Clobbers rax.
+        fn jcc_no_avx2(&mut self, label: u32) {
+            self.lea_label(RAX, self.data_label);
+            self.load_base_disp(RAX, RAX, Self::AVX2_FLAG_OFF);
+            self.test_rr(RAX, RAX);
+            self.jcc(CC_E, label);
+        }
+
+        /// 3-byte VEX prefix: pp (0 none, 1 = 66, 2 = F3, 3 = F2),
+        /// map (1 = 0F, 2 = 0F38, 3 = 0F3A), L = 1 (256-bit),
+        /// reg = destination register field, vvvv = first source,
+        /// rm_ext = REX.B equivalent for the r/m operand.
+        fn vex(&mut self, pp: u8, map: u8, reg: u8, vvvv: u8, rm_ext: bool) {
+            self.code.emit(&[
+                0xc4,
+                (((reg < 8) as u8) << 7) | 0x40 | ((!rm_ext) as u8) << 5 | map,
+                0x04 | (((!vvvv) & 0xf) << 3) | pp,
+            ]);
+        }
+        /// vmovupd ymm, [base + index*8]
+        fn vmovupd_load_indexed(&mut self, ymm: u8, base: u8, index: u8) {
+            self.vex(1, 1, ymm, 0, base >= 8);
+            // X bit (index extension) lives in byte 2 bit 6.
+            if index >= 8 {
+                let n = self.code.bytes.len();
+                self.code.bytes[n - 2] &= !0x40;
+            }
+            self.code.emit(&[0x10]);
+            self.modrm(0, ymm, RSP);
+            self.code
+                .emit(&[(3 << 6) | ((index & 7) << 3) | (base & 7)]);
+        }
+        /// vmovupd [base + index*8], ymm
+        fn vmovupd_store_indexed(&mut self, ymm: u8, base: u8, index: u8) {
+            self.vex(1, 1, ymm, 0, base >= 8);
+            if index >= 8 {
+                let n = self.code.bytes.len();
+                self.code.bytes[n - 2] &= !0x40;
+            }
+            self.code.emit(&[0x11]);
+            self.modrm(0, ymm, RSP);
+            self.code
+                .emit(&[(3 << 6) | ((index & 7) << 3) | (base & 7)]);
+        }
+        /// Packed AVX op dst = src1 OP src2 (66 0F opcode):
+        /// addpd 0x58 subpd 0x5c mulpd 0x59 divpd 0x5e
+        /// andpd 0x54 andnpd 0x55 orpd 0x56 xorpd 0x57.
+        fn vpacked_op(&mut self, opcode: u8, dst: u8, src1: u8, src2: u8) {
+            self.vex(1, 1, dst, src1, src2 >= 8);
+            self.code.emit(&[opcode]);
+            self.modrm(3, dst, src2);
+        }
+        /// vcmppd dst, src1, src2, pred (0 eq, 1 lt; NaN false)
+        fn vcmppd(&mut self, dst: u8, src1: u8, src2: u8, pred: u8) {
+            self.vex(1, 1, dst, src1, src2 >= 8);
+            self.code.emit(&[0xc2]);
+            self.modrm(3, dst, src2);
+            self.code.emit(&[pred]);
+        }
+        /// vbroadcastsd ymm, [rbx + disp] (scalar slot to 4 lanes)
+        fn vbroadcast_off(&mut self, ymm: u8, disp: i32) {
+            self.vex(1, 2, ymm, 0, false);
+            self.code.emit(&[0x19]);
+            self.modrm(2, ymm, RBX);
+            self.code.emit(&disp.to_le_bytes());
+        }
+        /// vxorpd ymm, ymm, ymm (zero; also clears upper state)
+        fn vzeroupper(&mut self) {
+            self.code.emit(&[0xc5, 0xf8, 0x77]);
+        }
     }
 
     impl<'a> Cx<'a> {
@@ -1467,6 +1760,7 @@ mod x86 {
             self.xor_rr(12, 12);
             self.xor_rr(13, 13);
             self.xor_rr(14, 14);
+            self.emit_avx2_detect();
             // mmap(NULL, HEAP_SIZE, PROT_READ|PROT_WRITE,
             //      MAP_PRIVATE|MAP_ANONYMOUS, -1, 0)
             self.mov_imm64(RAX, 9);
@@ -1795,8 +2089,21 @@ mod x86 {
                 self.xor_rr(RAX, RAX);
                 self.code.emit(&[0xf3, 0xaa]); // rep stosb
             }
-            for pc in self.seg(seg).start..self.seg(seg).end {
+            let mut pc = self.seg(seg).start;
+            while pc < self.seg(seg).end {
                 self.emit_frame(seg, pc, epilogue);
+                // Fused chains emit five frames as one loop (1.0.6);
+                // place the skipped frames' labels here so any
+                // reference resolves (jumps into a chain are
+                // excluded by the analysis).
+                if self.plan.fused.contains_key(&pc) {
+                    for skipped in pc + 1..pc + 5 {
+                        self.code.place(self.frame_labels[skipped]);
+                    }
+                    pc += 5;
+                } else {
+                    pc += 1;
+                }
             }
             self.code.place(self.seg_end_labels[seg]);
             if let Some(fi) = self.seg(seg).func {
@@ -1826,6 +2133,16 @@ mod x86 {
 
             let f = self.prog.frames[pc];
             let lane = self.plan.lanes[pc];
+            if let Some(chain) = self.plan.fused.get(&pc).copied() {
+                // Count the four skipped frames against the step
+                // limit exactly as unfused emission would.
+                self.add_imm(12, 4);
+                self.cmp_imm(12, MAX_STEPS as i32);
+                let stub = self.fail("pmd runtime error: step limit exceeded\n".into());
+                self.jcc(CC_A, stub);
+                self.emit_fused_chain(seg, pc, chain);
+                return;
+            }
             match f.op {
                 Op::ConstF64 | Op::ConstI64 => {
                     let bits = self.prog.consts[f.imm as usize];
@@ -2592,13 +2909,91 @@ mod x86 {
                 self.load_off(RDX, off);
             }
             self.xor_rr(8, 8);
-            // Unrolled SSE2 loop: 4 pairs (8 f64) per iteration with
-            // independent xmm accumulators for ILP (1.0.5), then the
-            // pair loop and scalar tail below.
+            // AVX2 path (1.0.6): 4-wide, unrolled x4, when the CPU
+            // + OS support it and at least 4 elements remain; the
+            // SSE2 loops below handle the rest and the fallback.
+            // r10 = result ptr (the AVX2 check clobbers rax).
+            self.mov_rr(10, RAX);
             let quad_l = self.code.label();
             let pair_l = self.code.label();
             let tail_l = self.code.label();
+            self.cmp_imm(9, 4);
+            self.jcc(CC_B, quad_l);
+            self.jcc_no_avx2(quad_l);
+            if !a_vec {
+                self.vbroadcast_off(4, self.seg(seg).slot_off(f.a as usize));
+            }
+            if !b_vec {
+                self.vbroadcast_off(5, self.seg(seg).slot_off(f.b as usize));
+            }
+            let avx16_l = self.code.label();
+            let avx4_l = self.code.label();
+            self.code.place(avx16_l);
+            self.mov_rr(RSI, 8);
+            self.add_imm(RSI, 16);
+            self.cmp_rr(RSI, 9);
+            self.jcc(CC_A, avx4_l);
+            for k in 0..4u8 {
+                if k > 0 {
+                    self.mov_rr(RSI, 8);
+                    self.add_imm(RSI, (k * 4) as i32);
+                }
+                let idx = if k == 0 { 8 } else { RSI };
+                let (src1, src2) = match (a_vec, b_vec) {
+                    (true, true) => {
+                        self.vmovupd_load_indexed(k, RCX, idx);
+                        self.vmovupd_load_indexed(4 + k, RDX, idx);
+                        (k, 4 + k)
+                    }
+                    (true, false) => {
+                        self.vmovupd_load_indexed(k, RCX, idx);
+                        (k, 5)
+                    }
+                    _ => {
+                        self.vmovupd_load_indexed(k, RDX, idx);
+                        (4, k)
+                    }
+                };
+                self.vpacked_op(opcode, k, src1, src2);
+                self.vmovupd_store_indexed(k, 10, idx);
+            }
+            self.add_imm(8, 16);
+            self.jmp(avx16_l);
+            self.code.place(avx4_l);
+            self.mov_rr(RSI, 8);
+            self.add_imm(RSI, 4);
+            self.cmp_rr(RSI, 9);
+            let avx_done_l = self.code.label();
+            self.jcc(CC_A, avx_done_l);
+            let (src1, src2) = match (a_vec, b_vec) {
+                (true, true) => {
+                    self.vmovupd_load_indexed(0, RCX, 8);
+                    self.vmovupd_load_indexed(1, RDX, 8);
+                    (0, 1)
+                }
+                (true, false) => {
+                    self.vmovupd_load_indexed(0, RCX, 8);
+                    (0, 5)
+                }
+                _ => {
+                    self.vmovupd_load_indexed(0, RDX, 8);
+                    (4, 0)
+                }
+            };
+            self.vpacked_op(opcode, 0, src1, src2);
+            self.vmovupd_store_indexed(0, 10, 8);
+            self.add_imm(8, 4);
+            self.jmp(avx4_l);
+            self.code.place(avx_done_l);
+            self.vzeroupper();
+            self.mov_rr(RAX, 10);
+            self.jmp(pair_l);
+            // Unrolled SSE2 loop: 4 pairs (8 f64) per iteration with
+            // independent xmm accumulators for ILP (1.0.5), then the
+            // pair loop and scalar tail below. Entry from the AVX2
+            // path lands in pair_l with <4 elements left.
             self.code.place(quad_l);
+            self.mov_rr(RAX, 10);
             self.mov_rr(RSI, 8);
             self.add_imm(RSI, 8);
             self.cmp_rr(RSI, 9);
@@ -2941,6 +3336,63 @@ mod x86 {
             // last bits can differ for non-exact inputs (documented).
             let pair_l = self.code.label();
             let tail_l = self.code.label();
+            // AVX2 path (1.0.6): four ymm accumulators seeded with
+            // -0.0, combined into xmm0's pair for the shared tail.
+            self.cmp_imm(9, 4);
+            self.jcc(CC_B, pair_l);
+            self.jcc_no_avx2(pair_l);
+            self.push_reg(RSI); // -0.0 bits, for vbroadcastsd
+            self.vex(1, 2, 8, 0, false);
+            self.code.emit(&[0x19]); // vbroadcastsd ymm8,[rsp]
+            self.modrm(0, 8, RSP);
+            self.code.emit(&[0x24]);
+            self.pop_reg(RSI);
+            for acc in 9..12u8 {
+                // vmovapd ymm{acc}, ymm8
+                self.vex(1, 1, acc, 0, true);
+                self.code.emit(&[0x28]);
+                self.modrm(3, acc, 8);
+            }
+            let avx16_l = self.code.label();
+            let avx4_l = self.code.label();
+            let avx_done_l = self.code.label();
+            self.code.place(avx16_l);
+            self.mov_rr(RSI, 8);
+            self.add_imm(RSI, 16);
+            self.cmp_rr(RSI, 9);
+            self.jcc(CC_A, avx4_l);
+            for k in 0..4u8 {
+                if k > 0 {
+                    self.mov_rr(RSI, 8);
+                    self.add_imm(RSI, (k * 4) as i32);
+                }
+                let idx = if k == 0 { 8 } else { RSI };
+                self.vmovupd_load_indexed(k, RCX, idx);
+                self.vpacked_op(0x58, 8 + k, 8 + k, k);
+            }
+            self.add_imm(8, 16);
+            self.jmp(avx16_l);
+            self.code.place(avx4_l);
+            self.mov_rr(RSI, 8);
+            self.add_imm(RSI, 4);
+            self.cmp_rr(RSI, 9);
+            self.jcc(CC_A, avx_done_l);
+            self.vmovupd_load_indexed(0, RCX, 8);
+            self.vpacked_op(0x58, 8, 8, 0);
+            self.add_imm(8, 4);
+            self.jmp(avx4_l);
+            self.code.place(avx_done_l);
+            self.vpacked_op(0x58, 8, 8, 9);
+            self.vpacked_op(0x58, 10, 10, 11);
+            self.vpacked_op(0x58, 8, 8, 10);
+            // vextractf128 xmm9, ymm8, 1
+            self.code.emit(&[0xc4, 0x43, 0x7d, 0x19, 0xc1, 0x01]);
+            // vaddpd xmm8, xmm8, xmm9 (128-bit VEX)
+            self.code.emit(&[0xc4, 0x41, 0x39, 0x58, 0xc1]);
+            self.vzeroupper();
+            // movaps xmm0, xmm8
+            self.code.emit(&[0x66, 0x41, 0x0f, 0x28, 0xc0]);
+            self.jmp(tail_l);
             self.code.place(pair_l);
             self.pair_guard(RSI, tail_l);
             self.movupd_load_indexed(1, RCX, 8);
@@ -3001,6 +3453,297 @@ mod x86 {
             self.jmp(loop_l);
             self.code.place(done_l);
             self.store_result(seg, pc, RAX);
+        }
+
+        /// Fused elementwise chain + reduce_sum (1.0.6): one loop,
+        /// no intermediate vector allocations. Accumulators start
+        /// at -0.0 (interpreter Sum identity); packed accumulation
+        /// reassociates like `reduce_sum` already does.
+        fn emit_fused_chain(&mut self, seg: usize, pc: usize, chain: FusedChain) {
+            let f: Vec<crate::Frame> = self.prog.frames[pc..pc + 5].to_vec();
+            let is_vec = |i: i32| self.plan.lanes[i as usize] == Lane::VecF64;
+            // External operands: t1.a, t1.b, t2.b, cmp.b.
+            let ext = [f[0].a, f[0].b, f[1].b, f[2].b];
+            for &operand in &ext {
+                self.check_valid(seg, pc, operand);
+            }
+            let primary = if is_vec(f[0].a) { f[0].a } else { f[0].b };
+            for &operand in &ext {
+                if is_vec(operand) && operand != primary {
+                    self.check_vec_lens(seg, pc, primary, operand);
+                }
+            }
+            self.load_operand_len(9, seg, primary);
+            // Vector source pointers in rcx/rdx/r10/r11 (rsi is the
+            // index scratch); scalar operands stay in their slots.
+            let ptr_regs = [RCX, RDX, 10u8, 11u8];
+            let mut src_ptr: [Option<u8>; 4] = [None; 4];
+            let mut next_reg = 0;
+            for (i, &operand) in ext.iter().enumerate() {
+                if is_vec(operand) {
+                    let reg = ptr_regs[next_reg];
+                    next_reg += 1;
+                    let off = self.seg(seg).slot_off(operand as usize);
+                    self.load_off(reg, off);
+                    src_ptr[i] = Some(reg);
+                }
+            }
+            let scalar_off = |cx: &Self, i: usize| cx.seg(seg).slot_off(ext[i] as usize);
+            let opcode = |op: Op| match op {
+                Op::AddF => 0x58,
+                Op::SubF => 0x5c,
+                Op::MulF => 0x59,
+                _ => 0x5e,
+            };
+            self.xor_rr(8, 8);
+            let sse_l = self.code.label();
+            let hadd_l = self.code.label();
+            self.cmp_imm(9, 4);
+            self.jcc(CC_B, sse_l);
+            self.jcc_no_avx2(sse_l);
+            // --- AVX2: acc ymm8-11, work ymm0-3, temp/mask ymm4,
+            // scalars ymm5 (t1), ymm6 (t2), ymm7 (cmp).
+            self.mov_imm64(RSI, 0x8000_0000_0000_0000);
+            self.push_reg(RSI);
+            self.vex(1, 2, 8, 0, false);
+            self.code.emit(&[0x19]); // vbroadcastsd ymm8,[rsp]
+            self.modrm(0, 8, RSP);
+            self.code.emit(&[0x24]);
+            self.pop_reg(RSI);
+            for acc in 9..12u8 {
+                self.vex(1, 1, acc, 0, true);
+                self.code.emit(&[0x28]); // vmovapd ymm{acc},ymm8
+                self.modrm(3, acc, 8);
+            }
+            for (i, ymm) in [(0usize, 5u8), (1, 5), (2, 6), (3, 7)] {
+                if src_ptr[i].is_none() {
+                    self.vbroadcast_off(ymm, scalar_off(self, i));
+                }
+            }
+            // One AVX element block: work ymm{k} at index reg `idx`.
+            macro_rules! avx_block {
+                ($k:expr, $idx:expr) => {{
+                    let k = $k;
+                    let idx = $idx;
+                    // t1 = op1(ext0, ext1)
+                    let src1 = match src_ptr[0] {
+                        Some(ptr) => {
+                            self.vmovupd_load_indexed(k, ptr, idx);
+                            k
+                        }
+                        None => 5,
+                    };
+                    let src2 = match src_ptr[1] {
+                        Some(ptr) => {
+                            self.vmovupd_load_indexed(4, ptr, idx);
+                            4
+                        }
+                        None => 5,
+                    };
+                    self.vpacked_op(opcode(chain.op1), k, src1, src2);
+                    // t2 = op2(t1, ext2)
+                    let src2 = match src_ptr[2] {
+                        Some(ptr) => {
+                            self.vmovupd_load_indexed(4, ptr, idx);
+                            4
+                        }
+                        None => 6,
+                    };
+                    self.vpacked_op(opcode(chain.op2), k, k, src2);
+                    // mask = cmp(t2, ext3) into ymm4 (NaN -> false)
+                    let cmp_src = match src_ptr[3] {
+                        Some(ptr) => {
+                            self.vmovupd_load_indexed(4, ptr, idx);
+                            4
+                        }
+                        None => 7,
+                    };
+                    match chain.cmp {
+                        Op::CmpGtF => self.vcmppd(4, cmp_src, k, 1),
+                        Op::CmpLtF => self.vcmppd(4, k, cmp_src, 1),
+                        _ => self.vcmppd(4, k, cmp_src, 0),
+                    }
+                    self.vpacked_op(0x54, k, 4, k); // vandpd kept (mask=ones where true)
+                    self.vpacked_op(0x58, 8 + k, 8 + k, k);
+                }};
+            }
+            let avx16_l = self.code.label();
+            let avx4_l = self.code.label();
+            let avx_done_l = self.code.label();
+            self.code.place(avx16_l);
+            self.mov_rr(RSI, 8);
+            self.add_imm(RSI, 16);
+            self.cmp_rr(RSI, 9);
+            self.jcc(CC_A, avx4_l);
+            for k in 0..4u8 {
+                if k > 0 {
+                    self.mov_rr(RSI, 8);
+                    self.add_imm(RSI, (k * 4) as i32);
+                }
+                let idx = if k == 0 { 8 } else { RSI };
+                avx_block!(k, idx);
+            }
+            self.add_imm(8, 16);
+            self.jmp(avx16_l);
+            self.code.place(avx4_l);
+            self.mov_rr(RSI, 8);
+            self.add_imm(RSI, 4);
+            self.cmp_rr(RSI, 9);
+            self.jcc(CC_A, avx_done_l);
+            avx_block!(0, 8);
+            self.add_imm(8, 4);
+            self.jmp(avx4_l);
+            self.code.place(avx_done_l);
+            self.vpacked_op(0x58, 8, 8, 9);
+            self.vpacked_op(0x58, 10, 10, 11);
+            self.vpacked_op(0x58, 8, 8, 10);
+            self.code.emit(&[0xc4, 0x43, 0x7d, 0x19, 0xc1, 0x01]); // vextractf128 xmm9,ymm8,1
+            self.code.emit(&[0xc4, 0x41, 0x39, 0x58, 0xc1]); // vaddpd xmm8,xmm8,xmm9
+            self.vzeroupper();
+            self.code.emit(&[0x66, 0x41, 0x0f, 0x28, 0xc0]); // movaps xmm0,xmm8
+            self.jmp(hadd_l);
+            // --- SSE2: acc xmm4-7, work xmm0, temp/mask xmm1, extra xmm2.
+            self.code.place(sse_l);
+            self.mov_imm64(RSI, 0x8000_0000_0000_0000);
+            self.code.emit(&[0x66, 0x48, 0x0f, 0x6e, 0xe6]); // movq xmm4,rsi
+            self.code.emit(&[0x66, 0x0f, 0xc6, 0xe4, 0x00]); // shufpd xmm4,xmm4,0
+            for acc in 5..8u8 {
+                self.code.emit(&[0x66, 0x0f, 0x28]); // movaps xmm{acc},xmm4
+                self.modrm(3, acc, 4);
+            }
+            macro_rules! sse_block {
+                ($acc:expr, $idx:expr) => {{
+                    let idx = $idx;
+                    match src_ptr[0] {
+                        Some(ptr) => self.movupd_load_indexed(0, ptr, idx),
+                        None => self.broadcast_off(0, scalar_off(self, 0)),
+                    }
+                    match src_ptr[1] {
+                        Some(ptr) => self.movupd_load_indexed(1, ptr, idx),
+                        None => self.broadcast_off(1, scalar_off(self, 1)),
+                    }
+                    self.packed_op(opcode(chain.op1), 0, 1);
+                    match src_ptr[2] {
+                        Some(ptr) => self.movupd_load_indexed(1, ptr, idx),
+                        None => self.broadcast_off(1, scalar_off(self, 2)),
+                    }
+                    self.packed_op(opcode(chain.op2), 0, 1);
+                    // mask into xmm1
+                    match (chain.cmp, src_ptr[3]) {
+                        (Op::CmpGtF, Some(ptr)) => {
+                            self.movupd_load_indexed(1, ptr, idx);
+                            self.cmppd(1, 0, 1);
+                        }
+                        (Op::CmpGtF, None) => {
+                            self.broadcast_off(1, scalar_off(self, 3));
+                            self.cmppd(1, 0, 1);
+                        }
+                        (_, Some(ptr)) => {
+                            self.movupd_load_indexed(2, ptr, idx);
+                            self.code.emit(&[0x66, 0x0f, 0x28, 0xc8]); // movaps xmm1,xmm0
+                            self.cmppd(1, 2, if chain.cmp == Op::CmpLtF { 1 } else { 0 });
+                        }
+                        (_, None) => {
+                            self.broadcast_off(2, scalar_off(self, 3));
+                            self.code.emit(&[0x66, 0x0f, 0x28, 0xc8]);
+                            self.cmppd(1, 2, if chain.cmp == Op::CmpLtF { 1 } else { 0 });
+                        }
+                    }
+                    self.packed_op(0x54, 1, 0); // andpd kept (mask=ones where true)
+                    self.packed_op(0x58, $acc, 1);
+                }};
+            }
+            let sse8_l = self.code.label();
+            let sse2_l = self.code.label();
+            let sse_done_l = self.code.label();
+            self.code.place(sse8_l);
+            self.mov_rr(RSI, 8);
+            self.add_imm(RSI, 8);
+            self.cmp_rr(RSI, 9);
+            self.jcc(CC_A, sse2_l);
+            for k in 0..4u8 {
+                if k > 0 {
+                    self.mov_rr(RSI, 8);
+                    self.add_imm(RSI, (k * 2) as i32);
+                }
+                let idx = if k == 0 { 8 } else { RSI };
+                sse_block!(4 + k, idx);
+            }
+            self.add_imm(8, 8);
+            self.jmp(sse8_l);
+            self.code.place(sse2_l);
+            self.pair_guard(RSI, sse_done_l);
+            sse_block!(4, 8);
+            self.add_imm(8, 2);
+            self.jmp(sse2_l);
+            self.code.place(sse_done_l);
+            self.packed_op(0x58, 4, 5);
+            self.packed_op(0x58, 6, 7);
+            self.packed_op(0x58, 4, 6);
+            self.code.emit(&[0x66, 0x0f, 0x28, 0xc4]); // movaps xmm0,xmm4
+                                                       // --- Shared tail: haddpd pair, then scalar remainder.
+            self.code.place(hadd_l);
+            self.code.emit(&[0x66, 0x0f, 0x7c, 0xc0]); // haddpd xmm0,xmm0
+            let loop_l = self.code.label();
+            let done_l = self.code.label();
+            self.code.place(loop_l);
+            self.cmp_rr(8, 9);
+            self.jcc(CC_AE, done_l);
+            match src_ptr[0] {
+                Some(ptr) => self.movsd_load_indexed(1, ptr, 8),
+                None => self.movsd_load_off(1, scalar_off(self, 0)),
+            }
+            match src_ptr[1] {
+                Some(ptr) => self.movsd_load_indexed(2, ptr, 8),
+                None => self.movsd_load_off(2, scalar_off(self, 1)),
+            }
+            self.sse_op(opcode(chain.op1), 1, 2);
+            match src_ptr[2] {
+                Some(ptr) => self.movsd_load_indexed(2, ptr, 8),
+                None => self.movsd_load_off(2, scalar_off(self, 2)),
+            }
+            self.sse_op(opcode(chain.op2), 1, 2);
+            match src_ptr[3] {
+                Some(ptr) => self.movsd_load_indexed(2, ptr, 8),
+                None => self.movsd_load_off(2, scalar_off(self, 3)),
+            }
+            // Scalar cmp xmm1 (t2) vs xmm2 (ext3), bool in rax;
+            // NaN compares false, matching the interpreter.
+            match chain.cmp {
+                Op::CmpGtF => {
+                    self.comisd(1, 2);
+                    self.setcc(0, CC_A);
+                }
+                Op::CmpLtF => {
+                    self.comisd(2, 1);
+                    self.setcc(0, CC_A);
+                }
+                _ => {
+                    self.comisd(1, 2);
+                    self.setcc(0, CC_E);
+                    self.setcc(1, 11); // setnp cl (not NaN)
+                    self.code.emit(&[0x20, 0xc8]); // and al,cl
+                }
+            }
+            self.movzx_rax_al();
+            self.test_rr(RAX, RAX);
+            let skip = self.code.label();
+            self.jcc(CC_E, skip);
+            self.sse_op(0x58, 0, 1); // addsd acc, kept
+            self.code.place(skip);
+            self.inc_reg(8);
+            self.jmp(loop_l);
+            self.code.place(done_l);
+            // Mark intermediates valid (never read again by the
+            // analysis, but keep slots well-formed) and store sum.
+            for mid in pc..pc + 4 {
+                let off = self.seg(seg).slot_off(mid);
+                self.xor_rr(RAX, RAX);
+                self.store_off(RAX, off);
+                self.store_off(9, off + 8);
+                self.set_valid(seg, mid);
+            }
+            self.store_f_result(seg, pc + 4, 0);
         }
 
         fn load_arena(&mut self, seg: usize, pc: usize) {
@@ -3066,28 +3809,34 @@ mod x86 {
             self.cmp_imm(RAX, crate::MAX_ARRAY_ELEMENTS as i32);
             let stub = self.frame_fail(pc, "array length out of allowed range");
             self.jcc(CC_G, stub);
-            self.mov_rr(RDI, RAX);
+            // Small non-escaping arrays live in a 128-byte stack
+            // scratch area (1.0.6); larger ones use the heap.
+            let heap_l = self.code.label();
+            let have_l = self.code.label();
+            if let Some(&scratch) = self.plan.array_off.get(&pc) {
+                self.cmp_imm(RAX, 16);
+                self.jcc(CC_A, heap_l);
+                self.rex(true, false, false, false);
+                self.code.emit(&[0x8d]); // lea rax,[rbx+scratch]
+                self.modrm(2, RAX, RBX);
+                self.code.emit(&scratch.to_le_bytes());
+                self.jmp(have_l);
+                self.code.place(heap_l);
+            }
+            self.load_operand(RDI, seg, pc, f.a);
             self.shl_imm(RDI, 3);
             self.call(self.alloc);
+            self.code.place(have_l);
             let off = self.seg(seg).slot_off(pc);
             self.store_off(RAX, off);
             self.load_operand(RCX, seg, pc, f.a);
             self.store_off(RCX, off + 8);
             self.set_valid(seg, pc);
-            // Fill loop: rax = ptr, r9 = len, rcx = fill bits
-            self.mov_rr(9, RCX);
+            // Fill with rep stosq: rdi = ptr, rcx = len, rax = fill.
+            self.mov_rr(RDI, RAX);
             let boff = self.seg(seg).slot_off(f.b as usize);
-            self.load_off(RCX, boff);
-            self.xor_rr(8, 8);
-            let loop_l = self.code.label();
-            let done_l = self.code.label();
-            self.code.place(loop_l);
-            self.cmp_rr(8, 9);
-            self.jcc(CC_AE, done_l);
-            self.store_indexed(RCX, RAX, 8, 3);
-            self.inc_reg(8);
-            self.jmp(loop_l);
-            self.code.place(done_l);
+            self.load_off(RAX, boff);
+            self.code.emit(&[0xf3, 0x48, 0xab]); // rep stosq
         }
 
         fn array_set(&mut self, seg: usize, pc: usize) {
@@ -3100,10 +3849,41 @@ mod x86 {
             self.cmp_rr(RAX, RCX);
             let stub = self.frame_fail(pc, "array index out of bounds");
             self.jcc(CC_AE, stub);
+            let off = self.seg(seg).slot_off(pc);
+            if self.plan.array_inplace.contains(&pc) {
+                // Source is unique and dead after this set (1.0.6):
+                // mutate in place, no allocation or copy. The
+                // original SSA value is never observed again.
+                let aoff = self.seg(seg).slot_off(f.a as usize);
+                self.load_off(RDX, aoff);
+                self.store_off(RDX, off);
+                self.load_operand_len(RCX, seg, f.a);
+                self.store_off(RCX, off + 8);
+                self.set_valid(seg, pc);
+                self.load_operand(8, seg, pc, f.b);
+                let voff = self.seg(seg).slot_off(f.imm as usize);
+                self.load_off(RCX, voff);
+                self.store_indexed(RCX, RDX, 8, 3);
+                return;
+            }
+            // Small non-escaping result: stack scratch (1.0.6).
+            let heap_l = self.code.label();
+            let have_l = self.code.label();
+            if let Some(&scratch) = self.plan.array_off.get(&pc) {
+                self.load_operand_len(RAX, seg, f.a);
+                self.cmp_imm(RAX, 16);
+                self.jcc(CC_A, heap_l);
+                self.rex(true, false, false, false);
+                self.code.emit(&[0x8d]); // lea rax,[rbx+scratch]
+                self.modrm(2, RAX, RBX);
+                self.code.emit(&scratch.to_le_bytes());
+                self.jmp(have_l);
+                self.code.place(heap_l);
+            }
             self.load_operand_len(RDI, seg, f.a);
             self.shl_imm(RDI, 3);
             self.call(self.alloc);
-            let off = self.seg(seg).slot_off(pc);
+            self.code.place(have_l);
             self.store_off(RAX, off);
             self.load_operand_len(RCX, seg, f.a);
             self.store_off(RCX, off + 8);
@@ -5031,9 +5811,20 @@ mod arm {
             self.cmp_imm(10, crate::MAX_ARRAY_ELEMENTS as i64);
             let stub = self.frame_fail(pc, "array length out of allowed range");
             self.bcond(GT, stub);
+            // Small non-escaping arrays: stack scratch (1.0.6).
+            let heap_l = self.code.label();
+            let have_l = self.code.label();
+            if let Some(&scratch) = self.plan.array_off.get(&pc) {
+                self.cmp_imm(10, 16);
+                self.bcond(HI, heap_l);
+                self.add_imm(11, 19, scratch as i64);
+                self.b(have_l);
+                self.code.place(heap_l);
+            }
             self.add_reg_lsl(0, XZR, 10, 3);
             self.bl(self.alloc);
             self.mov_reg(11, 0);
+            self.code.place(have_l);
             let off = self.seg(seg).slot_off(pc);
             self.store_off(11, off);
             self.store_off(10, off + 8);
@@ -5064,10 +5855,34 @@ mod arm {
             let stub = self.frame_fail(pc, "array index out of bounds");
             self.bcond(HS, stub);
             self.load_operand_len(10, seg, f.a);
+            let off = self.seg(seg).slot_off(pc);
+            if self.plan.array_inplace.contains(&pc) {
+                // Unique, dead source: mutate in place (1.0.6).
+                let aoff = self.seg(seg).slot_off(f.a as usize);
+                self.load_off(11, aoff);
+                self.store_off(11, off);
+                self.store_off(10, off + 8);
+                self.set_valid(seg, pc);
+                self.load_operand(9, seg, pc, f.b);
+                let voff = self.seg(seg).slot_off(f.imm as usize);
+                self.load_off(2, voff);
+                self.add_reg_lsl(16, 11, 9, 3);
+                self.str_off(2, 16, 0);
+                return;
+            }
+            let heap_l = self.code.label();
+            let have_l = self.code.label();
+            if let Some(&scratch) = self.plan.array_off.get(&pc) {
+                self.cmp_imm(10, 16);
+                self.bcond(HI, heap_l);
+                self.add_imm(11, 19, scratch as i64);
+                self.b(have_l);
+                self.code.place(heap_l);
+            }
             self.add_reg_lsl(0, XZR, 10, 3);
             self.bl(self.alloc);
             self.mov_reg(11, 0);
-            let off = self.seg(seg).slot_off(pc);
+            self.code.place(have_l);
             self.store_off(11, off);
             self.store_off(10, off + 8);
             self.set_valid(seg, pc);

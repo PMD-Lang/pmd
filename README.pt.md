@@ -13,7 +13,7 @@
 **Pmd é uma linguagem de programação binária projetada para agentes de IA escreverem, verificarem e executarem.** Os programas são grafos de quadros de instruções fixos de 16 bytes. Um verificador estático confere estrutura, limites, tipos, limites de chamadas e permissões de capacidade antes da execução, e a forma de montagem simbólica (`.pds`) mantém os programas legíveis para humanos e agentes.
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.5](https://img.shields.io/badge/Version-1.0.5-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.6](https://img.shields.io/badge/Version-1.0.6-informational.svg)](./CHANGELOG.md)
 [![Spec: 112 opcodes](https://img.shields.io/badge/Spec-112%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -26,18 +26,18 @@
 - Runtime personalizado da AWS Lambda, gerenciador de pacotes, servidores MCP e LSP, formatador e depurador por quadros
 - Sem crates externos; para compilar basta o Cargo
 
-**Benchmarks e suporte a IA (1.0.5):** as mesmas cargas medidas em 11 linguagens (Pmd interpretador/nativo, Rust, Go, C, C++, Java, Zig, Node, Deno, Bun, Python; melhor de 5 incluindo arranque, linha de arranque melhor de 20, saídas conferidas iguais; método, tabelas e limites completos em `benchmarks/RESULTS.md`, reproduzível com `python3 benchmarks/bench.py`). A VM partilhada é ruidosa: diferenças abaixo de ~20 % são empates, e os números de vector/strings variam entre execuções com a contenção de largura de banda de memória/CPU partilhada. O Pmd nativo é o mais rápido no arranque (0.2 ms) e na varredura de arrays (1.0 ms); escrita+leitura de ficheiro (30.2 ms) fica logo atrás do Zig (28.7) e à frente de Rust/C/C++/Go; fib (4.9 ms) perde para C/C++/Zig/Rust/Go e ganha de Bun/Java/Node/Deno/Python; strings (20.9 ms) ganham de Java/Node/Deno/Python (Rust 22.5 é empate) e perdem para Go/C/Zig/C++/Bun; JSON (202.7 ms) ganha de Go/Zig/Java/Node/Python e perde para Bun/Deno e os parsers Rust/C/C++ feitos à mão (não comparável — ver RESULTS.md); vector (90.7 ms) e arrays (11.7 ms) continuam atrás do grupo nativo. HTTP numa única ligação keep-alive: Pmd `/api/hello` 9564 req/s contra Go `net/http` 10531 (apertado; `/health` 10201 contra 11064, `/` 7991 contra 11139). O verificador verificou um programa de 100k frames em 133.7 ms. O servidor MCP expõe **16 ferramentas** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`) com diagnósticos estruturados (código de erro estável, posição frame/linha, dica de correção), mais `llms.txt`, `llms-full.txt`, `AGENTS.md` e programas executáveis `examples/agent/` para agentes de IA.
+**Benchmarks e suporte a IA (1.0.6):** as mesmas cargas medidas em 11 linguagens (Pmd interpretador/nativo, Rust, Go, C, C++, Java, Zig, Node, Deno, Bun, Python; melhor de 5 incluindo arranque, linha de arranque melhor de 20, saídas conferidas iguais; método, tabelas e limites completos em `benchmarks/RESULTS.md`, reproduzível com `python3 benchmarks/bench.py`). Esta medição correu num host partilhado diferente e mais ocupado (AMD EPYC 9D64) do que o registo 1.0.6, por isso os números absolutos não são diretamente comparáveis entre versões; `benchmarks/RESULTS.md` também regista medições antes/depois da mesma sessão. Diferenças abaixo de ~20 % são empates. O Pmd nativo é o mais rápido em vector (7.5 ms), arranque (0.6 ms) e varredura de arrays (1.3 ms), e empata com o Zig em escrita+leitura de ficheiro (93.6 contra 94.0 ms); fib (8.0 ms) perde para C/C++/Zig/Rust/Go e ganha de Bun/Java/Node/Deno/Python; strings (18.8 ms) perdem para Go/C/Zig/Bun e ganham de Rust/C++/Java/Node/Deno/Python; JSON (201.5 ms) ganha de Go/Zig/Java/Node/Deno/Python e perde para Bun e os parsers Rust/C/C++ feitos à mão (não comparável — ver RESULTS.md); arrays (7.1 ms) perdem para Rust/Go/C/Zig. HTTP numa única ligação keep-alive: Pmd `/api/hello` 4964 req/s contra Go `net/http` 4893 (`/health` 5790 contra 4996, `/` 3713 contra 4649). O verificador verificou um programa de 100k frames em 171.4 ms. O servidor MCP expõe **16 ferramentas** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`) com diagnósticos estruturados (código de erro estável, posição frame/linha, dica de correção), mais `llms.txt`, `llms-full.txt`, `AGENTS.md` e programas executáveis `examples/agent/` para agentes de IA.
 
 | Workload | Pmd interp | Pmd native | Rust -O | Go | C -O2 | C++ -O2 | Java | Zig | Node | Deno | Bun | Python |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| fib(27) | 457.0 | 4.9 | 2.1 | 4.2 | 1.3 | 1.5 | 36.2 | 1.9 | 87.1 | 26.6 | 9.8 | 59.6 |
-| strings x200k | 109.8 | 20.9 | 22.5 | 8.2 | 6.9 | 13.2 | 108.8 | 7.8 | 97.6 | 53.8 | 11.3 | 112.0 |
-| json x200k | 490.2 | 202.7 | 61.2 | 1094.6 | 77.8 | 78.7 | 306.5 | 744.5 | 259.5 | 182.0 | 81.3 | 1328.2 |
-| vector 1M f64 x10 | 142.7 | 90.7 | 11.3 | 21.7 | 16.7 | 19.1 | 94.9 | 8.8 | 110.5 | 70.9 | 27.8 | 1281.3 |
-| arrays create/set/get x200k | 61.9 | 11.7 | 1.9 | 3.4 | 3.4 | 5.7 | 55.2 | 6.4 | 106.4 | 56.7 | 20.4 | 84.7 |
-| arrays scan x100k | 17.2 | 1.0 | 1.1 | 2.7 | 1.4 | 2.6 | 36.1 | 1.1 | 87.0 | 41.1 | 10.0 | 39.1 |
-| file write+read 44B x2000 | 38.0 | 30.2 | 31.3 | 53.2 | 34.1 | 33.1 | 127.5 | 28.7 | 118.4 | 85.7 | 37.4 | 93.9 |
-| startup | 1.5 | 0.2 | 1.2 | 2.0 | 0.8 | 0.8 | 31.7 | 0.6 | 78.3 | 22.2 | 5.1 | 24.2 |
+| fib(27) | 548.4 | 8.0 | 3.1 | 5.4 | 2.1 | 2.1 | 57.0 | 2.2 | 115.9 | 49.5 | 18.3 | 77.4 |
+| strings x200k | 105.8 | 18.8 | 31.5 | 10.4 | 8.8 | 19.8 | 127.5 | 10.0 | 133.1 | 52.1 | 17.3 | 138.1 |
+| json x200k | 294.1 | 201.5 | 77.9 | 1271.4 | 93.9 | 111.1 | 379.9 | 1197.1 | 351.1 | 211.1 | 115.9 | 1542.1 |
+| vector 1M f64 x10 | 229.1 | 7.5 | 14.9 | 28.2 | 23.9 | 28.6 | 119.6 | 13.0 | 148.0 | 71.4 | 37.5 | 1726.2 |
+| arrays create/set/get x200k | 79.5 | 7.1 | 2.5 | 5.8 | 5.3 | 9.1 | 79.3 | 3.7 | 139.8 | 61.1 | 31.5 | 108.8 |
+| arrays scan x100k | 21.9 | 1.3 | 2.1 | 4.5 | 2.4 | 3.9 | 51.1 | 2.2 | 111.0 | 36.2 | 12.7 | 49.3 |
+| file write+read 44B x2000 | 111.5 | 93.6 | 101.2 | 141.3 | 106.5 | 100.6 | 231.1 | 94.0 | 217.3 | 149.3 | 97.6 | 197.0 |
+| startup | 2.7 | 0.6 | 2.0 | 3.6 | 1.5 | 1.5 | 47.2 | 1.3 | 110.2 | 30.9 | 9.6 | 33.3 |
 
 **Pmd 1.0.3 — ferramentas de análise para agentes:** `pmd repair` transforma um programa quebrado em diagnóstico estruturado mais patches legíveis por máquina, aplicando correções seguras (capability ausente, erro de digitação inequívoco de opcode/capability) em loop até verificar; `pmd audit` relata capabilities declaradas versus realmente usadas e cada local de efeito, com veredito de política allow/deny para CI; `pmd diff` compara dois programas por impressão digital SHA-256 canónica (comentários e renomeações SSA invisíveis), com mudanças de opcode/capability/assinatura e sinalizadores de risco de comportamento; `pmd budget` estima frames executados (loops constantes dobrados), profundidade/número de chamadas e memória de arena em relação aos orçamentos do chamador. As quatro também são ferramentas MCP (12 no total), suportam `--json` e códigos de saída para CI, e nunca executam o programa analisado.
 
@@ -45,9 +45,11 @@
 
 **Pmd 1.0.5 — benchmarks expandidos e correções de desempenho:** a suite cresceu para 11 linguagens com uma comparação HTTP contra Go `net/http`, e inclui duas rondas de otimizações medidas. Ronda 1: o I/O de ficheiro nativo lê exatamente o tamanho `fstat` com um buffer de caminho na stack (antes: reserva de 64 KiB com duplicação, ~192 KiB de crescimento do heap por leitura pequena), escrita+leitura 44B x2000 nativa 81.1 ms (1.0.2, mais lenta que o interpretador) → 30.2 ms; `array_len`/`array_i64_get`/`array_f64_get` do interpretador emprestam o slot em vez de clonar o array inteiro a cada leitura, varredura x100k interpretador 2508.5 → 17.2 ms (~146x); omissão da verificação de validade para operandos provados no AOT (x86_64 + AArch64). Ronda 2: as listas de argumentos são alocadas na stack em vez do heap em cada chamada — com a omissão de validade, fib(27) nativo 20.4 ms (1.0.2) → 4.9 ms; o handler HTTP é chamado diretamente na thread de ligação, sem criar thread com stack de 256 MB nem reverificar por pedido — `/api/hello` sobe ~2.9x para 9564 req/s, `/` ~2.3x para 7991 req/s, perto dos 10531/11139 do Go; o copy-on-write de arrays usa `rep movsb`; o loop vector é desenrolado em 4 pares SSE2 (8 f64/iteração) — nenhum ganho é afirmado nos dois últimos, o ruído da VM partilhada esconde-o. Por que vector/JSON/arrays continuam atrás do grupo nativo: vector é SSE2 2-wide, não AVX2, com 4 passagens separadas sem fusão; JSON aloca por nó; arrays copiam a cada set. O formato binário `.pd` versão 1.2, os 112 opcodes e as 16 ferramentas MCP não mudam.
 
+**Pmd 1.0.6 — desempenho de vector, JSON e arrays pequenos:** dispatch AVX2 em tempo de execução (CPUID/OSXSAVE/XCR0) com fallback SSE2 e cadeia binop/binop/cmp/select_zero/reduce_sum fundida (um ciclo, sem vetores intermédios; NEON em AArch64): vector nativo 220.5 → 7.8 ms na mesma sessão, o mais rápido da tabela de 11 linguagens com 7.5 ms. O JSON recebeu slices de strings zero-copy, stringify por chunks, caminho rápido de inteiros e profundidade armazenada O(1) no runtime nativo, mais valores partilhados com Arc e movimento de fonte morta no interpretador (JSON interpretador 575.8 → ~290 ms mesma sessão). Arrays são alterados no local quando a fonte está comprovadamente morta e arrays pequenos que não escapam usam um scratch de pilha de 128 bytes (arrays nativo 12.2 → 7.1 ms mesma sessão). cmp/select_zero AVX2 independentes ainda não são emitidos separadamente. O formato binário `.pd` versão 1.2, os 112 opcodes e as 16 ferramentas MCP não mudam.
+
 ## Instalação
 
-Baixe o Pmd 1.0.5 em [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): pacotes tar para Linux x86_64 e AArch64 ou o pacote Debian, verificáveis com `SHA256SUMS`.
+Baixe o Pmd 1.0.6 em [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): pacotes tar para Linux x86_64 e AArch64 ou o pacote Debian, verificáveis com `SHA256SUMS`.
 
 ```sh
 ./install.sh
@@ -57,6 +59,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-A versão estável atual é 1.0.5. A especificação completa está em [SPEC.md](SPEC.md) (em inglês); esta página é um resumo.
+A versão estável atual é 1.0.6. A especificação completa está em [SPEC.md](SPEC.md) (em inglês); esta página é um resumo.
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

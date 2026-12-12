@@ -385,7 +385,22 @@ impl<'a> Buf<'a> {
         self.len += bytes.len();
     }
     fn push_byte(&mut self, b: u8) {
-        self.push(&[b]);
+        if self.len == self.cap {
+            self.reserve(1);
+        }
+        unsafe {
+            *self.ptr.add(self.len) = b;
+        }
+        self.len += 1;
+    }
+    fn push_u64(&mut self, v: u64) {
+        if self.len + 8 > self.cap {
+            self.reserve(8);
+        }
+        unsafe {
+            core::ptr::write_unaligned(self.ptr.add(self.len) as *mut u64, v);
+        }
+        self.len += 8;
     }
     fn as_slice(&self) -> &'static [u8] {
         if self.ptr.is_null() {
@@ -1009,7 +1024,9 @@ fn json_node(rt: &Rt, tag: u64, x: u64, y: u64) -> *mut u64 {
         *p = tag;
         *p.add(1) = x;
         *p.add(2) = y;
-        *p.add(3) = 0;
+        // z = subtree depth (1 for leaves), maintained by every
+        // container constructor so depth checks are O(1) (1.0.6).
+        *p.add(3) = 1;
     }
     p
 }
@@ -1030,31 +1047,9 @@ fn json_type_name(tag: u64) -> &'static str {
 }
 
 fn json_depth(node: *const u64) -> usize {
-    // Depth is bounded by construction (parse/push/set enforce
-    // MAX_JSON_DEPTH), so plain recursion cannot overflow.
-    unsafe {
-        match *node {
-            jtag::ARR => {
-                let items = *node.add(1) as *const u64;
-                let len = *node.add(2) as usize;
-                let mut max = 0usize;
-                for i in 0..len {
-                    max = max.max(json_depth(*items.add(i) as *const u64));
-                }
-                max + 1
-            }
-            jtag::OBJ => {
-                let entries = *node.add(1) as *const u64;
-                let len = *node.add(2) as usize;
-                let mut max = 0usize;
-                for i in 0..len {
-                    max = max.max(json_depth(*entries.add(i * 3 + 2) as *const u64));
-                }
-                max + 1
-            }
-            _ => 1,
-        }
-    }
+    // Stored in the node's z word by construction (parse/push/set
+    // maintain it and enforce MAX_JSON_DEPTH), so this is O(1).
+    unsafe { *node.add(3) as usize }
 }
 
 struct ParseErr {
@@ -1134,16 +1129,20 @@ impl<'a> JsonParser<'a> {
                     self.pos += 1;
                     return Ok(json_node(self.rt, jtag::ARR, items.ptr as u64, 0));
                 }
+                let mut max_child = 0usize;
                 loop {
                     let v = self.value(depth + 1)?;
-                    items.push(&(v as u64).to_le_bytes());
+                    max_child = max_child.max(json_depth(v));
+                    items.push_u64(v as u64);
                     self.skip_ws();
                     match self.peek() {
                         Some(b',') => self.pos += 1,
                         Some(b']') => {
                             self.pos += 1;
                             let len = (items.len / 8) as u64;
-                            return Ok(json_node(self.rt, jtag::ARR, items.ptr as u64, len));
+                            let node = json_node(self.rt, jtag::ARR, items.ptr as u64, len);
+                            unsafe { *node.add(3) = (max_child + 1) as u64 };
+                            return Ok(node);
                         }
                         _ => return Err(self.err("expected ',' or ']' in array")),
                     }
@@ -1162,6 +1161,7 @@ impl<'a> JsonParser<'a> {
                     self.pos += 1;
                     return Ok(json_node(self.rt, jtag::OBJ, entries.ptr as u64, 0));
                 }
+                let mut max_child = 0usize;
                 loop {
                     self.skip_ws();
                     if self.peek() != Some(b'"') {
@@ -1170,6 +1170,7 @@ impl<'a> JsonParser<'a> {
                     let (kptr, klen) = self.string()?;
                     self.expect(b':', "expected ':'")?;
                     let val = self.value(depth + 1)?;
+                    max_child = max_child.max(json_depth(val));
                     // Duplicate keys keep the first position, last value.
                     let key = unsafe { core::slice::from_raw_parts(kptr, klen) };
                     let count = entries.len / 24;
@@ -1187,9 +1188,9 @@ impl<'a> JsonParser<'a> {
                         }
                     }
                     if !replaced {
-                        entries.push(&(kptr as u64).to_le_bytes());
-                        entries.push(&(klen as u64).to_le_bytes());
-                        entries.push(&(val as u64).to_le_bytes());
+                        entries.push_u64(kptr as u64);
+                        entries.push_u64(klen as u64);
+                        entries.push_u64(val as u64);
                     }
                     self.skip_ws();
                     match self.peek() {
@@ -1197,7 +1198,9 @@ impl<'a> JsonParser<'a> {
                         Some(b'}') => {
                             self.pos += 1;
                             let len = (entries.len / 24) as u64;
-                            return Ok(json_node(self.rt, jtag::OBJ, entries.ptr as u64, len));
+                            let node = json_node(self.rt, jtag::OBJ, entries.ptr as u64, len);
+                            unsafe { *node.add(3) = (max_child + 1) as u64 };
+                            return Ok(node);
                         }
                         _ => return Err(self.err("expected ',' or '}' in object")),
                     }
@@ -1220,18 +1223,52 @@ impl<'a> JsonParser<'a> {
     fn string(&mut self) -> Result<(*const u8, usize), ParseErr> {
         // Caller checked the opening quote.
         self.pos += 1;
+        let start = self.pos;
+        // Fast path (1.0.6): no escapes/control chars -> point
+        // straight into the input text (immutable), no copy or
+        // allocation. UTF-8 validity is checked once per chunk.
+        let mut i = start;
+        while i < self.bytes.len() {
+            match self.bytes[i] {
+                b'"' => {
+                    let chunk = &self.bytes[start..i];
+                    if chunk.iter().any(|&b| b >= 0x80)
+                        && core::str::from_utf8(chunk).is_err()
+                    {
+                        return Err(self.err("invalid UTF-8"));
+                    }
+                    self.pos = i + 1;
+                    return Ok((chunk.as_ptr(), chunk.len()));
+                }
+                b'\\' | 0x00..=0x1f => break,
+                _ => i += 1,
+            }
+        }
+        // Escape path: copy plain chunks, decode escapes.
         let mut out = Buf::new(
             self.rt,
             MAX_STRING_BYTES,
             "json parse error: input exceeds size limit",
         );
         loop {
+            let chunk_start = self.pos;
+            while self.pos < self.bytes.len()
+                && !matches!(self.bytes[self.pos], b'"' | b'\\' | 0x00..=0x1f)
+            {
+                self.pos += 1;
+            }
+            if self.pos > chunk_start {
+                let chunk = &self.bytes[chunk_start..self.pos];
+                if chunk.iter().any(|&b| b >= 0x80) && core::str::from_utf8(chunk).is_err() {
+                    return Err(self.err("invalid UTF-8"));
+                }
+                out.push(chunk);
+            }
             let b = self.peek().ok_or_else(|| self.err("unterminated string"))?;
             match b {
                 b'"' => {
                     self.pos += 1;
                     if out.ptr.is_null() {
-                        // Empty string: point at a valid address.
                         out.reserve(1);
                     }
                     return Ok((out.ptr, out.len));
@@ -1275,16 +1312,7 @@ impl<'a> JsonParser<'a> {
                         _ => return Err(self.err("invalid escape")),
                     }
                 }
-                0x00..=0x1f => return Err(self.err("control character in string")),
-                _ => {
-                    // Copy one UTF-8 scalar; input is a str, so valid.
-                    let rest = core::str::from_utf8(&self.bytes[self.pos..])
-                        .map_err(|_| self.err("invalid UTF-8"))?;
-                    let ch = rest.chars().next().unwrap();
-                    let mut buf = [0u8; 4];
-                    out.push(ch.encode_utf8(&mut buf).as_bytes());
-                    self.pos += ch.len_utf8();
-                }
+                _ => return Err(self.err("control character in string")),
             }
         }
     }
@@ -1324,6 +1352,19 @@ impl<'a> JsonParser<'a> {
             }
         }
         let text = unsafe { core::str::from_utf8_unchecked(&self.bytes[start..self.pos]) };
+        // Integer fast path (1.0.6): short integers accumulate
+        // directly instead of going through f64 parsing.
+        let digits = text.strip_prefix('-').unwrap_or(text);
+        if digits.len() <= 15 && digits.bytes().all(|b| b.is_ascii_digit()) {
+            let mut v: i64 = 0;
+            for b in digits.bytes() {
+                v = v * 10 + (b - b'0') as i64;
+            }
+            if text.starts_with('-') {
+                v = -v;
+            }
+            return Ok(json_node(self.rt, jtag::NUM, (v as f64).to_bits(), 0));
+        }
         let v: f64 = text.parse().map_err(|_| self.err("invalid number"))?;
         if !v.is_finite() {
             return Err(self.err("number out of range"));
@@ -1354,24 +1395,32 @@ fn parse_json(rt: &Rt, text: &[u8]) -> Result<*mut u64, ParseErr> {
 
 fn write_json_string(out: &mut Buf, s: &[u8]) {
     out.push_byte(b'"');
-    let text = unsafe { core::str::from_utf8_unchecked(s) };
-    for ch in text.chars() {
-        match ch {
-            '"' => out.push(b"\\\""),
-            '\\' => out.push(b"\\\\"),
-            '\n' => out.push(b"\\n"),
-            '\r' => out.push(b"\\r"),
-            '\t' => out.push(b"\\t"),
-            '\u{0008}' => out.push(b"\\b"),
-            '\u{000c}' => out.push(b"\\f"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
+    // Copy plain chunks; only quote/backslash/control escape.
+    let mut i = 0;
+    while i < s.len() {
+        let chunk_start = i;
+        while i < s.len() && !matches!(s[i], b'"' | b'\\' | 0x00..=0x1f) {
+            i += 1;
+        }
+        if i > chunk_start {
+            out.push(&s[chunk_start..i]);
+        }
+        if i >= s.len() {
+            break;
+        }
+        match s[i] {
+            b'"' => out.push(b"\\\""),
+            b'\\' => out.push(b"\\\\"),
+            b'\n' => out.push(b"\\n"),
+            b'\r' => out.push(b"\\r"),
+            b'\t' => out.push(b"\\t"),
+            0x08 => out.push(b"\\b"),
+            0x0c => out.push(b"\\f"),
             c => {
-                let mut buf = [0u8; 4];
-                out.push(c.encode_utf8(&mut buf).as_bytes());
+                let _ = write!(out, "\\u{:04x}", c);
             }
         }
+        i += 1;
     }
     out.push_byte(b'"');
 }
@@ -1615,6 +1664,9 @@ fn exec_json_op(rt: &Rt, opcode: u64) {
                 *new_items.add(len) = value as u64;
             }
             let out = json_node(rt, jtag::ARR, new_items as u64, (len + 1) as u64);
+            unsafe {
+                *out.add(3) = json_depth(node).max(json_depth(value) + 1) as u64;
+            }
             if json_depth(out) > MAX_JSON_DEPTH {
                 rt.fail(format_args!("json nesting too deep"));
             }
@@ -1663,6 +1715,9 @@ fn exec_json_op(rt: &Rt, opcode: u64) {
                 }
             }
             let out = json_node(rt, jtag::OBJ, new_entries as u64, new_len as u64);
+            unsafe {
+                *out.add(3) = json_depth(node).max(json_depth(value) + 1) as u64;
+            }
             if json_depth(out) > MAX_JSON_DEPTH {
                 rt.fail(format_args!("json nesting too deep"));
             }

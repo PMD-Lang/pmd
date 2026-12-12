@@ -13,7 +13,7 @@
 **Pmd 是为 AI 智能体编写、验证和运行而设计的二进制编程语言。** 程序是由固定 16 字节指令帧组成的图。静态验证器在运行前检查结构、边界、类型、调用限制和能力授权；符号汇编形式（`.pds`）使程序对人类和智能体都易于阅读。
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.5](https://img.shields.io/badge/Version-1.0.5-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.6](https://img.shields.io/badge/Version-1.0.6-informational.svg)](./CHANGELOG.md)
 [![Spec: 112 opcodes](https://img.shields.io/badge/Spec-112%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -26,18 +26,18 @@
 - AWS Lambda 自定义运行时、包管理器、MCP 与 LSP 服务器、格式化工具和帧级调试器
 - 无外部 crate，仅需 Cargo 即可构建
 
-**基准测试与 AI 支持（1.0.5）：**相同工作负载在 11 种语言中测量（Pmd 解释器/原生、Rust、Go、C、C++、Java、Zig、Node、Deno、Bun、Python；5 次取最佳含启动，启动行 20 次取最佳，输出已交叉核对一致；完整方法、表格与限制见 `benchmarks/RESULTS.md`，可用 `python3 benchmarks/bench.py` 复现）。共享 VM 噪声很大：小于 ~20% 的差异视为平局，vector/strings 数字会因共享内存带宽/CPU 争用在各次运行间波动。Pmd 原生在启动（0.2 ms）和数组扫描（1.0 ms）最快；文件写入+读取（30.2 ms）略落后 Zig（28.7），领先 Rust/C/C++/Go；fib（4.9 ms）输给 C/C++/Zig/Rust/Go，胜 Bun/Java/Node/Deno/Python；字符串（20.9 ms）胜 Java/Node/Deno/Python（Rust 22.5 为平局），输给 Go/C/Zig/C++/Bun；JSON（202.7 ms）胜 Go/Zig/Java/Node/Python，输给 Bun/Deno 和手写的 Rust/C/C++ 解析器（不可比——见 RESULTS.md）；vector（90.7 ms）和 arrays（11.7 ms）仍落后原生组。单条 keep-alive 连接 HTTP：Pmd `/api/hello` 9564 req/s 对 Go `net/http` 10531（接近；`/health` 10201 对 11064，`/` 7991 对 11139）。验证器在 133.7 ms 内检查了 100k 帧程序。MCP 服务器提供 **16 个工具** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`)，带结构化诊断（稳定错误码、帧/行位置、修复提示），以及 `llms.txt`、`llms-full.txt`、`AGENTS.md` 和可运行的 `examples/agent/` 程序，供 AI 代理使用。
+**基准测试与 AI 支持（1.0.6）：**相同工作负载在 11 种语言中测量（Pmd 解释器/原生、Rust、Go、C、C++、Java、Zig、Node、Deno、Bun、Python；5 次取最佳含启动，启动行 20 次取最佳，输出已交叉核对一致；完整方法、表格与限制见 `benchmarks/RESULTS.md`，可用 `python3 benchmarks/bench.py` 复现）。本次运行在另一台更繁忙的共享主机（AMD EPYC 9D64）上，绝对数字不能与 1.0.6 记录直接比较；`benchmarks/RESULTS.md` 还记录了同一会话内的优化前后测量。小于 ~20% 的差异视为平局。Pmd 原生在 vector（7.5 ms）、启动（0.6 ms）和数组扫描（1.3 ms）最快，文件写入+读取与 Zig 平局（93.6 对 94.0 ms）；fib（8.0 ms）输给 C/C++/Zig/Rust/Go，胜 Bun/Java/Node/Deno/Python；字符串（18.8 ms）输给 Go/C/Zig/Bun，胜 Rust/C++/Java/Node/Deno/Python；JSON（201.5 ms）胜 Go/Zig/Java/Node/Deno/Python，输给 Bun 和手写的 Rust/C/C++ 解析器（不可比——见 RESULTS.md）；arrays（7.1 ms）输给 Rust/Go/C/Zig。单条 keep-alive 连接 HTTP：Pmd `/api/hello` 4964 req/s 对 Go `net/http` 4893（`/health` 5790 对 4996，`/` 3713 对 4649）。验证器在 171.4 ms 内检查了 100k 帧程序。MCP 服务器提供 **16 个工具** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`)，带结构化诊断（稳定错误码、帧/行位置、修复提示），以及 `llms.txt`、`llms-full.txt`、`AGENTS.md` 和可运行的 `examples/agent/` 程序，供 AI 代理使用。
 
 | Workload | Pmd interp | Pmd native | Rust -O | Go | C -O2 | C++ -O2 | Java | Zig | Node | Deno | Bun | Python |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| fib(27) | 457.0 | 4.9 | 2.1 | 4.2 | 1.3 | 1.5 | 36.2 | 1.9 | 87.1 | 26.6 | 9.8 | 59.6 |
-| strings x200k | 109.8 | 20.9 | 22.5 | 8.2 | 6.9 | 13.2 | 108.8 | 7.8 | 97.6 | 53.8 | 11.3 | 112.0 |
-| json x200k | 490.2 | 202.7 | 61.2 | 1094.6 | 77.8 | 78.7 | 306.5 | 744.5 | 259.5 | 182.0 | 81.3 | 1328.2 |
-| vector 1M f64 x10 | 142.7 | 90.7 | 11.3 | 21.7 | 16.7 | 19.1 | 94.9 | 8.8 | 110.5 | 70.9 | 27.8 | 1281.3 |
-| arrays create/set/get x200k | 61.9 | 11.7 | 1.9 | 3.4 | 3.4 | 5.7 | 55.2 | 6.4 | 106.4 | 56.7 | 20.4 | 84.7 |
-| arrays scan x100k | 17.2 | 1.0 | 1.1 | 2.7 | 1.4 | 2.6 | 36.1 | 1.1 | 87.0 | 41.1 | 10.0 | 39.1 |
-| file write+read 44B x2000 | 38.0 | 30.2 | 31.3 | 53.2 | 34.1 | 33.1 | 127.5 | 28.7 | 118.4 | 85.7 | 37.4 | 93.9 |
-| startup | 1.5 | 0.2 | 1.2 | 2.0 | 0.8 | 0.8 | 31.7 | 0.6 | 78.3 | 22.2 | 5.1 | 24.2 |
+| fib(27) | 548.4 | 8.0 | 3.1 | 5.4 | 2.1 | 2.1 | 57.0 | 2.2 | 115.9 | 49.5 | 18.3 | 77.4 |
+| strings x200k | 105.8 | 18.8 | 31.5 | 10.4 | 8.8 | 19.8 | 127.5 | 10.0 | 133.1 | 52.1 | 17.3 | 138.1 |
+| json x200k | 294.1 | 201.5 | 77.9 | 1271.4 | 93.9 | 111.1 | 379.9 | 1197.1 | 351.1 | 211.1 | 115.9 | 1542.1 |
+| vector 1M f64 x10 | 229.1 | 7.5 | 14.9 | 28.2 | 23.9 | 28.6 | 119.6 | 13.0 | 148.0 | 71.4 | 37.5 | 1726.2 |
+| arrays create/set/get x200k | 79.5 | 7.1 | 2.5 | 5.8 | 5.3 | 9.1 | 79.3 | 3.7 | 139.8 | 61.1 | 31.5 | 108.8 |
+| arrays scan x100k | 21.9 | 1.3 | 2.1 | 4.5 | 2.4 | 3.9 | 51.1 | 2.2 | 111.0 | 36.2 | 12.7 | 49.3 |
+| file write+read 44B x2000 | 111.5 | 93.6 | 101.2 | 141.3 | 106.5 | 100.6 | 231.1 | 94.0 | 217.3 | 149.3 | 97.6 | 197.0 |
+| startup | 2.7 | 0.6 | 2.0 | 3.6 | 1.5 | 1.5 | 47.2 | 1.3 | 110.2 | 30.9 | 9.6 | 33.3 |
 
 **Pmd 1.0.3——智能体分析工具：** `pmd repair` 将出错程序转化为结构化诊断和机器可读的补丁，自动应用安全修复（缺失能力声明、无歧义的操作码/能力名拼写错误）并循环至验证通过；`pmd audit` 报告声明与实际使用的能力及每个副作用点，并给出 allow/deny 策略判定供 CI 使用；`pmd diff` 用规范化 SHA-256 指纹（注释与 SSA 重命名不可见）比较两个程序，列出操作码/能力/签名变化与行为风险标记；`pmd budget` 估算执行帧数（折叠常量循环）、调用深度/次数与 arena 内存并与调用方预算比较。四者也都是 MCP 工具（共 12 个），支持 `--json` 与 CI 退出码，且从不执行被分析的程序。
 
@@ -45,9 +45,11 @@
 
 **Pmd 1.0.5 — 扩展基准与性能修复：**基准套件扩展到 11 种语言并加入与 Go `net/http` 的 HTTP 对比，包含两轮实测优化。第一轮：原生文件 I/O 按 `fstat` 精确大小读取，路径缓冲区在栈上（此前：预留 64 KiB 再翻倍，每次小读取堆增长 ~192 KiB），44B 写入+读取 x2000 原生 81.1 ms（1.0.2，慢于解释器）→ 30.2 ms；解释器的 `array_len`/`array_i64_get`/`array_f64_get` 借用槽位而非每次读取克隆整个数组，x100k 数组扫描解释器 2508.5 → 17.2 ms（~146x）；AOT 对已证明操作数省略有效性检查（x86_64 + AArch64）。第二轮：参数列表在每次调用时分配在栈上而非堆上——与省略有效性检查一起，fib(27) 原生 20.4 ms（1.0.2）→ 4.9 ms；HTTP 处理程序直接在连接线程上调用，不再启动 256 MB 栈线程、也不再每请求重新验证——`/api/hello` 提升 ~2.9x 至 9564 req/s，`/` 提升 ~2.3x 至 7991 req/s，接近 Go 的 10531/11139；数组 copy-on-write 使用 `rep movsb`；向量循环展开 4 对 SSE2（8 f64/迭代）——后两项不声称收益，共享 VM 噪声将其淹没。vector/JSON/arrays 仍落后原生组的原因：vector 是 SSE2 2-wide 而非 AVX2，且 4 个独立 pass 未融合；JSON 按节点分配；数组每次 set 都 copy-on-write。`.pd` 二进制格式版本 1.2、112 个操作码和 16 个 MCP 工具不变。
 
+**Pmd 1.0.6 — vector、JSON 与小数组性能：**AVX2 运行时分发（CPUID/OSXSAVE/XCR0）带 SSE2 回退，并融合 binop/binop/cmp/select_zero/reduce_sum 链（单循环、无中间向量；AArch64 用 NEON），同一会话内 vector 原生 220.5 → 7.8 ms，以 7.5 ms 为 11 语言表中最快。JSON 在原生运行时获得零拷贝字符串切片、分块 stringify、整数快速路径和 O(1) 存储深度，解释器获得 Arc 共享值与死源移动（JSON 解释器同一会话 575.8 → ~290 ms）。源可证明已死时数组原地 set，小型非逃逸数组使用 128 字节栈 scratch（arrays 原生同一会话 12.2 → 7.1 ms）。独立 AVX2 cmp/select_zero 尚未单独发出。`.pd` 二进制格式版本 1.2、112 个 opcode 和 16 个 MCP 工具不变。
+
 ## 安装
 
-从 [GitHub Releases](https://github.com/PMD-Lang/pmd/releases) 下载 Pmd 1.0.5：Linux x86_64 与 AArch64 的 tar 包，或 Debian 软件包，并用 `SHA256SUMS` 校验。
+从 [GitHub Releases](https://github.com/PMD-Lang/pmd/releases) 下载 Pmd 1.0.6：Linux x86_64 与 AArch64 的 tar 包，或 Debian 软件包，并用 `SHA256SUMS` 校验。
 
 ```sh
 ./install.sh
@@ -57,6 +59,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-当前稳定版本为 1.0.5。完整规范见 [SPEC.md](SPEC.md)（英文）；本页为摘要。
+当前稳定版本为 1.0.6。完整规范见 [SPEC.md](SPEC.md)（英文）；本页为摘要。
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

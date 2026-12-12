@@ -29,18 +29,18 @@ cargo build --release
 ./target/release/pmd new --lambda myfn  # AWS Lambda custom runtime scaffold
 ```
 
-**ベンチマークと AI サポート（1.0.5）：**同じワークロードを 11 言語で測定（Pmd インタプリタ/ネイティブ、Rust、Go、C、C++、Java、Zig、Node、Deno、Bun、Python；起動込み best of 5、起動行は best of 20、出力は一致を相互確認；完全な手法・表・制限は `benchmarks/RESULTS.md`、`python3 benchmarks/bench.py` で再現可能）。共有 VM はノイズが大きい：~20% 未満の差は同等とみなし、vector/strings の数値は共有メモリ帯域/CPU 競合で実行ごとに変動する。Pmd ネイティブは起動（0.2 ms）と配列スキャン（1.0 ms）で最速；ファイル書き込み+読み取り（30.2 ms）は Zig（28.7）に僅差で次ぎ、Rust/C/C++/Go より速い；fib（4.9 ms）は C/C++/Zig/Rust/Go に負け、Bun/Java/Node/Deno/Python に勝つ；文字列（20.9 ms）は Java/Node/Deno/Python に勝ち（Rust 22.5 は同等）、Go/C/Zig/C++/Bun に負ける；JSON（202.7 ms）は Go/Zig/Java/Node/Python に勝ち、Bun/Deno と手書き Rust/C/C++ パーサに負ける（同条件ではない——RESULTS.md 参照）；vector（90.7 ms）と arrays（11.7 ms）はまだネイティブ群に遅れる。単一 keep-alive 接続の HTTP：Pmd `/api/hello` 9564 req/s 対 Go `net/http` 10531（僅差；`/health` 10201 対 11064、`/` 7991 対 11139）。検証器は 100k フレームのプログラムを 133.7 ms で検査した。MCP サーバは **16 ツール** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`) を構造化診断（安定したエラーコード、フレーム/行位置、修正ヒント）とともに提供し、`llms.txt`、`llms-full.txt`、`AGENTS.md`、実行可能な `examples/agent/` プログラムも AI エージェント向けに備える。
+**ベンチマークと AI サポート（1.0.6）：**同じワークロードを 11 言語で測定（Pmd インタプリタ/ネイティブ、Rust、Go、C、C++、Java、Zig、Node、Deno、Bun、Python；起動込み best of 5、起動行は best of 20、出力は一致を相互確認；完全な手法・表・制限は `benchmarks/RESULTS.md`、`python3 benchmarks/bench.py` で再現可能）。今回は 1.0.6 の記録とは別の、より混雑した共有ホスト（AMD EPYC 9D64）で測定したため、絶対値はリリース間で直接比較できない；`benchmarks/RESULTS.md` には同一セッションでの最適化前後の測定も記録している。~20% 未満の差は同等とみなす。Pmd ネイティブは vector（7.5 ms）、起動（0.6 ms）、配列スキャン（1.3 ms）で最速、ファイル書き込み+読み取りは Zig と同等（93.6 対 94.0 ms）；fib（8.0 ms）は C/C++/Zig/Rust/Go に負け、Bun/Java/Node/Deno/Python に勝つ；文字列（18.8 ms）は Go/C/Zig/Bun に負け、Rust/C++/Java/Node/Deno/Python に勝つ；JSON（201.5 ms）は Go/Zig/Java/Node/Deno/Python に勝ち、Bun と手書き Rust/C/C++ パーサに負ける（同条件ではない——RESULTS.md 参照）；arrays（7.1 ms）は Rust/Go/C/Zig に負ける。単一 keep-alive 接続の HTTP：Pmd `/api/hello` 4964 req/s 対 Go `net/http` 4893（`/health` 5790 対 4996、`/` 3713 対 4649）。検証器は 100k フレームのプログラムを 171.4 ms で検査した。MCP サーバは **16 ツール** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`) を構造化診断（安定したエラーコード、フレーム/行位置、修正ヒント）とともに提供し、`llms.txt`、`llms-full.txt`、`AGENTS.md`、実行可能な `examples/agent/` プログラムも AI エージェント向けに備える。
 
 | Workload | Pmd interp | Pmd native | Rust -O | Go | C -O2 | C++ -O2 | Java | Zig | Node | Deno | Bun | Python |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| fib(27) | 457.0 | 4.9 | 2.1 | 4.2 | 1.3 | 1.5 | 36.2 | 1.9 | 87.1 | 26.6 | 9.8 | 59.6 |
-| strings x200k | 109.8 | 20.9 | 22.5 | 8.2 | 6.9 | 13.2 | 108.8 | 7.8 | 97.6 | 53.8 | 11.3 | 112.0 |
-| json x200k | 490.2 | 202.7 | 61.2 | 1094.6 | 77.8 | 78.7 | 306.5 | 744.5 | 259.5 | 182.0 | 81.3 | 1328.2 |
-| vector 1M f64 x10 | 142.7 | 90.7 | 11.3 | 21.7 | 16.7 | 19.1 | 94.9 | 8.8 | 110.5 | 70.9 | 27.8 | 1281.3 |
-| arrays create/set/get x200k | 61.9 | 11.7 | 1.9 | 3.4 | 3.4 | 5.7 | 55.2 | 6.4 | 106.4 | 56.7 | 20.4 | 84.7 |
-| arrays scan x100k | 17.2 | 1.0 | 1.1 | 2.7 | 1.4 | 2.6 | 36.1 | 1.1 | 87.0 | 41.1 | 10.0 | 39.1 |
-| file write+read 44B x2000 | 38.0 | 30.2 | 31.3 | 53.2 | 34.1 | 33.1 | 127.5 | 28.7 | 118.4 | 85.7 | 37.4 | 93.9 |
-| startup | 1.5 | 0.2 | 1.2 | 2.0 | 0.8 | 0.8 | 31.7 | 0.6 | 78.3 | 22.2 | 5.1 | 24.2 |
+| fib(27) | 548.4 | 8.0 | 3.1 | 5.4 | 2.1 | 2.1 | 57.0 | 2.2 | 115.9 | 49.5 | 18.3 | 77.4 |
+| strings x200k | 105.8 | 18.8 | 31.5 | 10.4 | 8.8 | 19.8 | 127.5 | 10.0 | 133.1 | 52.1 | 17.3 | 138.1 |
+| json x200k | 294.1 | 201.5 | 77.9 | 1271.4 | 93.9 | 111.1 | 379.9 | 1197.1 | 351.1 | 211.1 | 115.9 | 1542.1 |
+| vector 1M f64 x10 | 229.1 | 7.5 | 14.9 | 28.2 | 23.9 | 28.6 | 119.6 | 13.0 | 148.0 | 71.4 | 37.5 | 1726.2 |
+| arrays create/set/get x200k | 79.5 | 7.1 | 2.5 | 5.8 | 5.3 | 9.1 | 79.3 | 3.7 | 139.8 | 61.1 | 31.5 | 108.8 |
+| arrays scan x100k | 21.9 | 1.3 | 2.1 | 4.5 | 2.4 | 3.9 | 51.1 | 2.2 | 111.0 | 36.2 | 12.7 | 49.3 |
+| file write+read 44B x2000 | 111.5 | 93.6 | 101.2 | 141.3 | 106.5 | 100.6 | 231.1 | 94.0 | 217.3 | 149.3 | 97.6 | 197.0 |
+| startup | 2.7 | 0.6 | 2.0 | 3.6 | 1.5 | 1.5 | 47.2 | 1.3 | 110.2 | 30.9 | 9.6 | 33.3 |
 
 **Pmd 1.0.3 — エージェント向け分析ツール:** `pmd repair` は壊れたプログラムを構造化診断と機械可読なパッチに変え、安全な修正（不足した capability、曖昧でない opcode/capability のタイプミス）を検証が通るまで繰り返し適用します。`pmd audit` は宣言済みと実際に使う capability と全ての副作用箇所を報告し、CI 向けに allow/deny ポリシーの判定を返します。`pmd diff` は正規化 SHA-256 フィンガープリント（コメントや SSA 名の変更は不可視）で2つのプログラムを比較し、opcode/capability/シグネチャの変更と挙動リスクを示します。`pmd budget` は実行フレーム数（定数ループを畳み込み）、呼び出し深度/回数、arena メモリを予算と比較します。4つとも MCP ツール（合計12）でもあり、`--json` と CI 向け終了コードに対応し、分析対象を実行しません。
 
@@ -48,9 +48,11 @@ cargo build --release
 
 **Pmd 1.0.5 — ベンチマーク拡張と性能修正：**スイートは Go `net/http` との HTTP 比較を含む 11 言語に拡大し、測定済み最適化を 2 ラウンド含む。ラウンド 1：ネイティブファイル I/O は `fstat` サイズちょうどを読み、パスバッファはスタック上（以前：64 KiB 確保して倍増、小さな読み取りごとにヒープ ~192 KiB 増加）、44B 書き込み+読み取り x2000 ネイティブ 81.1 ms（1.0.2、インタプリタより遅い）→ 30.2 ms；インタプリタの `array_len`/`array_i64_get`/`array_f64_get` は読み取りごとに配列全体を複製せずスロットを借用し、x100k 配列スキャン（インタプリタ）2508.5 → 17.2 ms（~146x）；AOT は証明済みオペランドの妥当性検査を省略（x86_64 + AArch64）。ラウンド 2：引数リストは呼び出しごとにヒープではなくスタックに確保——妥当性検査省略と合わせて fib(27) ネイティブ 20.4 ms（1.0.2）→ 4.9 ms；HTTP ハンドラは接続スレッド上で直接呼ばれ、256 MB スタックのスレッド起動もリクエストごとの再検証もない——`/api/hello` は ~2.9x の 9564 req/s、`/` は ~2.3x の 7991 req/s で、Go の 10531/11139 に近い；配列 copy-on-write は `rep movsb` を使用；ベクトルループは SSE2 4 ペアに展開（8 f64/反復）——最後の 2 つは共有 VM ノイズに埋もれるため利得を主張しない。vector/JSON/arrays がネイティブ群に遅れる理由：vector は AVX2 ではなく SSE2 2-wide で、融合なしの 4 パス；JSON はノードごとに確保；配列は set ごとに copy-on-write。`.pd` バイナリ形式バージョン 1.2、112 オペコード、16 MCP ツールは不変。
 
+**Pmd 1.0.6 — vector、JSON、小配列の性能：**AVX2 ランタイムディスパッチ（CPUID/OSXSAVE/XCR0、SSE2 フォールバック）と binop/binop/cmp/select_zero/reduce_sum チェーンの融合（単一ループ、中間ベクトルなし；AArch64 は NEON）により、同一セッションで vector ネイティブが 220.5 → 7.8 ms、11 言語表で最速の 7.5 ms になった。JSON はネイティブランタイムでゼロコピー文字列スライス、チャンク化 stringify、整数高速パス、O(1) の保存済み深さを得て、インタプリタでは Arc 共有値と死んだソースのムーブを得た（JSON インタプリタ同一セッション 575.8 → ~290 ms）。ソースが死んでいることが証明できる場合は配列をその場で set し、小さな非エスケープ配列は 128 バイトのスタック scratch を使う（arrays ネイティブ同一セッション 12.2 → 7.1 ms）。単独の AVX2 cmp/select_zero はまだ個別に発行されない。`.pd` バイナリ形式バージョン 1.2、112 opcode、16 MCP ツールは不変。
+
 ## ステータス
 
-バージョン 1.0.5（フェーズ 9）。完全な仕様は SPEC.md（英語）です。本ページは要約です。
+バージョン 1.0.6（フェーズ 9）。完全な仕様は SPEC.md（英語）です。本ページは要約です。
 
 ## 既知の制限
 

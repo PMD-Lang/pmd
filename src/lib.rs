@@ -57,6 +57,7 @@ pub use aot::{aot_supported_op, compile_aot, AotTarget};
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
 pub const MAGIC: &[u8; 4] = b"PMDC";
 pub const VERSION_MAJOR: u16 = 1;
@@ -2704,8 +2705,40 @@ impl<'a> JsonParser<'a> {
     fn string(&mut self) -> Result<String, String> {
         // Caller checked the opening quote.
         self.pos += 1;
+        // Fast path (1.0.6): no escapes/control chars -> copy the
+        // whole chunk at once. Input is a &str, so UTF-8 is valid;
+        // chunk boundaries are at ASCII quote/backslash/control
+        // bytes, which never split a multi-byte scalar.
+        let chunk_start = self.pos;
+        let mut i = self.pos;
+        while i < self.bytes.len() {
+            match self.bytes[i] {
+                b'"' => {
+                    let out = std::str::from_utf8(&self.bytes[chunk_start..i])
+                        .map_err(|_| self.err("invalid UTF-8"))?
+                        .to_string();
+                    self.pos = i + 1;
+                    return Ok(out);
+                }
+                b'\\' | 0x00..=0x1f => break,
+                _ => i += 1,
+            }
+        }
+        // Escape path: copy plain chunks, decode escapes.
         let mut out = String::new();
         loop {
+            let cs = self.pos;
+            while self.pos < self.bytes.len()
+                && !matches!(self.bytes[self.pos], b'"' | b'\\' | 0x00..=0x1f)
+            {
+                self.pos += 1;
+            }
+            if self.pos > cs {
+                out.push_str(
+                    std::str::from_utf8(&self.bytes[cs..self.pos])
+                        .map_err(|_| self.err("invalid UTF-8"))?,
+                );
+            }
             let b = self.peek().ok_or_else(|| self.err("unterminated string"))?;
             match b {
                 b'"' => {
@@ -2728,7 +2761,6 @@ impl<'a> JsonParser<'a> {
                         b'u' => {
                             let hi = self.hex4()?;
                             if (0xd800..0xdc00).contains(&hi) {
-                                // High surrogate: a low surrogate must follow.
                                 if self.bytes[self.pos..].starts_with(b"\\u") {
                                     self.pos += 2;
                                     let lo = self.hex4()?;
@@ -2755,15 +2787,7 @@ impl<'a> JsonParser<'a> {
                         _ => return Err(self.err("invalid escape")),
                     }
                 }
-                0x00..=0x1f => return Err(self.err("control character in string")),
-                _ => {
-                    // Copy one UTF-8 scalar; input is a &str so it is valid.
-                    let rest = std::str::from_utf8(&self.bytes[self.pos..])
-                        .map_err(|_| self.err("invalid UTF-8"))?;
-                    let ch = rest.chars().next().unwrap();
-                    out.push(ch);
-                    self.pos += ch.len_utf8();
-                }
+                _ => return Err(self.err("control character in string")),
             }
         }
     }
@@ -2803,6 +2827,19 @@ impl<'a> JsonParser<'a> {
             }
         }
         let text = std::str::from_utf8(&self.bytes[start..self.pos]).unwrap();
+        // Integer fast path (1.0.6): short integers accumulate
+        // directly instead of going through f64 parsing.
+        let digits = text.strip_prefix('-').unwrap_or(text);
+        if digits.len() <= 15 && digits.bytes().all(|b| b.is_ascii_digit()) {
+            let mut v: i64 = 0;
+            for b in digits.bytes() {
+                v = v * 10 + (b - b'0') as i64;
+            }
+            if text.starts_with('-') {
+                v = -v;
+            }
+            return Ok(JsonValue::Num(v as f64));
+        }
         let v: f64 = text.parse().map_err(|_| self.err("invalid number"))?;
         if !v.is_finite() {
             return Err(self.err("number out of range"));
@@ -2831,18 +2868,36 @@ pub fn parse_json(text: &str) -> Result<JsonValue, String> {
 
 fn write_json_string(s: &str, out: &mut String) {
     out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{0008}' => out.push_str("\\b"),
-            '\u{000c}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
+    // Copy plain chunks; only quote/backslash/control escape.
+    // Escape bytes are ASCII, so chunk boundaries are always char
+    // boundaries in the (valid UTF-8) input.
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let cs = i;
+        while i < bytes.len() && !matches!(bytes[i], b'"' | b'\\' | 0x00..=0x1f) {
+            i += 1;
         }
+        if i > cs {
+            out.push_str(&s[cs..i]);
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        match bytes[i] {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            0x08 => out.push_str("\\b"),
+            0x0c => out.push_str("\\f"),
+            c => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\u{:04x}", c);
+            }
+        }
+        i += 1;
     }
     out.push('"');
 }
@@ -2855,10 +2910,11 @@ fn write_json(v: &JsonValue, out: &mut String) -> Result<(), String> {
             if !x.is_finite() {
                 return Err("json stringify error: non-finite number".into());
             }
+            use std::fmt::Write as _;
             if *x == x.trunc() && x.abs() < 1e15 {
-                out.push_str(&format!("{}", *x as i64));
+                let _ = write!(out, "{}", *x as i64);
             } else {
-                out.push_str(&format!("{x}"));
+                let _ = write!(out, "{x}");
             }
         }
         JsonValue::Str(s) => write_json_string(s, out),
@@ -2894,7 +2950,7 @@ pub fn stringify_json(v: &JsonValue) -> Result<String, String> {
     if json_depth(v) > MAX_JSON_DEPTH {
         return Err("json stringify error: nesting too deep".into());
     }
-    let mut out = String::new();
+    let mut out = String::with_capacity(64);
     write_json(v, &mut out)?;
     if out.len() > MAX_STRING_BYTES {
         return Err("json stringify error: output exceeds size limit".into());
@@ -2911,9 +2967,12 @@ pub enum Value {
     VecBool(Vec<bool>),
     Str(String),
     Bytes(Vec<u8>),
-    ArrI64(Vec<i64>),
-    ArrF64(Vec<f64>),
-    Json(JsonValue),
+    // Arc-wrapped (1.0.6): cloning a slot value is O(1); array set
+    // and json push/set copy-on-write via Arc::make_mut / try_unwrap
+    // when the source is provably dead (see exec_segment_inner).
+    ArrI64(Arc<Vec<i64>>),
+    ArrF64(Arc<Vec<f64>>),
+    Json(Arc<JsonValue>),
     Args(Vec<Value>),
     /// Closure value (Phase 7): target function index + captured
     /// values, copied at `closure_new` time.
@@ -4277,10 +4336,77 @@ fn as_bytes(v: Value, pc: usize) -> Result<Vec<u8>, String> {
         other => Err(format!("frame {pc}: expected bytes, got {}", other.lane())),
     }
 }
-fn as_json(v: Value, pc: usize) -> Result<JsonValue, String> {
+fn as_json(v: Value, pc: usize) -> Result<Arc<JsonValue>, String> {
     match v {
         Value::Json(j) => Ok(j),
         other => Err(format!("frame {pc}: expected json, got {}", other.lane())),
+    }
+}
+
+/// Move a slot value out, leaving the slot empty. Only used where
+/// dead-source analysis proved the slot is never read again on any
+/// path that does not first redefine it (1.0.6).
+fn take_slot(
+    slots: &mut [Option<Value>],
+    seg_start: usize,
+    idx: i32,
+    pc: usize,
+) -> Result<Value, String> {
+    if idx < seg_start as i32 {
+        return Err(format!("frame {pc}: value %{idx} is outside this segment"));
+    }
+    slots
+        .get_mut(idx as usize - seg_start)
+        .and_then(|slot| slot.take())
+        .ok_or_else(|| format!("frame {pc}: value %{idx} has not been computed"))
+}
+
+/// Whether `last` (the previously computed value) shares the same
+/// Arc allocation as `v`, so it must be dropped before a dead-source
+/// take can mutate in place (1.0.6).
+fn last_shares(last: &Option<Value>, v: &Value) -> bool {
+    match (last, v) {
+        (Some(Value::ArrI64(a)), Value::ArrI64(b)) => Arc::ptr_eq(a, b),
+        (Some(Value::ArrF64(a)), Value::ArrF64(b)) => Arc::ptr_eq(a, b),
+        (Some(Value::Json(a)), Value::Json(b)) => Arc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
+/// Which frame fields hold slot operands (a, b, imm).
+fn operand_fields(op: Op) -> (bool, bool, bool) {
+    match op {
+        Op::ConstF64
+        | Op::ConstI64
+        | Op::ConstBool
+        | Op::ConstStr
+        | Op::ConstBytes
+        | Op::LoadArena
+        | Op::Param
+        | Op::Capture
+        | Op::LoopIndex
+        | Op::LoopEnd
+        | Op::GlobalGet
+        | Op::JsonNull
+        | Op::TimeNowMs
+        | Op::RandomNextI64
+        | Op::RandomF64 => (false, false, false),
+        Op::Select
+        | Op::StrSlice
+        | Op::BytesSlice
+        | Op::JsonSet
+        | Op::ArrayI64Set
+        | Op::ArrayF64Set => (true, true, true),
+        Op::Arg
+        | Op::Call
+        | Op::Return
+        | Op::JumpIfFalse
+        | Op::LoopStart
+        | Op::GlobalSet
+        | Op::ClosureNew
+        | Op::FfiCallI64
+        | Op::FfiCallStr => (true, false, false),
+        _ => (true, true, false),
     }
 }
 
@@ -4373,6 +4499,9 @@ struct Executor<'a> {
     call_stack: Vec<String>,
     /// Effect recording / replay state (1.0.4, see `proof`).
     effects: EffectMode,
+    /// Cached dead-source analysis per segment (1.0.6), so recursive
+    /// calls do not re-analyze the segment on every entry.
+    take_cache: HashMap<(usize, usize), Arc<HashSet<usize>>>,
 }
 
 impl<'a> Executor<'a> {
@@ -4508,6 +4637,82 @@ impl<'a> Executor<'a> {
         let mut slots: Vec<Option<Value>> = vec![None; end - start];
         let mut loops: Vec<LoopState> = Vec::new();
         let mut pc = start;
+        // Dead-source analysis (1.0.6): for array set / json push /
+        // json set whose source slot is provably never read again
+        // (last use, no jump target between definition and this
+        // frame, definition not inside a loop this frame sits
+        // after), move the value out of its slot instead of cloning
+        // it, so Arc::make_mut / Arc::try_unwrap can mutate in place
+        // with no copy. Conservative: any doubt keeps the clone.
+        let take_source: Arc<HashSet<usize>> = if let Some(cached) =
+            self.take_cache.get(&(start, end))
+        {
+            cached.clone()
+        } else {
+            let set = {
+                let mut targets: Vec<usize> = Vec::new();
+                let mut loop_ranges: Vec<(usize, usize)> = Vec::new();
+                for (q, fq) in prog.frames.iter().enumerate().take(end).skip(start) {
+                    let fq = *fq;
+                    match fq.op {
+                        Op::JumpIfFalse => targets.push(fq.imm as usize),
+                        Op::LoopStart => {
+                            targets.push(q + 1);
+                            targets.push(fq.imm as usize + 1);
+                            loop_ranges.push((q, fq.imm as usize));
+                        }
+                        _ => {}
+                    }
+                }
+                let mut set = HashSet::new();
+                for (q, fq) in prog.frames.iter().enumerate().take(end).skip(start) {
+                    let fq = *fq;
+                    if !matches!(
+                        fq.op,
+                        Op::ArrayI64Set | Op::ArrayF64Set | Op::JsonPush | Op::JsonSet
+                    ) {
+                        continue;
+                    }
+                    let src = fq.a;
+                    if src < start as i32 || src as usize >= q {
+                        continue;
+                    }
+                    if fq.b == src || fq.imm == src {
+                        continue;
+                    }
+                    let def = src as usize;
+                    if targets.iter().any(|&t| def < t && t <= q) {
+                        continue;
+                    }
+                    if loop_ranges
+                        .iter()
+                        .any(|&(ls, le)| ls < def && def <= le && q > le)
+                    {
+                        continue;
+                    }
+                    let mut last = true;
+                    for (r, fr) in prog.frames.iter().enumerate().take(end).skip(start) {
+                        if r == q {
+                            continue;
+                        }
+                        let (ua, ub, ui) = operand_fields(fr.op);
+                        if r > q
+                            && ((ua && fr.a == src) || (ub && fr.b == src) || (ui && fr.imm == src))
+                        {
+                            last = false;
+                            break;
+                        }
+                    }
+                    if last {
+                        set.insert(q);
+                    }
+                }
+                set
+            };
+            let arc = Arc::new(set);
+            self.take_cache.insert((start, end), arc.clone());
+            arc
+        };
 
         while pc < end {
             self.steps += 1;
@@ -4853,7 +5058,10 @@ impl<'a> Executor<'a> {
                     let a = as_str(get(&slots, start, f.a, pc)?, pc)?;
                     let b = as_str(get(&slots, start, f.b, pc)?, pc)?;
                     check_size(a.len() + b.len(), pc, "str_concat result")?;
-                    Value::Str(format!("{a}{b}"))
+                    let mut out = String::with_capacity(a.len() + b.len());
+                    out.push_str(&a);
+                    out.push_str(&b);
+                    Value::Str(out)
                 }
                 Op::BytesConcat => {
                     let mut a = as_bytes(get(&slots, start, f.a, pc)?, pc)?;
@@ -4948,7 +5156,7 @@ impl<'a> Executor<'a> {
                             "frame {pc}: array length {len} out of allowed range 0..={MAX_ARRAY_ELEMENTS}"
                         ));
                     }
-                    Value::ArrI64(vec![fill; len as usize])
+                    Value::ArrI64(Arc::new(vec![fill; len as usize]))
                 }
                 Op::ArrayF64New => {
                     let len = as_i64(get(&slots, start, f.a, pc)?, pc)?;
@@ -4958,7 +5166,7 @@ impl<'a> Executor<'a> {
                             "frame {pc}: array length {len} out of allowed range 0..={MAX_ARRAY_ELEMENTS}"
                         ));
                     }
-                    Value::ArrF64(vec![fill; len as usize])
+                    Value::ArrF64(Arc::new(vec![fill; len as usize]))
                 }
                 Op::ArrayLen => match peek_slot(&slots, start, f.a, pc)? {
                     Value::ArrI64(xs) => Value::I64(xs.len() as i64),
@@ -4985,7 +5193,18 @@ impl<'a> Executor<'a> {
                     Value::I64(xs[idx])
                 }
                 Op::ArrayI64Set => {
-                    let mut xs = match get(&slots, start, f.a, pc)? {
+                    let mut xs = match if take_source.contains(&pc) {
+                        {
+                            if let Ok(v) = peek_slot(&slots, start, f.a, pc) {
+                                if last_shares(&self.out.last, v) {
+                                    self.out.last = None;
+                                }
+                            }
+                            take_slot(&mut slots, start, f.a, pc)?
+                        }
+                    } else {
+                        get(&slots, start, f.a, pc)?
+                    } {
                         Value::ArrI64(xs) => xs,
                         other => {
                             return Err(format!(
@@ -4996,7 +5215,8 @@ impl<'a> Executor<'a> {
                     };
                     let idx = as_i64(get(&slots, start, f.b, pc)?, pc)?;
                     let idx = checked_index(idx, xs.len(), pc, "array")?;
-                    xs[idx] = as_i64(get(&slots, start, f.imm, pc)?, pc)?;
+                    let val = as_i64(get(&slots, start, f.imm, pc)?, pc)?;
+                    Arc::make_mut(&mut xs)[idx] = val;
                     Value::ArrI64(xs)
                 }
                 Op::ArrayF64Get => {
@@ -5014,7 +5234,18 @@ impl<'a> Executor<'a> {
                     Value::F64(xs[idx])
                 }
                 Op::ArrayF64Set => {
-                    let mut xs = match get(&slots, start, f.a, pc)? {
+                    let mut xs = match if take_source.contains(&pc) {
+                        {
+                            if let Ok(v) = peek_slot(&slots, start, f.a, pc) {
+                                if last_shares(&self.out.last, v) {
+                                    self.out.last = None;
+                                }
+                            }
+                            take_slot(&mut slots, start, f.a, pc)?
+                        }
+                    } else {
+                        get(&slots, start, f.a, pc)?
+                    } {
                         Value::ArrF64(xs) => xs,
                         other => {
                             return Err(format!(
@@ -5025,7 +5256,8 @@ impl<'a> Executor<'a> {
                     };
                     let idx = as_i64(get(&slots, start, f.b, pc)?, pc)?;
                     let idx = checked_index(idx, xs.len(), pc, "array")?;
-                    xs[idx] = as_f64(get(&slots, start, f.imm, pc)?, pc)?;
+                    let val = as_f64(get(&slots, start, f.imm, pc)?, pc)?;
+                    Arc::make_mut(&mut xs)[idx] = val;
                     Value::ArrF64(xs)
                 }
                 Op::I64ToF64 => Value::F64(as_i64(get(&slots, start, f.a, pc)?, pc)? as f64),
@@ -5050,7 +5282,9 @@ impl<'a> Executor<'a> {
                 // JSON
                 Op::JsonParse => {
                     let s = as_str(get(&slots, start, f.a, pc)?, pc)?;
-                    Value::Json(parse_json(&s).map_err(|e| format!("frame {pc}: {e}"))?)
+                    Value::Json(Arc::new(
+                        parse_json(&s).map_err(|e| format!("frame {pc}: {e}"))?,
+                    ))
                 }
                 Op::JsonStringify => {
                     let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
@@ -5063,14 +5297,14 @@ impl<'a> Executor<'a> {
                 Op::JsonGet => {
                     let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
                     let key = as_str(get(&slots, start, f.b, pc)?, pc)?;
-                    match j {
-                        JsonValue::Obj(pairs) => Value::Json(
+                    match &*j {
+                        JsonValue::Obj(pairs) => Value::Json(Arc::new(
                             pairs
-                                .into_iter()
+                                .iter()
                                 .find(|(k, _)| *k == key)
-                                .map(|(_, v)| v)
+                                .map(|(_, v)| v.clone())
                                 .unwrap_or(JsonValue::Null),
-                        ),
+                        )),
                         other => {
                             return Err(format!(
                                 "frame {pc}: json_get needs an object, got {}",
@@ -5082,10 +5316,10 @@ impl<'a> Executor<'a> {
                 Op::JsonAt => {
                     let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
                     let idx = as_i64(get(&slots, start, f.b, pc)?, pc)?;
-                    match j {
+                    match &*j {
                         JsonValue::Arr(items) => {
                             let idx = checked_index(idx, items.len(), pc, "json array")?;
-                            Value::Json(items[idx].clone())
+                            Value::Json(Arc::new(items[idx].clone()))
                         }
                         other => {
                             return Err(format!(
@@ -5097,7 +5331,7 @@ impl<'a> Executor<'a> {
                 }
                 Op::JsonLen => {
                     let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
-                    match j {
+                    match &*j {
                         JsonValue::Arr(items) => Value::I64(items.len() as i64),
                         JsonValue::Obj(pairs) => Value::I64(pairs.len() as i64),
                         JsonValue::Str(s) => Value::I64(s.len() as i64),
@@ -5111,13 +5345,13 @@ impl<'a> Executor<'a> {
                 }
                 Op::JsonAsI64 => {
                     let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
-                    match j {
+                    match &*j {
                         JsonValue::Num(x)
-                            if x == x.trunc()
-                                && x >= i64::MIN as f64
-                                && x < 9_223_372_036_854_775_808.0 =>
+                            if *x == x.trunc()
+                                && *x >= i64::MIN as f64
+                                && *x < 9_223_372_036_854_775_808.0 =>
                         {
-                            Value::I64(x as i64)
+                            Value::I64(*x as i64)
                         }
                         other => {
                             return Err(format!(
@@ -5129,8 +5363,8 @@ impl<'a> Executor<'a> {
                 }
                 Op::JsonAsF64 => {
                     let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
-                    match j {
-                        JsonValue::Num(x) => Value::F64(x),
+                    match &*j {
+                        JsonValue::Num(x) => Value::F64(*x),
                         other => {
                             return Err(format!(
                                 "frame {pc}: json_as_f64 needs a number, got {}",
@@ -5141,8 +5375,8 @@ impl<'a> Executor<'a> {
                 }
                 Op::JsonAsStr => {
                     let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
-                    match j {
-                        JsonValue::Str(s) => Value::Str(s),
+                    match &*j {
+                        JsonValue::Str(s) => Value::Str(s.clone()),
                         other => {
                             return Err(format!(
                                 "frame {pc}: json_as_str needs a string, got {}",
@@ -5153,8 +5387,8 @@ impl<'a> Executor<'a> {
                 }
                 Op::JsonAsBool => {
                     let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
-                    match j {
-                        JsonValue::Bool(b) => Value::Bool(b),
+                    match &*j {
+                        JsonValue::Bool(b) => Value::Bool(*b),
                         other => {
                             return Err(format!(
                                 "frame {pc}: json_as_bool needs a bool, got {}",
@@ -5163,11 +5397,11 @@ impl<'a> Executor<'a> {
                         }
                     }
                 }
-                Op::JsonNull => Value::Json(JsonValue::Null),
-                Op::JsonFromI64 => Value::Json(JsonValue::Num(as_i64(
+                Op::JsonNull => Value::Json(Arc::new(JsonValue::Null)),
+                Op::JsonFromI64 => Value::Json(Arc::new(JsonValue::Num(as_i64(
                     get(&slots, start, f.a, pc)?,
                     pc,
-                )? as f64)),
+                )? as f64))),
                 Op::JsonFromF64 => {
                     let x = as_f64(get(&slots, start, f.a, pc)?, pc)?;
                     if !x.is_finite() {
@@ -5175,17 +5409,34 @@ impl<'a> Executor<'a> {
                             "frame {pc}: json_from_f64: non-finite numbers are not JSON"
                         ));
                     }
-                    Value::Json(JsonValue::Num(x))
+                    Value::Json(Arc::new(JsonValue::Num(x)))
                 }
-                Op::JsonFromStr => {
-                    Value::Json(JsonValue::Str(as_str(get(&slots, start, f.a, pc)?, pc)?))
-                }
-                Op::JsonFromBool => {
-                    Value::Json(JsonValue::Bool(as_bool(get(&slots, start, f.a, pc)?, pc)?))
-                }
+                Op::JsonFromStr => Value::Json(Arc::new(JsonValue::Str(as_str(
+                    get(&slots, start, f.a, pc)?,
+                    pc,
+                )?))),
+                Op::JsonFromBool => Value::Json(Arc::new(JsonValue::Bool(as_bool(
+                    get(&slots, start, f.a, pc)?,
+                    pc,
+                )?))),
                 Op::JsonPush => {
-                    let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
+                    let j = as_json(
+                        if take_source.contains(&pc) {
+                            {
+                                if let Ok(v) = peek_slot(&slots, start, f.a, pc) {
+                                    if last_shares(&self.out.last, v) {
+                                        self.out.last = None;
+                                    }
+                                }
+                                take_slot(&mut slots, start, f.a, pc)?
+                            }
+                        } else {
+                            get(&slots, start, f.a, pc)?
+                        },
+                        pc,
+                    )?;
                     let v = as_json(get(&slots, start, f.b, pc)?, pc)?;
+                    let j = Arc::try_unwrap(j).unwrap_or_else(|rc| (*rc).clone());
                     let mut items = match j {
                         JsonValue::Null => Vec::new(),
                         JsonValue::Arr(items) => items,
@@ -5196,17 +5447,32 @@ impl<'a> Executor<'a> {
                             ))
                         }
                     };
-                    items.push(v);
+                    items.push((*v).clone());
                     let out = JsonValue::Arr(items);
                     if json_depth(&out) > MAX_JSON_DEPTH {
                         return Err(format!("frame {pc}: json nesting too deep"));
                     }
-                    Value::Json(out)
+                    Value::Json(Arc::new(out))
                 }
                 Op::JsonSet => {
-                    let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
+                    let j = as_json(
+                        if take_source.contains(&pc) {
+                            {
+                                if let Ok(v) = peek_slot(&slots, start, f.a, pc) {
+                                    if last_shares(&self.out.last, v) {
+                                        self.out.last = None;
+                                    }
+                                }
+                                take_slot(&mut slots, start, f.a, pc)?
+                            }
+                        } else {
+                            get(&slots, start, f.a, pc)?
+                        },
+                        pc,
+                    )?;
                     let key = as_str(get(&slots, start, f.b, pc)?, pc)?;
                     let v = as_json(get(&slots, start, f.imm, pc)?, pc)?;
+                    let j = Arc::try_unwrap(j).unwrap_or_else(|rc| (*rc).clone());
                     let mut pairs = match j {
                         JsonValue::Null => Vec::new(),
                         JsonValue::Obj(pairs) => pairs,
@@ -5218,15 +5484,15 @@ impl<'a> Executor<'a> {
                         }
                     };
                     if let Some(slot) = pairs.iter_mut().find(|(k, _)| *k == key) {
-                        slot.1 = v;
+                        slot.1 = (*v).clone();
                     } else {
-                        pairs.push((key, v));
+                        pairs.push((key, (*v).clone()));
                     }
                     let out = JsonValue::Obj(pairs);
                     if json_depth(&out) > MAX_JSON_DEPTH {
                         return Err(format!("frame {pc}: json nesting too deep"));
                     }
-                    Value::Json(out)
+                    Value::Json(Arc::new(out))
                 }
                 // Stdlib: time / random / file (capability-gated by verifier;
                 // run() verifies before executing, so a missing capability
@@ -5694,6 +5960,7 @@ pub fn run(prog: &Program) -> Result<RunOutput, String> {
                     debug_hook: None,
                     call_stack: Vec::new(),
                     effects: EffectMode::Live,
+                    take_cache: HashMap::new(),
                 };
                 exec.exec_segment(prog.main_entry, prog.frames.len(), &[], &[], 0)?;
                 Ok(exec.out)
@@ -5726,6 +5993,7 @@ pub fn run_with_debug_hook(prog: &Program, hook: DebugHook) -> Result<RunOutput,
                     debug_hook: Some(hook),
                     call_stack: Vec::new(),
                     effects: EffectMode::Live,
+                    take_cache: HashMap::new(),
                 };
                 exec.exec_segment(prog.main_entry, prog.frames.len(), &[], &[], 0)?;
                 Ok(exec.out)
@@ -5798,6 +6066,7 @@ pub fn call_function(
                     debug_hook: None,
                     call_stack: Vec::new(),
                     effects: EffectMode::Live,
+                    take_cache: HashMap::new(),
                 };
                 let value = exec
                     .exec_segment(entry, entry + len, args, &[], 0)?
@@ -5859,6 +6128,7 @@ pub(crate) fn call_function_direct(
         debug_hook: None,
         call_stack: Vec::new(),
         effects: EffectMode::Live,
+        take_cache: HashMap::new(),
     };
     let value = exec
         .exec_segment(entry, entry + len, args, &[], 0)?
@@ -5900,6 +6170,7 @@ fn execute_with_effects(
                     debug_hook: None,
                     call_stack: Vec::new(),
                     effects: mode,
+                    take_cache: HashMap::new(),
                 };
                 let outcome = exec.exec_segment(entry, entry + len, &args, &[], 0);
                 let finish = exec.finish_replay();

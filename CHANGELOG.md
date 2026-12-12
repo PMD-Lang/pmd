@@ -9,6 +9,89 @@ for the toolchain. The `.pd` binary format is versioned separately; see
 
 ## [Unreleased]
 
+## [1.0.6] - 2026-12-12
+
+Performance release targeting the three rows that trailed the
+native group in the 1.0.5 record — vector, JSON, and small
+arrays — measured before/after in the same session and
+re-measured across 11 languages. The `.pd` binary format version
+1.2, the 112-opcode instruction set, the verifier rules, and the
+16-tool MCP server are unchanged from 1.0.5.
+
+### Changed
+
+- **Vector: AVX2 runtime dispatch + loop fusion (x86_64).**
+  Native binaries detect AVX2 at startup (CPUID leaf 7, OSXSAVE,
+  XCR0 YMM state) and use 4-wide AVX2 with 16-element unrolling
+  for packed binops and `reduce_sum`, falling back to the SSE2
+  paths on older CPUs; AArch64 keeps NEON. The chain shape
+  binop → binop → cmp → select_zero → reduce_sum over one vector
+  fuses into a single loop with no intermediate vector
+  allocations (AVX2 and SSE2 paths; NaN lanes compare false for
+  gt/lt/eq exactly as in the interpreter; the -0.0 sum identity
+  is preserved). Standalone AVX2 cmp/select_zero are not
+  separately emitted — other shapes use SSE2/NEON. Vector arena
+  1M f64 x10, native: **220.5 → 7.8 ms** same-session
+  (best of 9), and **7.5 ms, fastest in the 11-language table**
+  (Zig 13.0, Rust 14.9) in the recorded run.
+- **JSON: zero-copy strings, chunked stringify, O(1) depth.**
+  Native runtime: escape-free strings point straight into the
+  input text instead of copying, stringify copies plain chunks,
+  short integers parse without f64 conversion, container depth
+  is stored in the node so depth checks are O(1), and container
+  entries append as machine words. Interpreter: array and JSON
+  values are Arc-shared (slot clones are O(1)), a cached
+  dead-source analysis moves the source out of its slot for
+  `json_push`/`json_set`/array set when it is provably never
+  read again, and the parser/stringify copy plain chunks. JSON
+  x200k same-session: interpreter **575.8 → ~290 ms**, native
+  **338.3 → ~117–186 ms** (load-dependent; 201.5 ms in the
+  recorded cross-language run, behind only Bun among real-JSON
+  entries).
+- **Small arrays: in-place set + stack scratch.** AOT analysis
+  (x86_64 and AArch64) proves when an array source is dead after
+  a set — freshly created, only array uses, set is the last use,
+  no loop boundary — and mutates it in place; non-escaping small
+  arrays (≤16 elements) live in a 128-byte stack scratch area
+  instead of the heap, with heap fallback past that.
+  Copy-on-write semantics are unchanged: a still-live source is
+  never mutated (tested). Arrays create/set/get x200k, native:
+  **12.2 → 7.1 ms** same-session.
+- **Strings (interpreter):** chunked JSON string handling and
+  allocation-exact `str_concat`; strings x200k interpreter
+  **122.4 → ~102 ms** same-session. Native strings and fib are
+  unchanged within noise; no gain is claimed for them.
+- **Published 1.0.6 results** (`benchmarks/RESULTS.md`): recorded
+  2026-12-12 on a shared AMD EPYC 9D64 VM (4 vCPU, 7.8 GiB,
+  Ubuntu 24.04.5; best of 5 including startup, startup best of
+  20). This host was different and busier than the 1.0.5
+  record's (EPYC 9D25), so absolute numbers are not comparable
+  across releases — RESULTS.md records the same-session
+  before/after table as the optimization evidence and states
+  this plainly. Within the recorded run Pmd native is fastest at
+  vector (7.5 ms), startup (0.6 ms) and array scan (1.3 ms),
+  ties Zig on file write+read (93.6 vs 94.0 ms), and still loses
+  fib (8.0 ms) to C/C++/Zig/Rust/Go, strings (18.8 ms) to
+  Go/C/Zig/Bun, JSON (201.5 ms) to Bun and the hand-rolled
+  Rust/C/C++ parsers, and arrays (7.1 ms) to Rust/Go/C/Zig, with
+  causes stated in RESULTS.md. HTTP: Pmd `/api/hello` 4964 req/s
+  vs Go `net/http` 4893, `/health` 5790 vs 4996, `/` 3713 vs
+  4649 (single keep-alive connection). Verifier: 100k frames in
+  171.4 ms. README (all 12 languages), `docs/i18n/`, `AGENTS.md`,
+  `llms.txt`/`llms-full.txt`, `SPEC.md` and the website carry the
+  same numbers, including where Pmd loses.
+
+### Added
+
+- **Performance-path correctness tests** (`tests/perf106.rs`):
+  fused-chain lengths 0–100 across all three comparisons,
+  scalar/vector operand mixes, NaN and -0.0 lanes, standalone
+  packed binop/reduce, array copy-on-write semantics with live
+  and dead sources (including the >16-element heap fallback),
+  and JSON escape/unicode/push/set round-trips — each compared
+  byte-for-byte between interpreter and native x86_64, with
+  AArch64 compile-checked (qemu when available).
+
 ## [1.0.5] - 2026-12-12
 
 Expanded benchmarks and measured performance fixes: the benchmark

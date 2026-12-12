@@ -456,33 +456,34 @@ x86_64 vector `cmp_eq_f` clobbered its input pointer.
 ### Measured performance (2026-12-12)
 
 Best of 5 runs including process start, release build (Pmd
-1.0.5), AMD EPYC 9D25 (4 vCPU) in this environment;
+1.0.6), AMD EPYC 9D64 (4 vCPU) in this environment;
 `benchmarks/bench.py` reproduces it and `benchmarks/RESULTS.md`
 records the full 11-language tables (Pmd, Rust, Go, C, C++, Java,
-Zig, Node, Deno, Bun, Python), HTTP against Go `net/http`, and
-the 1.0.5 before/after optimization numbers. Outputs verified
-identical across implementations.
+Zig, Node, Deno, Bun, Python), HTTP against Go `net/http`, the
+same-session before/after optimization numbers, and the caveat
+that this host was different and busier than the 1.0.5 record's,
+so absolute numbers are not comparable across releases. Outputs
+verified identical across implementations.
 
 | program | interpreter | AOT native (x86_64) | speedup |
 | --- | ---: | ---: | ---: |
-| vector (arena 1M, 10 passes) | 142.7 ms | 90.7 ms | 1.6x |
-| fib(27) recursion | 457.0 ms | 4.9 ms | 92.4x |
-| JSON parse/get/stringify x200k | 490.2 ms | 202.7 ms | 2.4x |
-| string concat/slice x200k | 109.8 ms | 20.9 ms | 5.2x |
+| vector (arena 1M, 10 passes) | 229.1 ms | 7.5 ms | 30.6x |
+| fib(27) recursion | 548.4 ms | 8.0 ms | 68.7x |
+| JSON parse/get/stringify x200k | 294.1 ms | 201.5 ms | 1.5x |
+| string concat/slice x200k | 105.8 ms | 18.8 ms | 5.6x |
 
-Phase 9: vector element loops are SIMD (SSE2 2-wide f64 on x86_64,
-NEON 2-wide on AArch64, scalar tails) and the AOT bump heap is
-mapped with best-effort MADV_HUGEPAGE. The previous native vector
-slowdown (0.7x) was mostly virgin-page faults on each allocation,
-not the loops. Packed reduce_sum reassociates the sum; last bits
-may differ from the interpreter for non-exact inputs. Native
-vector time moves between runs on this shared VM (shared
-memory-bandwidth/CPU contention; the strings row moves too, and
-differences under ~20% are ties), always faster than the
-interpreter in the recorded run. Vector codegen is SSE2 2-wide,
-not AVX2, with 4 separate passes and no fusion, which is why the
-native vector row still trails the native-language group in
-`benchmarks/RESULTS.md`.
+Vector element loops are SIMD: AVX2 4-wide f64 on x86_64 when
+runtime CPU detection (CPUID + OSXSAVE + XCR0) proves support,
+SSE2 2-wide otherwise; NEON 2-wide on AArch64; scalar tails
+everywhere. The fused chain shape (binop, binop, cmp,
+select_zero, reduce_sum over the same vector) compiles to one
+loop with no intermediate vector allocations on x86_64 (AVX2 and
+SSE2 paths); standalone AVX2 cmp/select_zero are not separately
+emitted. Packed reduce_sum reassociates the sum; last bits may
+differ from the interpreter for non-exact inputs, and NaN lanes
+compare false for gt/lt/eq exactly as in the interpreter. The AOT
+bump heap is mapped with best-effort MADV_HUGEPAGE. Differences
+under ~20% are ties on this shared VM.
 
 ## 10. HTTP server and Pmd Web (Phase 4, completed Phase 7)
 
@@ -1189,13 +1190,18 @@ debugger/tracer, a Lambda custom runtime, the 1.0.3 agent
 analysis tools (repair loop, capability audit, semantic
 fingerprint/diff, budget estimate; §16), and the 1.0.4 proof
 certificates and deterministic replay (certify/verify-cert,
-record/replay; §17; MCP server at 16 tools), and the 1.0.5
+record/replay; §17; MCP server at 16 tools), the 1.0.5
 performance work (native file I/O exact-size reads, interpreter
 array peek, AOT validity-check elision on both backends,
 stack-allocated argument lists, direct HTTP handler call on the
 connection thread, `rep movsb` array copy-on-write, vector loop
-unroll; 11-language benchmarks in `benchmarks/RESULTS.md`). Toolchain
-version 1.0.5; no external crates (git dependencies use the system git CLI;
+unroll; 11-language benchmarks in `benchmarks/RESULTS.md`), and
+the 1.0.6 performance work (AVX2 runtime dispatch with SSE2
+fallback, fused vector chains, JSON zero-copy/chunked fast paths
+with O(1) stored depth, in-place array set for provably dead
+sources, small-array stack scratch, Arc-shared interpreter
+array/JSON values). Toolchain
+version 1.0.6; no external crates (git dependencies use the system git CLI;
 the embedded runtime blobs are built from `runtime/pmd_rt.rs` with
 rustc and committed; building Pmd itself needs only cargo).
 
@@ -1210,8 +1216,9 @@ verified only where an AArch64 dynamic linker is available — in
 this environment AArch64 FFI binaries are compile-checked, and
 non-FFI AArch64 binaries run under qemu-aarch64 when present, not
 yet on physical ARM hardware). AOT vector codegen is SIMD
-(SSE2 2-wide f64 on x86_64, NEON 2-wide on AArch64, scalar tails;
-packed reduce_sum reassociates, so last bits may differ from the
+(AVX2 4-wide f64 on x86_64 with runtime dispatch and SSE2
+fallback, NEON 2-wide on AArch64, scalar tails; packed
+reduce_sum reassociates, so last bits may differ from the
 interpreter for non-exact inputs) and the AOT heap is a
 never-freeing 1 GiB bump allocator over a best-effort huge-page
 (MADV_HUGEPAGE) mapping. Release artifacts (musl tarballs for

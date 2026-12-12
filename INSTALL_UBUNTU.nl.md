@@ -1,10 +1,10 @@
-# Pmd 1.0.5 installeren op Ubuntu
+# Pmd 1.0.6 installeren op Ubuntu
 
 [en](INSTALL_UBUNTU.md) · [vi](INSTALL_UBUNTU.vi.md) · [zh](INSTALL_UBUNTU.zh.md) · [ja](INSTALL_UBUNTU.ja.md) · [ko](INSTALL_UBUNTU.ko.md) · [ru](INSTALL_UBUNTU.ru.md) · [de](INSTALL_UBUNTU.de.md) · [fr](INSTALL_UBUNTU.fr.md) · [es](INSTALL_UBUNTU.es.md) · [pt](INSTALL_UBUNTU.pt.md) · [it](INSTALL_UBUNTU.it.md) · **nl**
 
-Pmd 1.0.5 wordt geleverd als één enkel `pmd`-binair bestand. Deze gids behandelt vier manieren om het op Ubuntu (en andere op Debian gebaseerde distributies) te installeren: het `.deb`-pakket, een release-tarball, het meegeleverde `install.sh`-script en bouwen vanuit de broncode met Cargo.
+Pmd 1.0.6 wordt geleverd als één enkel `pmd`-binair bestand. Deze gids behandelt vier manieren om het op Ubuntu (en andere op Debian gebaseerde distributies) te installeren: het `.deb`-pakket, een release-tarball, het meegeleverde `install.sh`-script en bouwen vanuit de broncode met Cargo.
 
-> **Let op:** Pmd staat **nog niet in de officiële apt-repositories van Ubuntu/Debian**, dus `apt install pmd` werkt niet. Download de pakketten hieronder uit de GitHub-release: <https://github.com/PMD-Lang/pmd/releases/tag/v1.0.5>.
+> **Let op:** Pmd staat **nog niet in de officiële apt-repositories van Ubuntu/Debian**, dus `apt install pmd` werkt niet. Download de pakketten hieronder uit de GitHub-release: <https://github.com/PMD-Lang/pmd/releases/tag/v1.0.6>.
 
 ## Vereisten
 
@@ -14,20 +14,20 @@ Pmd 1.0.5 wordt geleverd als één enkel `pmd`-binair bestand. Deze gids behande
 
 ## Optie 1 — .deb-pakket (x86_64, aanbevolen)
 
-Download `pmd_1.0.5_amd64.deb` uit de v1.0.5-release en installeer het met apt, zodat afhankelijkheden automatisch worden opgelost:
+Download `pmd_1.0.6_amd64.deb` uit de v1.0.6-release en installeer het met apt, zodat afhankelijkheden automatisch worden opgelost:
 
 ```bash
-sudo apt install ./pmd_1.0.5_amd64.deb
+sudo apt install ./pmd_1.0.6_amd64.deb
 ```
 
-(Equivalent: `sudo dpkg -i pmd_1.0.5_amd64.deb`.) Het binaire bestand wordt geïnstalleerd als `/usr/bin/pmd`. Het `.deb` wordt momenteel alleen voor amd64 gepubliceerd; gebruik op arm64 de tarball of `install.sh` hieronder.
+(Equivalent: `sudo dpkg -i pmd_1.0.6_amd64.deb`.) Het binaire bestand wordt geïnstalleerd als `/usr/bin/pmd`. Het `.deb` wordt momenteel alleen voor amd64 gepubliceerd; gebruik op arm64 de tarball of `install.sh` hieronder.
 
 ## Optie 2 — Release-tarball (x86_64 of AArch64)
 
-Download de tarball voor jouw architectuur — `pmd-1.0.5-linux-x86_64.tar.gz` of `pmd-1.0.5-linux-aarch64.tar.gz` — pak hem uit en installeer het binaire bestand:
+Download de tarball voor jouw architectuur — `pmd-1.0.6-linux-x86_64.tar.gz` of `pmd-1.0.6-linux-aarch64.tar.gz` — pak hem uit en installeer het binaire bestand:
 
 ```bash
-tar -xzf pmd-1.0.5-linux-x86_64.tar.gz   # of ...-aarch64.tar.gz
+tar -xzf pmd-1.0.6-linux-x86_64.tar.gz   # of ...-aarch64.tar.gz
 sudo install -m 755 pmd /usr/local/bin/pmd
 ```
 
@@ -42,7 +42,7 @@ install -m 755 pmd ~/.local/bin/pmd
 
 De release bevat een `install.sh`-script. Standaard installeert het naar `$HOME/.local` (binair bestand op `$HOME/.local/bin/pmd`); geef een prefix mee om dat te wijzigen, bijv. `./install.sh /usr/local`.
 
-Download en installeer de vastgezette release (1.0.5) van GitHub Releases:
+Download en installeer de vastgezette release (1.0.6) van GitHub Releases:
 
 ```bash
 PMD_DOWNLOAD=1 ./install.sh
@@ -51,7 +51,7 @@ PMD_DOWNLOAD=1 ./install.sh
 Of installeer vanuit een al gedownloade tarball:
 
 ```bash
-PMD_TARBALL=./pmd-1.0.5-linux-x86_64.tar.gz ./install.sh
+PMD_TARBALL=./pmd-1.0.6-linux-x86_64.tar.gz ./install.sh
 ```
 
 Stel `PMD_VERSION` in om een andere versie vast te zetten. Het script detecteert x86_64 en AArch64 automatisch en waarschuwt als de installatiedirectory niet in je `PATH` staat.
@@ -71,7 +71,7 @@ Bouwen vereist alleen Cargo — Pmd heeft geen externe crate-afhankelijkheden. I
 
 ```bash
 pmd --version
-# pmd 1.0.5
+# pmd 1.0.6
 ```
 
 Optioneel kun je de ingebouwde webserver snel testen (serveert de huidige directory plus `/health` en `/metrics`):

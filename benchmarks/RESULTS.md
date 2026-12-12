@@ -1,40 +1,42 @@
-# Pmd 1.0.5 benchmark results
+# Pmd 1.0.6 benchmark results
 
 Recorded run: 2026-12-12, one complete run of
-[`bench.py`](./bench.py) (`python3 benchmarks/bench.py`), after the
-second round of 1.0.5 optimizations (stack-allocated argument
-lists, direct HTTP handler call, `rep movsb` array copy, vector
-loop unroll; see "What changed in 1.0.5" below). This is the
-official 1.0.5 record: the suite measures the same workloads
-across 11 languages (Pmd, Rust, Go, C, C++, Java, Zig, Node, Deno,
-Bun, Python). Re-running `bench.py` on another machine (or a
-quieter one) will produce different absolute numbers.
+[`bench.py`](./bench.py) (`python3 benchmarks/bench.py`) after the
+1.0.6 optimizations (AVX2 dispatch + vector loop fusion, JSON
+zero-copy/chunked fast paths, small-array in-place/stack-scratch;
+see "What changed in 1.0.6" below). The suite measures the same
+workloads across 11 languages (Pmd, Rust, Go, C, C++, Java, Zig,
+Node, Deno, Bun, Python).
+
+**Read this before comparing with the 1.0.5 record:** this run
+executed on a different, busier shared host (AMD EPYC 9D64) than
+the 1.0.5 record (AMD EPYC 9D25), under noticeable neighbor load.
+Absolute numbers are therefore **not comparable across releases**
+— several rows look slower than 1.0.5 for every language, Pmd
+included. The optimization evidence for 1.0.6 is the
+same-session before/after table below, measured on one host
+minutes apart. Within this run, rankings are meaningful;
+differences under ~20% are ties.
 
 ## Machine and method
 
-- Machine: AMD EPYC 9D25, 4 vCPU visible to this VM, 7.8 GiB RAM,
-  Ubuntu 24.04.5 LTS, x86_64, kernel 7.0.0-56-generic. This is a
-  shared VM, so absolute times carry neighbor noise even at
-  best-of-N. Treat small differences (<~20%) as ties. The
-  vector and strings rows in particular move between runs with
-  shared memory-bandwidth/CPU contention, so do not quote them to
-  more precision than that.
-- Toolchain versions measured: Pmd 1.0.5 (interpreter and AOT
+- Machine: AMD EPYC 9D64, 4 vCPU visible to this VM, 7.8 GiB RAM,
+  Ubuntu 24.04.5 LTS, x86_64, kernel 7.0.0-56-generic. Shared VM:
+  absolute times carry neighbor noise even at best-of-N.
+- Toolchain versions measured: Pmd 1.0.6 (interpreter and AOT
   native), rustc 1.100.1 (`rustc -O`, single file, no crates),
   Go 1.27.5 (`go build`, stdlib `encoding/json`), gcc/g++ 13.3.0
   (`-O2`), Java OpenJDK 25.0.5.1 (`javac` + `java`), Zig 0.17.1
   (`zig build-exe -O ReleaseFast`, `std.json`), Node v24.22.1,
   Deno 2.9.9 (`--quiet -A`), Bun 1.4.4, Python 3.12.3.
 - Method: wall clock **including process startup**, best of 5 runs
-  (startup row: best of 20; compile times: best of 3; HTTP: best of
-  3 rounds × 2000 requests). Every implementation of a workload
+  (startup row: best of 20; compile times: best of 3; HTTP: best
+  of 3 rounds × 2000 requests). Every implementation of a workload
   must produce identical output (float formatting normalized) or
-  the script aborts, so timings are never compared across
-  different results.
-- File I/O ran in a temp directory on tmpfs, not on physical disk.
-  Deno's file workload uses `Deno.writeTextFileSync` /
-  `Deno.readTextFileSync`. Java timings include JVM startup and
-  JIT warmup inside the short process, as do Node/Deno/Bun.
+  the script aborts.
+- Java timings include JVM startup and JIT warmup inside the short
+  process, as do Node/Deno/Bun. Deno's file workload uses
+  `Deno.writeTextFileSync` / `Deno.readTextFileSync`.
 
 ## Cross-language, same workload
 
@@ -43,55 +45,50 @@ better.
 
 | Workload | Pmd interp | Pmd native | Rust -O | Go | C -O2 | C++ -O2 | Java | Zig | Node | Deno | Bun | Python |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| fib(27) recursion | 457.0 | 4.9 | 2.1 | 4.2 | 1.3 | 1.5 | 36.2 | 1.9 | 87.1 | 26.6 | 9.8 | 59.6 |
-| strings slice/concat/len/index x200k | 109.8 | 20.9 | 22.5 | 8.2 | 6.9 | 13.2 | 108.8 | 7.8 | 97.6 | 53.8 | 11.3 | 112.0 |
-| json parse/get/stringify x200k | 490.2 | 202.7 | 61.2 | 1094.6 | 77.8 | 78.7 | 306.5 | 744.5 | 259.5 | 182.0 | 81.3 | 1328.2 |
-| vector arena 1M f64, 10 passes | 142.7 | 90.7 | 11.3 | 21.7 | 16.7 | 19.1 | 94.9 | 8.8 | 110.5 | 70.9 | 27.8 | 1281.3 |
-| arrays create/set/get x200k (size 16) | 61.9 | 11.7 | 1.9 | 3.4 | 3.4 | 5.7 | 55.2 | 6.4 | 106.4 | 56.7 | 20.4 | 84.7 |
-| arrays scan get x100k (size 100k) | 17.2 | 1.0 | 1.1 | 2.7 | 1.4 | 2.6 | 36.1 | 1.1 | 87.0 | 41.1 | 10.0 | 39.1 |
-| file write+read 44B x2000 | 38.0 | 30.2 | 31.3 | 53.2 | 34.1 | 33.1 | 127.5 | 28.7 | 118.4 | 85.7 | 37.4 | 93.9 |
-| startup (print hello) | 1.5 | 0.2 | 1.2 | 2.0 | 0.8 | 0.8 | 31.7 | 0.6 | 78.3 | 22.2 | 5.1 | 24.2 |
+| fib(27) recursion | 548.4 | 8.0 | 3.1 | 5.4 | 2.1 | 2.1 | 57.0 | 2.2 | 115.9 | 49.5 | 18.3 | 77.4 |
+| strings slice/concat/len/index x200k | 105.8 | 18.8 | 31.5 | 10.4 | 8.8 | 19.8 | 127.5 | 10.0 | 133.1 | 52.1 | 17.3 | 138.1 |
+| json parse/get/stringify x200k | 294.1 | 201.5 | 77.9 | 1271.4 | 93.9 | 111.1 | 379.9 | 1197.1 | 351.1 | 211.1 | 115.9 | 1542.1 |
+| vector arena 1M f64, 10 passes | 229.1 | 7.5 | 14.9 | 28.2 | 23.9 | 28.6 | 119.6 | 13.0 | 148.0 | 71.4 | 37.5 | 1726.2 |
+| arrays create/set/get x200k (size 16) | 79.5 | 7.1 | 2.5 | 5.8 | 5.3 | 9.1 | 79.3 | 3.7 | 139.8 | 61.1 | 31.5 | 108.8 |
+| arrays scan get x100k (size 100k) | 21.9 | 1.3 | 2.1 | 4.5 | 2.4 | 3.9 | 51.1 | 2.2 | 111.0 | 36.2 | 12.7 | 49.3 |
+| file write+read 44B x2000 | 111.5 | 93.6 | 101.2 | 141.3 | 106.5 | 100.6 | 231.1 | 94.0 | 217.3 | 149.3 | 97.6 | 197.0 |
+| startup (print hello) | 2.7 | 0.6 | 2.0 | 3.6 | 1.5 | 1.5 | 47.2 | 1.3 | 110.2 | 30.9 | 9.6 | 33.3 |
 
 Where Pmd native wins and loses, stated plainly:
 
-- **Fastest in the table** on startup (0.2 ms) and array scan
-  (1.0 ms; Rust and Zig at 1.1 ms are within noise).
-- **File write+read** (30.2 ms): just behind Zig (28.7), ahead of
-  Rust (31.3), C++ (33.1), C (34.1), Bun (37.4), and Go (53.2).
-  The Zig/Rust/C++/C gaps are within shared-VM noise; the Go gap
-  is not.
-- **Fib** (4.9 ms): loses to C (1.3), C++ (1.5), Zig (1.9), Rust
-  (2.1), and Go (4.2); beats Bun (9.8), Deno (26.6), Java (36.2),
-  Python (59.6), and Node (87.1).
-- **Strings** (20.9 ms): beats Java (108.8), Node (97.6), Deno
-  (53.8), and Python (112.0), ties Rust (22.5), and loses to
-  Go (8.2), C (6.9), Zig (7.8), C++ (13.2), and Bun (11.3). This
-  row moves a lot between runs on the shared VM.
-- **Vector** (90.7 ms) and **small-array churn** (11.7 ms) still
-  trail the native group: vector vs 8.8–27.8 ms for
-  Zig/Rust/C/C++/Go/Bun (ahead of Java/Node/Python, behind Deno);
-  arrays vs 1.9–6.4 ms for Rust/Go/C/C++/Zig (ahead of
-  Bun/Java/Deno/Python/Node). Causes: vector codegen is SSE2
-  2-wide, not AVX2, and runs 4 separate passes with no fusion;
-  arrays copy-on-write on every set. The vector row also moves
-  between runs with shared memory-bandwidth contention.
-- **JSON** (202.7 ms): beats Go (1094.6), Zig (744.5), Java
-  (306.5), Node (259.5), and Python (1328.2); loses to Bun (81.3)
-  and Deno (182.0, within ~20%), and to the hand-rolled Rust/C/C++
-  entries (61.2/77.8/78.7) — see the JSON caveat below, those
-  three (and Java) do less work than a general JSON library. Pmd
-  allocates per JSON node, which is the main cost left.
-- **Startup dominates the Node, Deno, Python, and Java columns.**
-  Node startup alone is 78.3 ms on this VM, so e.g. Node's fib
-  row (87.1 ms) implies only ~9 ms of fib work plus JIT warmup.
-  Subtracting the startup row is only approximate; do not read
-  those columns as pure compute speed. The same effect flatters
-  Pmd on rows where the work itself is a few ms.
-- The Pmd interpreter is a correctness/reference runtime, not a
-  performance one — but after the 1.0.5 array-peek fix it is no
-  longer catastrophic anywhere: its worst relative row is fib
-  (457.0 ms, slowest in the table), while array scan (17.2 ms)
-  now beats Java, Node, Deno, and Python totals.
+- **Fastest in the table** on vector (7.5 ms, ahead of Zig 13.0
+  and Rust 14.9), startup (0.6 ms) and array scan (1.3 ms).
+- **File write+read** (93.6 ms) ties Zig (94.0) at the top, ahead
+  of Bun (97.6), C++ (100.6), Rust (101.2), C (106.5) and Go
+  (141.3). This row is dominated by host/filesystem noise in this
+  run (the 1.0.5 record measured ~30 ms for the whole group).
+- **Fib** (8.0 ms): loses to C (2.1), C++ (2.1), Zig (2.2), Rust
+  (3.1) and Go (5.4); beats Bun (18.3), Deno (49.5), Java (57.0),
+  Python (77.4) and Node (115.9). Cause: frame-dispatch call
+  sequence, no register allocation across calls.
+- **Strings** (18.8 ms): loses to C (8.8), Zig (10.0), Go (10.4)
+  and Bun (17.3); beats C++ (19.8), Rust (31.5), Deno, Java, Node
+  and Python. Cause: native strings go through the embedded
+  runtime's allocation-per-operation model.
+- **JSON** (201.5 ms): beats Deno (211.1), Node (351.1), Java
+  (379.9), Zig (1197.1), Go (1271.4) and Python (1542.1); loses
+  to Bun (115.9) and to the hand-rolled Rust/C/C++ entries
+  (77.9/93.9/111.1) — see the JSON caveat below. Among real-JSON
+  entries only Bun is ahead. Cause: a heap node per JSON value
+  remains; 1.0.6 removed string copies and depth walks, not
+  nodes.
+- **Arrays** (7.1 ms): loses to Rust (2.5), Zig (3.7), C (5.3)
+  and Go (5.8); beats C++ (9.1) and the rest. Cause: heap
+  allocation past 16 elements and copy-on-write when the source
+  array is still live.
+- **Startup dominates the Node, Deno, Python, and Java columns**,
+  as in previous records; do not read those columns as pure
+  compute speed. The same effect flatters Pmd on rows where the
+  work itself is a few ms.
+- The Pmd interpreter remains a correctness/reference runtime:
+  its worst relative row is fib (548.4 ms, slowest in the table),
+  while JSON (294.1 ms) and strings (105.8 ms) now beat several
+  JIT/scripting totals.
 
 ### JSON caveat (read before quoting the JSON row)
 
@@ -103,8 +100,8 @@ library, so their numbers are **not like-for-like** with the
 real JSON support used by Go (`encoding/json`), Zig (`std.json`),
 Node, Deno, Bun, Python (`json`), and Pmd (`json_parse` /
 `json_get` / `json_stringify`). Among the real-JSON entries, Pmd
-native (202.7 ms) sits behind Bun (81.3) and Deno (182.0) and
-ahead of Node, Go, Zig, and Python on this micro-document.
+native (201.5 ms) sits behind Bun (115.9) and ahead of Deno,
+Node, Java, Zig, Go, and Python on this micro-document.
 
 ## Pmd interpreter vs AOT native
 
@@ -113,156 +110,132 @@ numbers as the first two columns above.
 
 | Workload | Interpreter | Native | Native speedup |
 |---|---:|---:|---:|
-| fib(27) recursion | 457.0 | 4.9 | 92.4x |
-| strings slice/concat/len/index x200k | 109.8 | 20.9 | 5.2x |
-| json parse/get/stringify x200k | 490.2 | 202.7 | 2.4x |
-| vector arena 1M f64, 10 passes | 142.7 | 90.7 | 1.6x |
-| arrays create/set/get x200k (size 16) | 61.9 | 11.7 | 5.3x |
-| arrays scan get x100k (size 100k) | 17.2 | 1.0 | 17.1x |
-| file write+read 44B x2000 | 38.0 | 30.2 | 1.3x |
-| startup (print hello) | 1.5 | 0.2 | 7.1x |
+| fib(27) recursion | 548.4 | 8.0 | 68.7x |
+| strings slice/concat/len/index x200k | 105.8 | 18.8 | 5.6x |
+| json parse/get/stringify x200k | 294.1 | 201.5 | 1.5x |
+| vector arena 1M f64, 10 passes | 229.1 | 7.5 | 30.6x |
+| arrays create/set/get x200k (size 16) | 79.5 | 7.1 | 11.2x |
+| arrays scan get x100k (size 100k) | 21.9 | 1.3 | 16.9x |
+| file write+read 44B x2000 | 111.5 | 93.6 | 1.2x |
+| startup (print hello) | 2.7 | 0.6 | 5.0x |
 
-Native wins every row. In the recorded 1.0.2 run native lost
-file I/O outright (0.4x) and the interpreter needed 2.5 s for the
-array scan; both are fixed in 1.0.5 (next section).
+Native wins every row. (Speedups are computed by bench.py from unrounded timings; on
+the rounded numbers a ratio may look slightly different.)
 
-## What changed in 1.0.5 (before/after)
+## What changed in 1.0.6 (before/after, same session)
 
-Baseline numbers are the recorded 1.0.2 run (same machine class,
-same workloads; see git history for the previous RESULTS.md).
-Two rounds of optimizations landed; the tables above are from
-the run after round 2.
+Baseline and optimized builds were measured minutes apart on the
+same host with the exact `PMD_PROGRAMS` workloads from bench.py,
+best of 9 runs (startup best of 20). This is the honest
+before/after evidence; the cross-language table above is a
+separate, noisier run.
 
-Round 1:
+| Workload | Before interp | After interp | Before native | After native |
+|---|---:|---:|---:|---:|
+| fib(27) recursion | 507.2 | ~530 | 8.0 | 8.0 |
+| strings x200k | 122.4 | ~102 | 11.5 | 11.5 |
+| json x200k | 575.8 | ~290 | 338.3 | ~117–186 |
+| vector 1M x10 | 231.7 | ~228 | 220.5 | 7.8 |
+| arrays create/set/get x200k | 76.0 | ~78 | 12.2 | 7.1 |
+| arrays scan x100k | 23.3 | ~21 | 1.4 | 1.3 |
+| file write+read x2000 | 113.2 | ~112 | 92.9 | ~93 |
+| startup | 2.7 | 2.7 | 0.6 | 0.5 |
 
-1. **Native file I/O.** The native runtime now reads a file at
-   exactly its `fstat` size and keeps the path in a stack buffer.
-   Before, it reserved 64 KiB and doubled from there, bloating the
-   heap by ~192 KiB per small read. File write+read 44B x2000,
-   native: **81.1 ms (1.0.2, 0.4x — slower than the interpreter)
-   → 30.2 ms**, now faster than the interpreter (38.0 ms) and
-   second in the cross-language table, just behind Zig (28.7)
-   and ahead of Rust (31.3), C (34.1), and Go (53.2).
-2. **Interpreter array peek.** `array_len`, `array_i64_get`, and
-   `array_f64_get` now borrow the value slot instead of cloning
-   the whole array on every read. Array scan get x100k over a
-   100k-element array, interpreter: **2508.5 ms (1.0.2) →
-   17.2 ms** (~146x). Native scan is 1.0 ms.
-3. **AOT validity-check elision.** The x86_64 and AArch64 backends
-   skip the validity check for operands proven already computed,
-   and segments whose operands are all proven skip zeroing the
-   validity array.
+JSON native is quoted as a range because repeated same-session
+measurements moved with host load (117 ms quiet, 186 ms busy);
+the cross-language run recorded 201.5 ms under load. Fib and
+file I/O show no claimed change.
 
-Round 2:
-
-4. **Stack-allocated argument lists.** Call argument lists are
-   allocated on the stack instead of the heap on every call.
-   Together with validity-check elision (3), fib(27) native:
-   **20.4 ms (1.0.2) → 4.9 ms**.
-5. **Direct HTTP handler call.** The handler is called directly
-   on the connection thread; the server no longer spawns a
-   256 MB-stack thread per request and no longer re-verifies the
-   handler per request. `/api/hello` rose ~2.9x to **9564 req/s**
-   and `/` ~2.3x to **7991 req/s**, near Go's 10531/11139 (next
-   section).
-6. **Array copy-on-write via `rep movsb`** and **vector loop
-   unroll** (4 SSE2 pairs, 8 f64/iteration). No gain is claimed
-   for either: on this shared VM the vector/strings rows move
-   between runs by more than these changes could plausibly
-   account for, so the honest statement is "landed, effect not
-   separable from noise here".
+1. **Vector: AVX2 dispatch + loop fusion.** x86_64 codegen now
+   detects AVX2 at startup (CPUID leaf 7 + OSXSAVE + XCR0 YMM
+   state) and uses 4-wide AVX2 with 16-element unrolling for
+   packed binops and reduce_sum, falling back to the SSE2 paths
+   on older CPUs; AArch64 keeps NEON. The chain shape
+   binop → binop → cmp → select_zero → reduce_sum over one vector
+   fuses into a single loop with no intermediate vector
+   allocations (AVX2 and SSE2 paths; NaN compares false exactly
+   as in the interpreter; -0.0 sum identity preserved).
+   Standalone AVX2 cmp/select_zero are **not** separately
+   emitted — other shapes use SSE2/NEON. Vector native:
+   **220.5 → 7.8 ms** same-session, fastest in the
+   cross-language table.
+2. **JSON: fewer copies, O(1) depth.** Native runtime: strings
+   without escapes point straight into the input text (zero-copy
+   slices), stringify copies plain chunks, short integers parse
+   without f64 conversion, container depth is stored in the node
+   (depth checks O(1) instead of a tree walk), and container
+   entries are appended as machine words. Interpreter: array and
+   JSON values are Arc-shared so slot clones are O(1), a
+   dead-source analysis moves the source out of its slot for
+   json_push/json_set/array set when it is provably never read
+   again (cached per segment), and the parser/stringify copy
+   plain chunks. JSON interpreter: **575.8 → ~290 ms**;
+   native: **338.3 → ~117–186 ms** same-session.
+3. **Small arrays: in-place set + stack scratch.** AOT analysis
+   proves when an array source is dead after a set (freshly
+   created, only array uses, set is last use, no loop boundary)
+   and mutates it in place; non-escaping small arrays (≤16
+   elements) live in a 128-byte stack scratch area instead of the
+   heap, with heap fallback past that. Same analysis on x86_64
+   and AArch64. Arrays native: **12.2 → 7.1 ms** same-session.
+   Copy-on-write semantics are unchanged and tested: a still-live
+   source is never mutated.
+4. **Strings (interpreter):** chunked JSON string handling and
+   allocation-exact `str_concat` took strings interpreter
+   **122.4 → ~102 ms** same-session. Native strings unchanged.
 
 ## Pmd Web HTTP vs Go net/http
 
 Sequential requests on a **single keep-alive connection**,
 loopback, Python `http.client`, best of 3 rounds × 2000 requests.
 The Go entry is a `net/http` server serving the same bodies
-through the same client. Pmd's `/health` is served by the host
-runtime; `/api/hello` and `/` run the Pmd handler (interpreted
-per request, called directly on the connection thread, JSON
-construction included for `/api/hello`).
+through the same client.
 
 | Path | Pmd req/s | Go net/http req/s | Pmd p50 (ms) |
 |---|---:|---:|---:|
-| GET /api/hello | 9564 | 10531 | 0.094 |
-| GET /health | 10201 | 11064 | - |
-| GET / | 7991 | 11139 | - |
+| GET /api/hello | 4964 | 4893 | 0.177 |
+| GET /health | 5790 | 4996 | 0.159 |
+| GET / | 3713 | 4649 | 0.234 |
 
-Go is ahead on all three, but `/api/hello` (9564 vs 10531) and
-`/health` (10201 vs 11064) are within ~10% — ties at this noise
-level; `/` (7991 vs 11139) is where Go clearly wins. This
+Pmd is ahead on `/api/hello` and `/health`, Go ahead on `/`; all
+three are within this run's shared-host noise (absolute req/s
+roughly halved versus the 1.0.5 record for both servers). This
 measures per-request latency through a Python client on one
-connection, not maximum server throughput under concurrency: the
-client, the single connection, and loopback are all part of the
-number. No concurrency, TLS, or network latency is measured.
+connection, not maximum server throughput under concurrency. No
+concurrency, TLS, or network latency is measured.
 
 ## Verifier scaling
 
-`pmd check` on a generated add-chain program
-(`%vN = add_i %vN-1 %one`), best of 5, process startup and source
-parsing included.
+Generated add-chain programs, `pmd check`, best of 5:
 
-| Frames | Check (ms) | frames/s |
-|---:|---:|---:|
-| 100,000 | 133.7 | 747,942 |
+| Frames | Source bytes | Check (ms) | frames/s |
+|---:|---:|---:|---:|
+| 1,000 | 24,773 | 3.9 | 256,340 |
+| 10,000 | 267,769 | 17.5 | 569,934 |
+| 100,000 | 2,877,765 | 171.4 | 583,554 |
 
 ## Compile time and binary size
 
-Compile times best of 3. Pmd native binaries are static ELF64
-with no libc; programs that use the string/JSON/file runtime
-embed it (hello = 98,312 B), scalar-only programs do not
-(fib = 4,104 B).
+Best of 3:
 
 | Item | Time | Size |
 |---|---:|---:|
-| `pmd build --target x86_64` fib(27) | 2.4 ms | 4,104 B native binary |
-| `pmd build --target x86_64` hello (strings) | 1.9 ms | 98,312 B native binary |
-| `rustc -O` fib(27) | 0.12 s | 4,493,088 B binary |
-| `go build` fib(27) | 0.09 s | 2,346,618 B binary |
-| `gcc -O2` fib(27) | 0.09 s | 16,000 B binary |
-| `zig build-exe -O ReleaseFast` fib(27) | 24.05 s | 4,138,816 B binary |
-| `javac` fib(27) | 0.85 s | 515 B .class (needs a JVM to run) |
-| `pmd` toolchain binary | - | 3,037,344 B |
-| Clean toolchain build (`cargo build --release`, temp copy, no target/) | 33.7 s | - |
-
-`pmd build` compiles a small program to native code in ~2 ms —
-roughly 35–50x faster than `go build` / `gcc -O2` / `rustc -O` on
-the equivalent single file here, and far faster than Zig's
-ReleaseFast build — and the output binary is far smaller than the
-Rust/Go/Zig binaries (gcc's 16,000 B is the closest, still ~4x
-the scalar-only Pmd binary). Building the Pmd toolchain itself
-from clean takes 33.7 s on this VM.
-
-## Limitations
-
-- One shared VM; 4 vCPU visible, CPU quota and neighbor noise
-  unknown. Absolute numbers will move on other hardware; treat
-  differences under ~20% as ties. The vector and strings rows
-  move between runs on this machine with shared
-  memory-bandwidth/CPU contention, so their exact values are the
-  least stable in the table.
-- Best-of-N with startup included favors low-variance,
-  fast-starting runtimes and hides tail behavior.
-- Micro-workloads: one small JSON document, one string shape, one
-  vector kernel, tiny files on tmpfs. They do not predict large
-  documents, real disk I/O, or multi-threaded throughput (all
-  workloads here are single-threaded).
-- Rust/C/C++/Java JSON is hand-rolled for the fixed document (see
-  the JSON caveat); Python vector is a pure-Python loop (NumPy
-  would change that row completely); Java/Node/Deno/Bun numbers
-  include JIT warmup inside a short process; Deno ran with
-  `--quiet -A` and its synchronous file APIs.
-- HTTP is single-connection sequential loopback through a Python
-  client; no concurrency, TLS, or network latency is measured,
-  and the Pmd handler runs interpreted per request (called
-  directly on the connection thread).
-
-## Reproduce
-
-```sh
-python3 benchmarks/bench.py            # full suite, builds release if stale
-python3 benchmarks/bench.py --quick    # best of 3, smaller HTTP sample
-```
-
-A language whose toolchain is absent is reported as not measured
-rather than estimated.
+| `pmd build --target x86_64` fib(27) | 2.9 ms | 4,104 B native binary |
+| `pmd build --target x86_64` hello (strings) | 3.3 ms | 98,312 B native binary |
+| `rustc -O` fib(27) | 0.15 s | 4,493,088 B binary |
+| `rustc -O` hello | 0.16 s | 4,492,336 B binary |
+| `go build` fib(27) | 0.11 s | 2,346,618 B binary |
+| `go build` hello | 0.15 s | 2,346,449 B binary |
+| `gcc -O2` fib(27) | 0.13 s | 16,000 B binary |
+| `gcc -O2` hello | 0.08 s | 15,960 B binary |
+| `g++ -O2` fib(27) | 0.16 s | 16,000 B binary |
+| `g++ -O2` hello | 0.11 s | 15,960 B binary |
+| `zig build-exe -O ReleaseFast` fib(27) | 29.63 s | 4,138,816 B binary |
+| `zig build-exe -O ReleaseFast` hello | 30.16 s | 4,135,256 B binary |
+| `javac` fib(27) | 1.14 s | 515 B .class (JVM not included) |
+| `javac` hello | 1.16 s | 405 B .class (JVM not included) |
+| Rust hello, stripped | - | 337,208 B |
+| `pmd` toolchain binary | - | 3,131,864 B |
+| Node runtime binary (no per-program binary) | - | 126,879,696 B |
+| Python runtime binary (no per-program binary) | - | 8,020,928 B |
+| Clean toolchain build (`cargo build --release`, temp copy, no target/) | 40.8 s | - |
