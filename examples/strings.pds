@@ -1,0 +1,32 @@
+# Strings and bytes: literals, concat, length (UTF-8 bytes), compare,
+# slice (byte indices), and number conversions.
+cap stdio
+
+%hello = const_str "hello"
+%world = const_str ", Pmd"
+%greeting = str_concat %hello %world
+%p1 = print_str %greeting
+%len = str_len %greeting
+%p2 = print_i %len
+%answer = const_i64 42
+%answer_s = i64_to_str %answer
+%label = const_str "answer="
+%line = str_concat %label %answer_s
+%p3 = print_str %line
+%num_s = const_str "123"
+%num = str_to_i64 %num_s
+%one = const_i64 1
+%next = add_i %num %one
+%p4 = print_i %next
+%zero = const_i64 0
+%five = const_i64 5
+%head = str_slice %greeting %zero %five
+%p5 = print_str %head
+%raw = const_bytes "AB\x00C"
+%raw_len = bytes_len %raw
+%p6 = print_i %raw_len
+%two = const_i64 2
+%byte = bytes_get %raw %two
+%p7 = print_i %byte
+%cmp = str_cmp %hello %world
+%p8 = print_i %cmp

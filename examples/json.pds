@@ -1,0 +1,30 @@
+# JSON: parse, read fields, build a value, stringify.
+cap stdio
+
+%text = const_str "{\"name\":\"Pmd\",\"scores\":[10,20,30],\"stable\":true}"
+%doc = json_parse %text
+%name_key = const_str "name"
+%name_j = json_get %doc %name_key
+%name = json_as_str %name_j
+%p1 = print_str %name
+%scores_key = const_str "scores"
+%scores = json_get %doc %scores_key
+%count = json_len %scores
+%p2 = print_i %count
+%one = const_i64 1
+%second_j = json_at %scores %one
+%second = json_as_i64 %second_j
+%p3 = print_i %second
+%kind = json_type %doc
+%p4 = print_str %kind
+
+%empty = json_null
+%lang_key = const_str "lang"
+%lang_j = json_from_str %name
+%obj = json_set %empty %lang_key %lang_j
+%ver_key = const_str "phase"
+%two = const_i64 2
+%ver_j = json_from_i64 %two
+%obj2 = json_set %obj %ver_key %ver_j
+%out = json_stringify %obj2
+%p5 = print_str %out

@@ -1,8 +1,8 @@
 [package]
 name = "pmd"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "Pmd clean-room: a fixed-frame binary language for AI agents (Phase 1 core)"
+description = "Pmd clean-room: a fixed-frame binary language for AI agents (Phase 2: functions, strings, arrays, JSON/stdlib)"
 license = "MIT"
 homepage = "https://pmdlang.com"
 repository = "https://github.com/PMD-Lang/pmd"

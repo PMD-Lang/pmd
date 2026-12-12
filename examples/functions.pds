@@ -1,0 +1,68 @@
+# Functions, recursion (bounded by limit call_depth / call_budget),
+# and mutual recursion.
+cap stdio
+limit call_depth 64
+limit call_budget 10000
+
+fn fact(i64) -> i64 {
+  %n = param 0
+  %one = const_i64 1
+  %two = const_i64 2
+  %is_base = cmp_lt_i %n %two
+  %j = jump_if_false %is_base recurse
+  %r = return %one
+  label recurse:
+  %n1 = sub_i %n %one
+  %rec = call fact %n1
+  %res = mul_i %n %rec
+  %out = return %res
+}
+
+fn is_even(i64) -> bool {
+  %n = param 0
+  %zero = const_i64 0
+  %is_zero = cmp_eq_i %n %zero
+  %j = jump_if_false %is_zero step
+  %t = const_bool true
+  %r = return %t
+  label step:
+  %one = const_i64 1
+  %n1 = sub_i %n %one
+  %res = call is_odd %n1
+  %out = return %res
+}
+
+fn is_odd(i64) -> bool {
+  %n = param 0
+  %zero = const_i64 0
+  %is_zero = cmp_eq_i %n %zero
+  %j = jump_if_false %is_zero step
+  %f = const_bool false
+  %r = return %f
+  label step:
+  %one = const_i64 1
+  %n1 = sub_i %n %one
+  %res = call is_even %n1
+  %out = return %res
+}
+
+fn add3(i64, i64, i64) -> i64 {
+  %a = param 0
+  %b = param 1
+  %c = param 2
+  %ab = add_i %a %b
+  %sum = add_i %ab %c
+  %out = return %sum
+}
+
+%ten = const_i64 10
+%f = call fact %ten
+%p1 = print_i %f
+%n = const_i64 42
+%even = call is_even %n
+%p2 = print_bool %even
+%one = const_i64 1
+%two = const_i64 2
+%three = const_i64 3
+%sum = call add3 %one %two %three
+%p3 = print_i %sum

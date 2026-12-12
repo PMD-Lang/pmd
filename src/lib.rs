@@ -1,4 +1,4 @@
-//! Pmd clean-room core (Phase 1).
+//! Pmd clean-room core (Phase 2).
 //!
 //! An original, from-scratch design by Pham Van Thuong: fixed 16-byte
 //! instruction frames forming an SSA graph, a static verifier, a symbolic
@@ -6,15 +6,32 @@
 //! assembler syntax, and implementation in this crate were designed for
 //! this project; only general computer-science concepts are used
 //! (SSA form, static verification, capability masks, linear dataflow).
+//!
+//! Phase 2 adds functions with parameters/returns and bounded recursion,
+//! strings/bytes, bounded arrays, and a core stdlib (JSON, time, seeded
+//! random, capability-gated file I/O). See SPEC.md.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 pub const MAGIC: &[u8; 4] = b"PMDC";
 pub const VERSION_MAJOR: u16 = 1;
-pub const VERSION_MINOR: u16 = 0;
+/// Format 1.1 adds a string pool, a function table, and call limits in
+/// previously reserved header fields. Decoders accept 1.0 and 1.1; a 1.0
+/// body is a valid 1.1 body with empty pools.
+pub const VERSION_MINOR: u16 = 1;
 pub const HEADER_LEN: usize = 64;
 pub const FRAME_LEN: usize = 16;
+
+pub const MAX_PARAMS: usize = 8;
+pub const DEFAULT_CALL_DEPTH: u32 = 64;
+pub const MAX_CALL_DEPTH_LIMIT: u32 = 256;
+pub const DEFAULT_CALL_BUDGET: u32 = 10_000;
+pub const MAX_CALL_BUDGET: u32 = 1_000_000;
+pub const MAX_STRING_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_ARRAY_ELEMENTS: usize = 1_000_000;
+pub const MAX_ARENA_ELEMENTS: u64 = 16_777_216;
+pub const MAX_JSON_DEPTH: usize = 128;
 
 pub mod cap {
     pub const STDIO: u64 = 1 << 0;
@@ -22,7 +39,8 @@ pub mod cap {
     pub const FS_WRITE: u64 = 1 << 2;
     pub const NET: u64 = 1 << 3;
     pub const CLOCK: u64 = 1 << 4;
-    pub const ALL: u64 = STDIO | FS_READ | FS_WRITE | NET | CLOCK;
+    pub const RANDOM: u64 = 1 << 5;
+    pub const ALL: u64 = STDIO | FS_READ | FS_WRITE | NET | CLOCK | RANDOM;
 
     pub fn parse(name: &str) -> Option<u64> {
         match name {
@@ -31,6 +49,7 @@ pub mod cap {
             "fs_write" => Some(FS_WRITE),
             "net" => Some(NET),
             "clock" => Some(CLOCK),
+            "random" => Some(RANDOM),
             _ => None,
         }
     }
@@ -42,6 +61,7 @@ pub mod cap {
         if mask & FS_WRITE != 0 { out.push("fs_write"); }
         if mask & NET != 0 { out.push("net"); }
         if mask & CLOCK != 0 { out.push("clock"); }
+        if mask & RANDOM != 0 { out.push("random"); }
         out
     }
 }
@@ -53,6 +73,13 @@ pub enum Lane {
     Bool,
     VecF64,
     VecBool,
+    Str,
+    Bytes,
+    ArrI64,
+    ArrF64,
+    Json,
+    /// A call argument list built by `arg` / `arg_push` (max 8 entries).
+    Args,
 }
 
 impl Lane {
@@ -63,6 +90,12 @@ impl Lane {
             Lane::Bool => 2,
             Lane::VecF64 => 3,
             Lane::VecBool => 4,
+            Lane::Str => 5,
+            Lane::Bytes => 6,
+            Lane::ArrI64 => 7,
+            Lane::ArrF64 => 8,
+            Lane::Json => 9,
+            Lane::Args => 10,
         }
     }
     pub fn from_code(c: u8) -> Option<Lane> {
@@ -72,6 +105,12 @@ impl Lane {
             2 => Some(Lane::Bool),
             3 => Some(Lane::VecF64),
             4 => Some(Lane::VecBool),
+            5 => Some(Lane::Str),
+            6 => Some(Lane::Bytes),
+            7 => Some(Lane::ArrI64),
+            8 => Some(Lane::ArrF64),
+            9 => Some(Lane::Json),
+            10 => Some(Lane::Args),
             _ => None,
         }
     }
@@ -82,6 +121,28 @@ impl Lane {
             Lane::Bool => "bool",
             Lane::VecF64 => "vec<f64>",
             Lane::VecBool => "vec<bool>",
+            Lane::Str => "str",
+            Lane::Bytes => "bytes",
+            Lane::ArrI64 => "arr_i64",
+            Lane::ArrF64 => "arr_f64",
+            Lane::Json => "json",
+            Lane::Args => "args",
+        }
+    }
+    /// Lane names accepted in `fn` signatures in the assembler.
+    pub fn from_name(s: &str) -> Option<Lane> {
+        match s {
+            "f64" => Some(Lane::F64),
+            "i64" => Some(Lane::I64),
+            "bool" => Some(Lane::Bool),
+            "vec_f64" | "vec<f64>" => Some(Lane::VecF64),
+            "vec_bool" | "vec<bool>" => Some(Lane::VecBool),
+            "str" => Some(Lane::Str),
+            "bytes" => Some(Lane::Bytes),
+            "arr_i64" => Some(Lane::ArrI64),
+            "arr_f64" => Some(Lane::ArrF64),
+            "json" => Some(Lane::Json),
+            _ => None,
         }
     }
     pub fn is_vec(self) -> bool {
@@ -98,6 +159,7 @@ impl fmt::Display for Lane {
 /// Opcode numbering is original to this design.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Op {
+    // Phase 1 core
     ConstF64,
     ConstI64,
     LoadArena,
@@ -127,14 +189,119 @@ pub enum Op {
     LoopStart,
     LoopEnd,
     LoopIndex,
+    // Phase 2: functions
+    ConstBool,
+    ConstStr,
+    ConstBytes,
+    Param,
+    Arg,
+    ArgPush,
+    Call,
+    Return,
+    // Phase 2: strings / bytes
+    StrLen,
+    BytesLen,
+    StrConcat,
+    BytesConcat,
+    StrEq,
+    StrCmp,
+    BytesEq,
+    StrToBytes,
+    BytesToStr,
+    I64ToStr,
+    F64ToStr,
+    StrToI64,
+    StrToF64,
+    PrintStr,
+    StrSlice,
+    BytesSlice,
+    BytesGet,
+    StrContains,
+    PrintBool,
+    // Phase 2: arrays
+    ArrayI64New,
+    ArrayF64New,
+    ArrayLen,
+    ArrayI64Get,
+    ArrayI64Set,
+    ArrayF64Get,
+    ArrayF64Set,
+    // Phase 2: conversions / logic
+    I64ToF64,
+    F64ToI64,
+    NotBool,
+    AndBool,
+    OrBool,
+    // Phase 2: JSON
+    JsonParse,
+    JsonStringify,
+    JsonType,
+    JsonGet,
+    JsonAt,
+    JsonLen,
+    JsonAsI64,
+    JsonAsF64,
+    JsonAsStr,
+    JsonAsBool,
+    JsonNull,
+    JsonFromI64,
+    JsonFromF64,
+    JsonFromStr,
+    JsonFromBool,
+    JsonPush,
+    JsonSet,
+    // Phase 2: stdlib (time / random / file)
+    TimeNowMs,
+    RandomSeed,
+    RandomNextI64,
+    RandomRange,
+    RandomF64,
+    FileReadStr,
+    FileWriteStr,
+    FileAppendStr,
+    FileExists,
 }
 
 impl Op {
+    pub const ALL: &'static [Op] = &[
+        Op::ConstF64, Op::ConstI64, Op::LoadArena, Op::AddF, Op::SubF,
+        Op::MulF, Op::DivF, Op::NegF, Op::AddI, Op::SubI, Op::MulI,
+        Op::DivI, Op::CmpGtF, Op::CmpLtF, Op::CmpEqF, Op::CmpGtI,
+        Op::CmpLtI, Op::CmpEqI, Op::Select, Op::SelectZero,
+        Op::ReduceSum, Op::ReduceCount, Op::AssertFinite, Op::PrintF,
+        Op::PrintI, Op::JumpIfFalse, Op::LoopStart, Op::LoopEnd,
+        Op::LoopIndex, Op::ConstBool, Op::ConstStr, Op::ConstBytes,
+        Op::Param, Op::Arg, Op::ArgPush, Op::Call, Op::Return,
+        Op::StrLen, Op::BytesLen, Op::StrConcat, Op::BytesConcat,
+        Op::StrEq, Op::StrCmp, Op::BytesEq, Op::StrToBytes,
+        Op::BytesToStr, Op::I64ToStr, Op::F64ToStr, Op::StrToI64,
+        Op::StrToF64, Op::PrintStr, Op::StrSlice, Op::BytesSlice,
+        Op::BytesGet, Op::StrContains, Op::PrintBool, Op::ArrayI64New,
+        Op::ArrayF64New, Op::ArrayLen, Op::ArrayI64Get, Op::ArrayI64Set,
+        Op::ArrayF64Get, Op::ArrayF64Set, Op::I64ToF64, Op::F64ToI64,
+        Op::NotBool, Op::AndBool, Op::OrBool, Op::JsonParse,
+        Op::JsonStringify, Op::JsonType, Op::JsonGet, Op::JsonAt,
+        Op::JsonLen, Op::JsonAsI64, Op::JsonAsF64, Op::JsonAsStr,
+        Op::JsonAsBool, Op::JsonNull, Op::JsonFromI64, Op::JsonFromF64,
+        Op::JsonFromStr, Op::JsonFromBool, Op::JsonPush, Op::JsonSet,
+        Op::TimeNowMs, Op::RandomSeed, Op::RandomNextI64, Op::RandomRange,
+        Op::RandomF64, Op::FileReadStr, Op::FileWriteStr,
+        Op::FileAppendStr, Op::FileExists,
+    ];
+
     pub fn code(self) -> u8 {
         match self {
             Op::ConstF64 => 0x01,
             Op::ConstI64 => 0x02,
             Op::LoadArena => 0x03,
+            Op::ConstBool => 0x04,
+            Op::ConstStr => 0x05,
+            Op::ConstBytes => 0x06,
+            Op::Param => 0x07,
+            Op::Arg => 0x08,
+            Op::ArgPush => 0x09,
+            Op::Call => 0x0a,
+            Op::Return => 0x0b,
             Op::AddF => 0x10,
             Op::SubF => 0x11,
             Op::MulF => 0x12,
@@ -161,41 +328,67 @@ impl Op {
             Op::LoopStart => 0x61,
             Op::LoopEnd => 0x62,
             Op::LoopIndex => 0x63,
+            Op::StrLen => 0x70,
+            Op::BytesLen => 0x71,
+            Op::StrConcat => 0x72,
+            Op::BytesConcat => 0x73,
+            Op::StrEq => 0x74,
+            Op::StrCmp => 0x75,
+            Op::BytesEq => 0x76,
+            Op::StrToBytes => 0x77,
+            Op::BytesToStr => 0x78,
+            Op::I64ToStr => 0x79,
+            Op::F64ToStr => 0x7a,
+            Op::StrToI64 => 0x7b,
+            Op::StrToF64 => 0x7c,
+            Op::PrintStr => 0x7d,
+            Op::StrSlice => 0x7e,
+            Op::BytesSlice => 0x7f,
+            Op::BytesGet => 0x80,
+            Op::StrContains => 0x81,
+            Op::PrintBool => 0x82,
+            Op::ArrayI64New => 0x88,
+            Op::ArrayF64New => 0x89,
+            Op::ArrayLen => 0x8a,
+            Op::ArrayI64Get => 0x8b,
+            Op::ArrayI64Set => 0x8c,
+            Op::ArrayF64Get => 0x8d,
+            Op::ArrayF64Set => 0x8e,
+            Op::I64ToF64 => 0x90,
+            Op::F64ToI64 => 0x91,
+            Op::NotBool => 0x92,
+            Op::AndBool => 0x93,
+            Op::OrBool => 0x94,
+            Op::JsonParse => 0xa0,
+            Op::JsonStringify => 0xa1,
+            Op::JsonType => 0xa2,
+            Op::JsonGet => 0xa3,
+            Op::JsonAt => 0xa4,
+            Op::JsonLen => 0xa5,
+            Op::JsonAsI64 => 0xa6,
+            Op::JsonAsF64 => 0xa7,
+            Op::JsonAsStr => 0xa8,
+            Op::JsonAsBool => 0xa9,
+            Op::JsonNull => 0xaa,
+            Op::JsonFromI64 => 0xab,
+            Op::JsonFromF64 => 0xac,
+            Op::JsonFromStr => 0xad,
+            Op::JsonFromBool => 0xae,
+            Op::JsonPush => 0xaf,
+            Op::JsonSet => 0xb0,
+            Op::TimeNowMs => 0xb8,
+            Op::RandomSeed => 0xb9,
+            Op::RandomNextI64 => 0xba,
+            Op::RandomRange => 0xbb,
+            Op::RandomF64 => 0xbc,
+            Op::FileReadStr => 0xbd,
+            Op::FileWriteStr => 0xbe,
+            Op::FileAppendStr => 0xbf,
+            Op::FileExists => 0xc0,
         }
     }
     pub fn from_code(c: u8) -> Option<Op> {
-        Some(match c {
-            0x01 => Op::ConstF64,
-            0x02 => Op::ConstI64,
-            0x03 => Op::LoadArena,
-            0x10 => Op::AddF,
-            0x11 => Op::SubF,
-            0x12 => Op::MulF,
-            0x13 => Op::DivF,
-            0x14 => Op::NegF,
-            0x18 => Op::AddI,
-            0x19 => Op::SubI,
-            0x1a => Op::MulI,
-            0x1b => Op::DivI,
-            0x20 => Op::CmpGtF,
-            0x21 => Op::CmpLtF,
-            0x22 => Op::CmpEqF,
-            0x23 => Op::CmpGtI,
-            0x24 => Op::CmpLtI,
-            0x25 => Op::CmpEqI,
-            0x30 => Op::Select,
-            0x31 => Op::SelectZero,
-            0x40 => Op::ReduceSum,
-            0x41 => Op::ReduceCount,
-            0x50 => Op::AssertFinite,
-            0x51 => Op::PrintF,
-            0x52 => Op::PrintI,
-            0x60 => Op::JumpIfFalse,
-            0x61 => Op::LoopStart,
-            0x62 => Op::LoopEnd,
-            0x63 => Op::LoopIndex,
-            _ => return None,
-        })
+        Op::ALL.iter().cloned().find(|op| op.code() == c)
     }
     pub fn name(self) -> &'static str {
         match self {
@@ -228,6 +421,71 @@ impl Op {
             Op::LoopStart => "loop_start",
             Op::LoopEnd => "loop_end",
             Op::LoopIndex => "loop_index",
+            Op::ConstBool => "const_bool",
+            Op::ConstStr => "const_str",
+            Op::ConstBytes => "const_bytes",
+            Op::Param => "param",
+            Op::Arg => "arg",
+            Op::ArgPush => "arg_push",
+            Op::Call => "call",
+            Op::Return => "return",
+            Op::StrLen => "str_len",
+            Op::BytesLen => "bytes_len",
+            Op::StrConcat => "str_concat",
+            Op::BytesConcat => "bytes_concat",
+            Op::StrEq => "str_eq",
+            Op::StrCmp => "str_cmp",
+            Op::BytesEq => "bytes_eq",
+            Op::StrToBytes => "str_to_bytes",
+            Op::BytesToStr => "bytes_to_str",
+            Op::I64ToStr => "i64_to_str",
+            Op::F64ToStr => "f64_to_str",
+            Op::StrToI64 => "str_to_i64",
+            Op::StrToF64 => "str_to_f64",
+            Op::PrintStr => "print_str",
+            Op::StrSlice => "str_slice",
+            Op::BytesSlice => "bytes_slice",
+            Op::BytesGet => "bytes_get",
+            Op::StrContains => "str_contains",
+            Op::PrintBool => "print_bool",
+            Op::ArrayI64New => "array_i64_new",
+            Op::ArrayF64New => "array_f64_new",
+            Op::ArrayLen => "array_len",
+            Op::ArrayI64Get => "array_i64_get",
+            Op::ArrayI64Set => "array_i64_set",
+            Op::ArrayF64Get => "array_f64_get",
+            Op::ArrayF64Set => "array_f64_set",
+            Op::I64ToF64 => "i64_to_f64",
+            Op::F64ToI64 => "f64_to_i64",
+            Op::NotBool => "not_bool",
+            Op::AndBool => "and_bool",
+            Op::OrBool => "or_bool",
+            Op::JsonParse => "json_parse",
+            Op::JsonStringify => "json_stringify",
+            Op::JsonType => "json_type",
+            Op::JsonGet => "json_get",
+            Op::JsonAt => "json_at",
+            Op::JsonLen => "json_len",
+            Op::JsonAsI64 => "json_as_i64",
+            Op::JsonAsF64 => "json_as_f64",
+            Op::JsonAsStr => "json_as_str",
+            Op::JsonAsBool => "json_as_bool",
+            Op::JsonNull => "json_null",
+            Op::JsonFromI64 => "json_from_i64",
+            Op::JsonFromF64 => "json_from_f64",
+            Op::JsonFromStr => "json_from_str",
+            Op::JsonFromBool => "json_from_bool",
+            Op::JsonPush => "json_push",
+            Op::JsonSet => "json_set",
+            Op::TimeNowMs => "time_now_ms",
+            Op::RandomSeed => "random_seed",
+            Op::RandomNextI64 => "random_next_i64",
+            Op::RandomRange => "random_range",
+            Op::RandomF64 => "random_f64",
+            Op::FileReadStr => "file_read_str",
+            Op::FileWriteStr => "file_write_str",
+            Op::FileAppendStr => "file_append_str",
+            Op::FileExists => "file_exists",
         }
     }
     pub fn from_name(s: &str) -> Option<Op> {
@@ -238,21 +496,17 @@ impl Op {
             "cmp_eq" => "cmp_eq_f",
             other => other,
         };
-        [
-            Op::ConstF64, Op::ConstI64, Op::LoadArena, Op::AddF, Op::SubF,
-            Op::MulF, Op::DivF, Op::NegF, Op::AddI, Op::SubI, Op::MulI,
-            Op::DivI, Op::CmpGtF, Op::CmpLtF, Op::CmpEqF, Op::CmpGtI,
-            Op::CmpLtI, Op::CmpEqI, Op::Select, Op::SelectZero,
-            Op::ReduceSum, Op::ReduceCount, Op::AssertFinite, Op::PrintF,
-            Op::PrintI, Op::JumpIfFalse, Op::LoopStart, Op::LoopEnd,
-            Op::LoopIndex,
-        ]
-        .into_iter()
-        .find(|op| op.name() == s)
+        Op::ALL.iter().cloned().find(|op| op.name() == s)
     }
     pub fn required_cap(self) -> u64 {
         match self {
-            Op::PrintF | Op::PrintI => cap::STDIO,
+            Op::PrintF | Op::PrintI | Op::PrintStr | Op::PrintBool => cap::STDIO,
+            Op::FileReadStr | Op::FileExists => cap::FS_READ,
+            Op::FileWriteStr | Op::FileAppendStr => cap::FS_WRITE,
+            Op::TimeNowMs => cap::CLOCK,
+            Op::RandomSeed | Op::RandomNextI64 | Op::RandomRange | Op::RandomF64 => {
+                cap::RANDOM
+            }
             _ => 0,
         }
     }
@@ -262,6 +516,9 @@ impl Op {
 /// Layout: [0]=opcode [1]=lane [2]=flags [3]=reserved
 ///         [4..8]=src_a i32 [8..12]=src_b i32 [12..16]=imm i32
 /// The destination slot is the frame's own index (SSA form).
+/// `imm` is an index/immediate for most ops; for the three-operand ops
+/// (`select`, `str_slice`, `bytes_slice`, `array_*_set`, `json_set`) it
+/// holds the third operand's frame index.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Frame {
     pub op: Op,
@@ -281,7 +538,7 @@ impl Frame {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ArenaDesc {
     pub count: u64,
-    /// 0 = f64 elements (only kind in Phase 1)
+    /// 0 = f64 elements (only kind so far)
     pub kind: u8,
     /// 0=zeros, 1=sequence i, 2=i mod param, 3=constant param
     pub gen: u8,
@@ -304,26 +561,67 @@ impl ArenaDesc {
     }
 }
 
-#[derive(Clone, PartialEq, Debug, Default)]
+/// A function: a contiguous frame range `[entry, entry + len)` plus a
+/// typed signature. Functions are isolated: frames inside a function may
+/// only reference frames of the same function (parameters arrive via the
+/// `param` op), and main frames may only reference main frames. There are
+/// no closures or globals in Phase 2.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct FunctionDesc {
+    /// Index into the string pool holding the function name.
+    pub name_idx: u32,
+    pub entry: u32,
+    pub len: u32,
+    pub params: Vec<Lane>,
+    pub ret: Lane,
+}
+
+#[derive(Clone, PartialEq, Debug)]
 pub struct Program {
     pub caps: u64,
     /// Constant pool entries as raw 64-bit patterns (f64 bits or i64).
     pub consts: Vec<u64>,
     pub arenas: Vec<ArenaDesc>,
+    /// String/bytes pool: raw bytes per entry. `const_str` entries must be
+    /// valid UTF-8 (verifier-checked); `const_bytes` entries are arbitrary.
+    pub strings: Vec<Vec<u8>>,
+    /// Function table. Function bodies occupy the first frames of the
+    /// program, contiguously and in table order; main code follows.
+    pub functions: Vec<FunctionDesc>,
+    /// First frame of main code (== total length of all function bodies).
+    pub main_entry: usize,
+    /// Maximum call-stack depth (verifier-checked, 1..=256).
+    pub max_call_depth: u32,
+    /// Maximum total number of calls per run (verifier-checked).
+    pub call_budget: u32,
     pub frames: Vec<Frame>,
 }
 
-fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+impl Default for Program {
+    fn default() -> Program {
+        Program {
+            caps: 0,
+            consts: Vec::new(),
+            arenas: Vec::new(),
+            strings: Vec::new(),
+            functions: Vec::new(),
+            main_entry: 0,
+            max_call_depth: DEFAULT_CALL_DEPTH,
+            call_budget: DEFAULT_CALL_BUDGET,
+            frames: Vec::new(),
+        }
     }
-    h
 }
 
 impl Program {
-    /// Encode to the .pd binary format described in SPEC.md.
+    pub fn function_name(&self, f: &FunctionDesc) -> &str {
+        self.strings
+            .get(f.name_idx as usize)
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .unwrap_or("<unnamed>")
+    }
+
+    /// Encode to the .pd binary format described in SPEC.md (v1.1).
     pub fn encode(&self) -> Vec<u8> {
         let mut body = Vec::new();
         for c in &self.consts {
@@ -335,6 +633,23 @@ impl Program {
             body.push(a.gen);
             body.extend_from_slice(&0u16.to_le_bytes());
             body.extend_from_slice(&a.gen_param.to_le_bytes());
+        }
+        for s in &self.strings {
+            body.extend_from_slice(&(s.len() as u32).to_le_bytes());
+            body.extend_from_slice(s);
+            let pad = (4 - (s.len() % 4)) % 4;
+            body.extend(std::iter::repeat(0u8).take(pad));
+        }
+        for f in &self.functions {
+            body.extend_from_slice(&f.name_idx.to_le_bytes());
+            body.extend_from_slice(&f.entry.to_le_bytes());
+            body.extend_from_slice(&f.len.to_le_bytes());
+            body.push(f.params.len() as u8);
+            body.push(f.ret.code());
+            for i in 0..MAX_PARAMS {
+                body.push(f.params.get(i).map(|l| l.code()).unwrap_or(0));
+            }
+            body.extend(std::iter::repeat(0u8).take(10)); // reserved
         }
         for f in &self.frames {
             body.push(f.op.code());
@@ -352,9 +667,13 @@ impl Program {
         out[8..12].copy_from_slice(&(self.frames.len() as u32).to_le_bytes());
         out[12..16].copy_from_slice(&(self.consts.len() as u32).to_le_bytes());
         out[16..20].copy_from_slice(&(self.arenas.len() as u32).to_le_bytes());
-        out[20..24].copy_from_slice(&0u32.to_le_bytes()); // flags
+        out[20..24].copy_from_slice(&(self.strings.len() as u32).to_le_bytes());
         out[24..32].copy_from_slice(&self.caps.to_le_bytes());
         out[32..40].copy_from_slice(&fnv1a(&body).to_le_bytes());
+        out[40..44].copy_from_slice(&(self.functions.len() as u32).to_le_bytes());
+        out[44..48].copy_from_slice(&(self.main_entry as u32).to_le_bytes());
+        out[48..52].copy_from_slice(&self.max_call_depth.to_le_bytes());
+        out[52..56].copy_from_slice(&self.call_budget.to_le_bytes());
         out.extend_from_slice(&body);
         out
     }
@@ -367,33 +686,49 @@ impl Program {
             return Err("bad magic: not a Pmd clean-room .pd file".into());
         }
         let major = u16::from_le_bytes(bytes[4..6].try_into().unwrap());
-        if major != VERSION_MAJOR {
-            return Err(format!("unsupported .pd major version {major}"));
+        let minor = u16::from_le_bytes(bytes[6..8].try_into().unwrap());
+        if major != VERSION_MAJOR || minor > VERSION_MINOR {
+            return Err(format!("unsupported .pd version {major}.{minor}"));
         }
         let rd32 = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap()) as usize;
         let frame_count = rd32(8);
         let const_count = rd32(12);
         let arena_count = rd32(16);
+        // v1.0 stored 0 flags at offset 20 and zeroes at 40..64.
+        let string_count = if minor >= 1 { rd32(20) } else { 0 };
+        let function_count = if minor >= 1 { rd32(40) } else { 0 };
+        let main_entry = if minor >= 1 { rd32(44) } else { 0 };
+        let max_call_depth = if minor >= 1 && rd32(48) != 0 {
+            rd32(48) as u32
+        } else {
+            DEFAULT_CALL_DEPTH
+        };
+        let call_budget = if minor >= 1 && rd32(52) != 0 {
+            rd32(52) as u32
+        } else {
+            DEFAULT_CALL_BUDGET
+        };
         let caps = u64::from_le_bytes(bytes[24..32].try_into().unwrap());
         let checksum = u64::from_le_bytes(bytes[32..40].try_into().unwrap());
         let body = &bytes[HEADER_LEN..];
-        let expected = const_count * 8 + arena_count * 16 + frame_count * FRAME_LEN;
-        if body.len() != expected {
-            return Err(format!(
-                "truncated or trailing data: body {} bytes, expected {}",
-                body.len(),
-                expected
-            ));
-        }
         if fnv1a(body) != checksum {
             return Err("checksum mismatch: file is corrupted or tampered".into());
         }
         let mut off = 0usize;
+        let need = |off: usize, n: usize| -> Result<(), String> {
+            if off.checked_add(n).map(|e| e > body.len()).unwrap_or(true) {
+                Err("truncated .pd body".into())
+            } else {
+                Ok(())
+            }
+        };
+        need(off, const_count.checked_mul(8).ok_or("const count overflow")?)?;
         let mut consts = Vec::with_capacity(const_count);
         for _ in 0..const_count {
             consts.push(u64::from_le_bytes(body[off..off + 8].try_into().unwrap()));
             off += 8;
         }
+        need(off, arena_count.checked_mul(16).ok_or("arena count overflow")?)?;
         let mut arenas = Vec::with_capacity(arena_count);
         for _ in 0..arena_count {
             let count = u64::from_le_bytes(body[off..off + 8].try_into().unwrap());
@@ -403,6 +738,48 @@ impl Program {
             arenas.push(ArenaDesc { count, kind, gen, gen_param });
             off += 16;
         }
+        let mut strings = Vec::with_capacity(string_count.min(1_000_000));
+        for i in 0..string_count {
+            need(off, 4)?;
+            let len = u32::from_le_bytes(body[off..off + 4].try_into().unwrap()) as usize;
+            off += 4;
+            if len > MAX_STRING_BYTES {
+                return Err(format!("string {i}: length {len} exceeds limit"));
+            }
+            need(off, len)?;
+            strings.push(body[off..off + len].to_vec());
+            off += len;
+            let pad = (4 - (len % 4)) % 4;
+            need(off, pad)?;
+            off += pad;
+        }
+        need(off, function_count.checked_mul(32).ok_or("function count overflow")?)?;
+        let mut functions = Vec::with_capacity(function_count);
+        for i in 0..function_count {
+            let f = &body[off..off + 32];
+            let param_count = f[12] as usize;
+            if param_count > MAX_PARAMS {
+                return Err(format!("function {i}: too many parameters ({param_count})"));
+            }
+            let ret = Lane::from_code(f[13])
+                .ok_or_else(|| format!("function {i}: unknown return lane {}", f[13]))?;
+            let mut params = Vec::with_capacity(param_count);
+            for p in 0..param_count {
+                params.push(
+                    Lane::from_code(f[14 + p])
+                        .ok_or_else(|| format!("function {i}: unknown parameter lane"))?,
+                );
+            }
+            functions.push(FunctionDesc {
+                name_idx: u32::from_le_bytes(f[0..4].try_into().unwrap()),
+                entry: u32::from_le_bytes(f[4..8].try_into().unwrap()),
+                len: u32::from_le_bytes(f[8..12].try_into().unwrap()),
+                params,
+                ret,
+            });
+            off += 32;
+        }
+        need(off, frame_count.checked_mul(FRAME_LEN).ok_or("frame count overflow")?)?;
         let mut frames = Vec::with_capacity(frame_count);
         for i in 0..frame_count {
             let f = &body[off + i * FRAME_LEN..off + (i + 1) * FRAME_LEN];
@@ -419,25 +796,148 @@ impl Program {
                 imm: i32::from_le_bytes(f[12..16].try_into().unwrap()),
             });
         }
-        Ok(Program { caps, consts, arenas, frames })
+        off += frame_count * FRAME_LEN;
+        if off != body.len() {
+            return Err(format!(
+                "trailing data: body {} bytes, consumed {}",
+                body.len(),
+                off
+            ));
+        }
+        Ok(Program {
+            caps,
+            consts,
+            arenas,
+            strings,
+            functions,
+            main_entry,
+            max_call_depth,
+            call_budget,
+            frames,
+        })
     }
 }
 
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
 /// Static verifier. Checks, in one forward pass:
-/// - SSA order: operands only reference earlier frames
-/// - bounds: constant / arena / jump / loop indices are in range
+/// - SSA order within each segment (function body or main): operands only
+///   reference earlier frames of the same segment
+/// - bounds: constant / string / arena / function / jump / loop indices
 /// - capabilities: every frame's required capability is granted
-/// - type lanes: operand lanes match the opcode, scalar broadcast allowed
-/// - control flow: forward jumps only; loops are properly nested and
-///   jumps never land inside a loop body from outside it
+/// - type lanes: operand lanes match the opcode, scalar broadcast allowed;
+///   call argument lanes match the callee signature; `param`/`return`
+///   match the enclosing function signature
+/// - control flow: forward jumps only, inside the same segment; loops are
+///   properly nested and jumps never land inside a loop body from outside
+/// - call limits declared in the header are in the allowed range, so
+///   recursion is always bounded by depth and by total call budget
 /// Returns the inferred lane of every frame.
 pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
     if prog.caps & !cap::ALL != 0 {
         return Err(format!("unknown capability bits {:#x}", prog.caps & !cap::ALL));
     }
+    if prog.max_call_depth == 0 || prog.max_call_depth > MAX_CALL_DEPTH_LIMIT {
+        return Err(format!(
+            "max_call_depth {} out of allowed range 1..={MAX_CALL_DEPTH_LIMIT}",
+            prog.max_call_depth
+        ));
+    }
+    if prog.call_budget == 0 || prog.call_budget > MAX_CALL_BUDGET {
+        return Err(format!(
+            "call_budget {} out of allowed range 1..={MAX_CALL_BUDGET}",
+            prog.call_budget
+        ));
+    }
+    for (i, s) in prog.strings.iter().enumerate() {
+        if s.len() > MAX_STRING_BYTES {
+            return Err(format!("string {i}: length {} exceeds limit", s.len()));
+        }
+    }
+    for (i, a) in prog.arenas.iter().enumerate() {
+        if a.count > MAX_ARENA_ELEMENTS {
+            return Err(format!("arena {i}: element count {} exceeds limit", a.count));
+        }
+    }
     let n = prog.frames.len();
 
-    // First pass: match loop pairs.
+    // Segments: each function body, then main. Function bodies must be
+    // contiguous from frame 0 in table order, and main follows them.
+    let mut segments: Vec<(usize, usize, Option<usize>)> = Vec::new();
+    let mut expect_entry = 0usize;
+    let mut seen_names: HashSet<String> = HashSet::new();
+    for (fi, f) in prog.functions.iter().enumerate() {
+        if f.entry as usize != expect_entry {
+            return Err(format!(
+                "function {fi}: entry {} is not contiguous (expected {expect_entry})",
+                f.entry
+            ));
+        }
+        if f.len == 0 {
+            return Err(format!("function {fi}: empty body"));
+        }
+        let end = f.entry as usize + f.len as usize;
+        if end > n {
+            return Err(format!("function {fi}: body extends past end of program"));
+        }
+        if f.params.len() > MAX_PARAMS {
+            return Err(format!("function {fi}: too many parameters"));
+        }
+        if f.ret == Lane::Args || f.params.contains(&Lane::Args) {
+            return Err(format!("function {fi}: args lane is not allowed in a signature"));
+        }
+        let name = prog
+            .strings
+            .get(f.name_idx as usize)
+            .ok_or_else(|| format!("function {fi}: name index out of bounds"))?;
+        let name = std::str::from_utf8(name)
+            .map_err(|_| format!("function {fi}: name is not valid UTF-8"))?;
+        if name.is_empty()
+            || name.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
+            || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            return Err(format!("function {fi}: invalid name {name:?}"));
+        }
+        if !seen_names.insert(name.to_string()) {
+            return Err(format!("duplicate function name {name}"));
+        }
+        if !prog.frames[f.entry as usize..end]
+            .iter()
+            .any(|fr| fr.op == Op::Return)
+        {
+            return Err(format!("function {name}: body has no return"));
+        }
+        segments.push((f.entry as usize, end, Some(fi)));
+        expect_entry = end;
+    }
+    if prog.main_entry != expect_entry {
+        return Err(format!(
+            "main_entry {} does not follow function bodies (expected {expect_entry})",
+            prog.main_entry
+        ));
+    }
+    if prog.main_entry > n {
+        return Err("main_entry past end of program".into());
+    }
+    segments.push((prog.main_entry, n, None));
+    let segment_of = |pc: usize| -> (usize, usize, Option<usize>) {
+        for &(s, e, f) in &segments {
+            if pc >= s && pc < e {
+                return (s, e, f);
+            }
+        }
+        // pc == n (empty main) or unreachable; treat as main segment.
+        (prog.main_entry, n, None)
+    };
+
+    // First pass: match loop pairs (within one segment).
     let mut loop_ranges: Vec<(usize, usize)> = Vec::new();
     let mut stack: Vec<usize> = Vec::new();
     for (i, f) in prog.frames.iter().enumerate() {
@@ -455,6 +955,9 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
                 if prog.frames[start].imm as usize != i || f.imm as usize != start {
                     return Err(format!("frame {i}: loop_start/loop_end do not reference each other"));
                 }
+                if segment_of(start) != segment_of(i) {
+                    return Err(format!("frame {i}: loop crosses a function boundary"));
+                }
                 loop_ranges.push((start, i));
             }
             _ => {}
@@ -468,16 +971,11 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
     };
 
     let mut lanes: Vec<Lane> = Vec::with_capacity(n);
-    let src_lane = |lanes: &Vec<Lane>, pc: usize, idx: i32, what: &str| -> Result<Lane, String> {
-        if idx < 0 || idx as usize >= pc {
-            return Err(format!(
-                "frame {pc}: {what} references %{idx}, which is not an earlier frame (SSA order / bounds)"
-            ));
-        }
-        Ok(lanes[idx as usize])
-    };
+    // For frames producing an argument list, the lanes of its entries.
+    let mut arg_types: Vec<Option<Vec<Lane>>> = Vec::with_capacity(n);
 
     for (pc, f) in prog.frames.iter().enumerate() {
+        let (seg_start, seg_end, seg_fn) = segment_of(pc);
         let need = f.op.required_cap();
         if need != 0 && prog.caps & need == 0 {
             return Err(format!(
@@ -486,18 +984,50 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
                 cap::names(need)
             ));
         }
-        let lane = match f.op {
-            Op::ConstF64 => {
-                if f.imm < 0 || f.imm as usize >= prog.consts.len() {
-                    return Err(format!("frame {pc}: const index {} out of bounds", f.imm));
-                }
-                Lane::F64
+        // Operand lane with SSA + segment isolation check.
+        let src = |idx: i32, what: &str| -> Result<Lane, String> {
+            if idx < seg_start as i32 || idx as usize >= pc {
+                return Err(format!(
+                    "frame {pc}: {what} references %{idx}, which is not an earlier frame of the same function/main segment (SSA order / bounds)"
+                ));
             }
-            Op::ConstI64 => {
+            Ok(lanes[idx as usize])
+        };
+        let expect = |idx: i32, what: &str, want: Lane| -> Result<Lane, String> {
+            let got = src(idx, what)?;
+            if got != want {
+                return Err(format!(
+                    "frame {pc}: {} needs {want} operand ({what}), got {got}",
+                    f.op.name()
+                ));
+            }
+            Ok(got)
+        };
+        let mut this_arg_types: Option<Vec<Lane>> = None;
+
+        let lane = match f.op {
+            Op::ConstF64 | Op::ConstI64 => {
                 if f.imm < 0 || f.imm as usize >= prog.consts.len() {
                     return Err(format!("frame {pc}: const index {} out of bounds", f.imm));
                 }
-                Lane::I64
+                if f.op == Op::ConstF64 { Lane::F64 } else { Lane::I64 }
+            }
+            Op::ConstBool => {
+                if f.imm != 0 && f.imm != 1 {
+                    return Err(format!("frame {pc}: const_bool immediate must be 0 or 1"));
+                }
+                Lane::Bool
+            }
+            Op::ConstStr | Op::ConstBytes => {
+                if f.imm < 0 || f.imm as usize >= prog.strings.len() {
+                    return Err(format!("frame {pc}: string index {} out of bounds", f.imm));
+                }
+                if f.op == Op::ConstStr
+                    && std::str::from_utf8(&prog.strings[f.imm as usize]).is_err()
+                {
+                    return Err(format!("frame {pc}: const_str entry is not valid UTF-8"));
+                }
+                if f.op == Op::ConstStr { Lane::Str } else { Lane::Bytes }
             }
             Op::LoadArena => {
                 if f.imm < 0 || f.imm as usize >= prog.arenas.len() {
@@ -508,9 +1038,87 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
                 }
                 Lane::VecF64
             }
+            Op::Param => {
+                let fi = seg_fn.ok_or_else(|| {
+                    format!("frame {pc}: param outside a function")
+                })?;
+                let params = &prog.functions[fi].params;
+                if f.imm < 0 || f.imm as usize >= params.len() {
+                    return Err(format!(
+                        "frame {pc}: param index {} out of bounds (function takes {})",
+                        f.imm,
+                        params.len()
+                    ));
+                }
+                params[f.imm as usize]
+            }
+            Op::Arg => {
+                let la = src(f.a, "src_a")?;
+                if la == Lane::Args {
+                    return Err(format!("frame {pc}: arg cannot wrap an argument list"));
+                }
+                this_arg_types = Some(vec![la]);
+                Lane::Args
+            }
+            Op::ArgPush => {
+                let la = src(f.a, "src_a")?;
+                if la != Lane::Args {
+                    return Err(format!("frame {pc}: arg_push needs an argument list, got {la}"));
+                }
+                let lb = src(f.b, "src_b")?;
+                if lb == Lane::Args {
+                    return Err(format!("frame {pc}: arg_push cannot append an argument list"));
+                }
+                let mut types = arg_types[f.a as usize].clone().unwrap_or_default();
+                types.push(lb);
+                if types.len() > MAX_PARAMS {
+                    return Err(format!("frame {pc}: too many call arguments (max {MAX_PARAMS})"));
+                }
+                this_arg_types = Some(types);
+                Lane::Args
+            }
+            Op::Call => {
+                if f.imm < 0 || f.imm as usize >= prog.functions.len() {
+                    return Err(format!("frame {pc}: function index {} out of bounds", f.imm));
+                }
+                let callee = &prog.functions[f.imm as usize];
+                if callee.params.is_empty() {
+                    if f.a != -1 {
+                        return Err(format!(
+                            "frame {pc}: call to {} takes no arguments",
+                            prog.function_name(callee)
+                        ));
+                    }
+                } else {
+                    let la = src(f.a, "arguments")?;
+                    if la != Lane::Args {
+                        return Err(format!(
+                            "frame {pc}: call needs an argument list (arg/arg_push), got {la}"
+                        ));
+                    }
+                    let types = arg_types[f.a as usize].clone().unwrap_or_default();
+                    if types != callee.params {
+                        return Err(format!(
+                            "frame {pc}: call to {} argument lanes {:?} do not match parameters {:?}",
+                            prog.function_name(callee),
+                            types.iter().map(|l| l.name()).collect::<Vec<_>>(),
+                            callee.params.iter().map(|l| l.name()).collect::<Vec<_>>()
+                        ));
+                    }
+                }
+                callee.ret
+            }
+            Op::Return => {
+                let fi = seg_fn.ok_or_else(|| {
+                    format!("frame {pc}: return outside a function")
+                })?;
+                let want = prog.functions[fi].ret;
+                expect(f.a, "return value", want)?;
+                want
+            }
             Op::AddF | Op::SubF | Op::MulF | Op::DivF => {
-                let la = src_lane(&lanes, pc, f.a, "src_a")?;
-                let lb = src_lane(&lanes, pc, f.b, "src_b")?;
+                let la = src(f.a, "src_a")?;
+                let lb = src(f.b, "src_b")?;
                 match (la, lb) {
                     (Lane::F64, Lane::F64) => Lane::F64,
                     (Lane::VecF64, Lane::F64)
@@ -520,23 +1128,23 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
                 }
             }
             Op::NegF => {
-                let la = src_lane(&lanes, pc, f.a, "src_a")?;
+                let la = src(f.a, "src_a")?;
                 if la != Lane::F64 && la != Lane::VecF64 {
                     return Err(format!("frame {pc}: neg_f needs f64 operand, got {la}"));
                 }
                 la
             }
             Op::AddI | Op::SubI | Op::MulI | Op::DivI => {
-                let la = src_lane(&lanes, pc, f.a, "src_a")?;
-                let lb = src_lane(&lanes, pc, f.b, "src_b")?;
+                let la = src(f.a, "src_a")?;
+                let lb = src(f.b, "src_b")?;
                 if la != Lane::I64 || lb != Lane::I64 {
                     return Err(format!("frame {pc}: {} needs i64 operands, got {la} and {lb}", f.op.name()));
                 }
                 Lane::I64
             }
             Op::CmpGtF | Op::CmpLtF | Op::CmpEqF => {
-                let la = src_lane(&lanes, pc, f.a, "src_a")?;
-                let lb = src_lane(&lanes, pc, f.b, "src_b")?;
+                let la = src(f.a, "src_a")?;
+                let lb = src(f.b, "src_b")?;
                 match (la, lb) {
                     (Lane::F64, Lane::F64) => Lane::Bool,
                     (Lane::VecF64, Lane::F64)
@@ -546,29 +1154,32 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
                 }
             }
             Op::CmpGtI | Op::CmpLtI | Op::CmpEqI => {
-                let la = src_lane(&lanes, pc, f.a, "src_a")?;
-                let lb = src_lane(&lanes, pc, f.b, "src_b")?;
+                let la = src(f.a, "src_a")?;
+                let lb = src(f.b, "src_b")?;
                 if la != Lane::I64 || lb != Lane::I64 {
                     return Err(format!("frame {pc}: {} needs i64 operands, got {la} and {lb}", f.op.name()));
                 }
                 Lane::Bool
             }
             Op::Select => {
-                let lm = src_lane(&lanes, pc, f.a, "mask")?;
-                let la = src_lane(&lanes, pc, f.b, "src_b")?;
-                let lb = src_lane(&lanes, pc, f.imm, "else branch")?;
+                let lm = src(f.a, "mask")?;
+                let la = src(f.b, "src_b")?;
+                let lb = src(f.imm, "else branch")?;
                 if la != lb {
                     return Err(format!("frame {pc}: select branches differ: {la} vs {lb}"));
                 }
                 match (lm, la) {
-                    (Lane::Bool, Lane::F64) | (Lane::Bool, Lane::I64) => la,
+                    (Lane::Bool, Lane::Args) => {
+                        return Err(format!("frame {pc}: select cannot choose argument lists"))
+                    }
+                    (Lane::Bool, _) => la,
                     (Lane::VecBool, Lane::VecF64) => Lane::VecF64,
                     _ => return Err(format!("frame {pc}: select mask {lm} does not match value lane {la}")),
                 }
             }
             Op::SelectZero => {
-                let lm = src_lane(&lanes, pc, f.a, "mask")?;
-                let lv = src_lane(&lanes, pc, f.b, "src_b")?;
+                let lm = src(f.a, "mask")?;
+                let lv = src(f.b, "src_b")?;
                 match (lm, lv) {
                     (Lane::Bool, Lane::F64) => Lane::F64,
                     (Lane::VecBool, Lane::VecF64) => Lane::VecF64,
@@ -576,52 +1187,44 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
                 }
             }
             Op::ReduceSum => {
-                let la = src_lane(&lanes, pc, f.a, "src_a")?;
-                if la != Lane::VecF64 {
-                    return Err(format!("frame {pc}: reduce_sum needs vec<f64>, got {la}"));
-                }
+                expect(f.a, "src_a", Lane::VecF64)?;
                 Lane::F64
             }
             Op::ReduceCount => {
-                let la = src_lane(&lanes, pc, f.a, "src_a")?;
-                if la != Lane::VecBool {
-                    return Err(format!("frame {pc}: reduce_count needs vec<bool>, got {la}"));
-                }
+                expect(f.a, "src_a", Lane::VecBool)?;
                 Lane::I64
             }
             Op::AssertFinite => {
-                let la = src_lane(&lanes, pc, f.a, "src_a")?;
+                let la = src(f.a, "src_a")?;
                 if la != Lane::F64 && la != Lane::VecF64 {
                     return Err(format!("frame {pc}: assert_finite needs f64, got {la}"));
                 }
                 la
             }
             Op::PrintF => {
-                let la = src_lane(&lanes, pc, f.a, "src_a")?;
-                if la != Lane::F64 {
-                    return Err(format!("frame {pc}: print_f needs f64, got {la}"));
-                }
+                expect(f.a, "src_a", Lane::F64)?;
                 Lane::F64
             }
             Op::PrintI => {
-                let la = src_lane(&lanes, pc, f.a, "src_a")?;
-                if la != Lane::I64 {
-                    return Err(format!("frame {pc}: print_i needs i64, got {la}"));
-                }
+                expect(f.a, "src_a", Lane::I64)?;
                 Lane::I64
             }
+            Op::PrintStr => {
+                expect(f.a, "src_a", Lane::Str)?;
+                Lane::Str
+            }
+            Op::PrintBool => {
+                expect(f.a, "src_a", Lane::Bool)?;
+                Lane::Bool
+            }
             Op::JumpIfFalse => {
-                let la = src_lane(&lanes, pc, f.a, "condition")?;
-                if la != Lane::Bool {
-                    return Err(format!("frame {pc}: jump_if_false needs bool, got {la}"));
-                }
-                if f.imm <= pc as i32 || f.imm as usize > n {
+                expect(f.a, "condition", Lane::Bool)?;
+                if f.imm <= pc as i32 || f.imm as usize > seg_end {
                     return Err(format!(
-                        "frame {pc}: jump target {} must be a later frame (forward jumps only)",
+                        "frame {pc}: jump target {} must be a later frame in the same segment (forward jumps only)",
                         f.imm
                     ));
                 }
-                // A jump may not land inside a loop body it is not part of.
                 for (s, e) in inside_loop(f.imm as usize, &loop_ranges) {
                     if !(pc > s && pc < e) {
                         return Err(format!("frame {pc}: jump lands inside loop body {s}..{e}"));
@@ -630,10 +1233,7 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
                 Lane::Bool
             }
             Op::LoopStart => {
-                let la = src_lane(&lanes, pc, f.a, "loop count")?;
-                if la != Lane::I64 {
-                    return Err(format!("frame {pc}: loop count must be i64, got {la}"));
-                }
+                expect(f.a, "loop count", Lane::I64)?;
                 Lane::I64
             }
             Op::LoopEnd => Lane::I64,
@@ -643,8 +1243,225 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
                 }
                 Lane::I64
             }
+            // Strings / bytes
+            Op::StrLen => {
+                expect(f.a, "src_a", Lane::Str)?;
+                Lane::I64
+            }
+            Op::BytesLen => {
+                expect(f.a, "src_a", Lane::Bytes)?;
+                Lane::I64
+            }
+            Op::StrConcat => {
+                expect(f.a, "src_a", Lane::Str)?;
+                expect(f.b, "src_b", Lane::Str)?;
+                Lane::Str
+            }
+            Op::BytesConcat => {
+                expect(f.a, "src_a", Lane::Bytes)?;
+                expect(f.b, "src_b", Lane::Bytes)?;
+                Lane::Bytes
+            }
+            Op::StrEq | Op::StrContains => {
+                expect(f.a, "src_a", Lane::Str)?;
+                expect(f.b, "src_b", Lane::Str)?;
+                Lane::Bool
+            }
+            Op::StrCmp => {
+                expect(f.a, "src_a", Lane::Str)?;
+                expect(f.b, "src_b", Lane::Str)?;
+                Lane::I64
+            }
+            Op::BytesEq => {
+                expect(f.a, "src_a", Lane::Bytes)?;
+                expect(f.b, "src_b", Lane::Bytes)?;
+                Lane::Bool
+            }
+            Op::StrToBytes => {
+                expect(f.a, "src_a", Lane::Str)?;
+                Lane::Bytes
+            }
+            Op::BytesToStr => {
+                expect(f.a, "src_a", Lane::Bytes)?;
+                Lane::Str
+            }
+            Op::I64ToStr => {
+                expect(f.a, "src_a", Lane::I64)?;
+                Lane::Str
+            }
+            Op::F64ToStr => {
+                expect(f.a, "src_a", Lane::F64)?;
+                Lane::Str
+            }
+            Op::StrToI64 => {
+                expect(f.a, "src_a", Lane::Str)?;
+                Lane::I64
+            }
+            Op::StrToF64 => {
+                expect(f.a, "src_a", Lane::Str)?;
+                Lane::F64
+            }
+            Op::StrSlice => {
+                expect(f.a, "src_a", Lane::Str)?;
+                expect(f.b, "start", Lane::I64)?;
+                expect(f.imm, "end", Lane::I64)?;
+                Lane::Str
+            }
+            Op::BytesSlice => {
+                expect(f.a, "src_a", Lane::Bytes)?;
+                expect(f.b, "start", Lane::I64)?;
+                expect(f.imm, "end", Lane::I64)?;
+                Lane::Bytes
+            }
+            Op::BytesGet => {
+                expect(f.a, "src_a", Lane::Bytes)?;
+                expect(f.b, "index", Lane::I64)?;
+                Lane::I64
+            }
+            // Arrays
+            Op::ArrayI64New => {
+                expect(f.a, "length", Lane::I64)?;
+                expect(f.b, "fill", Lane::I64)?;
+                Lane::ArrI64
+            }
+            Op::ArrayF64New => {
+                expect(f.a, "length", Lane::I64)?;
+                expect(f.b, "fill", Lane::F64)?;
+                Lane::ArrF64
+            }
+            Op::ArrayLen => {
+                let la = src(f.a, "src_a")?;
+                if la != Lane::ArrI64 && la != Lane::ArrF64 {
+                    return Err(format!("frame {pc}: array_len needs an array, got {la}"));
+                }
+                Lane::I64
+            }
+            Op::ArrayI64Get => {
+                expect(f.a, "array", Lane::ArrI64)?;
+                expect(f.b, "index", Lane::I64)?;
+                Lane::I64
+            }
+            Op::ArrayI64Set => {
+                expect(f.a, "array", Lane::ArrI64)?;
+                expect(f.b, "index", Lane::I64)?;
+                expect(f.imm, "value", Lane::I64)?;
+                Lane::ArrI64
+            }
+            Op::ArrayF64Get => {
+                expect(f.a, "array", Lane::ArrF64)?;
+                expect(f.b, "index", Lane::I64)?;
+                Lane::F64
+            }
+            Op::ArrayF64Set => {
+                expect(f.a, "array", Lane::ArrF64)?;
+                expect(f.b, "index", Lane::I64)?;
+                expect(f.imm, "value", Lane::F64)?;
+                Lane::ArrF64
+            }
+            // Conversions / logic
+            Op::I64ToF64 => {
+                expect(f.a, "src_a", Lane::I64)?;
+                Lane::F64
+            }
+            Op::F64ToI64 => {
+                expect(f.a, "src_a", Lane::F64)?;
+                Lane::I64
+            }
+            Op::NotBool => {
+                expect(f.a, "src_a", Lane::Bool)?;
+                Lane::Bool
+            }
+            Op::AndBool | Op::OrBool => {
+                expect(f.a, "src_a", Lane::Bool)?;
+                expect(f.b, "src_b", Lane::Bool)?;
+                Lane::Bool
+            }
+            // JSON
+            Op::JsonParse => {
+                expect(f.a, "src_a", Lane::Str)?;
+                Lane::Json
+            }
+            Op::JsonStringify | Op::JsonType | Op::JsonAsStr => {
+                expect(f.a, "src_a", Lane::Json)?;
+                Lane::Str
+            }
+            Op::JsonGet => {
+                expect(f.a, "object", Lane::Json)?;
+                expect(f.b, "key", Lane::Str)?;
+                Lane::Json
+            }
+            Op::JsonAt => {
+                expect(f.a, "array", Lane::Json)?;
+                expect(f.b, "index", Lane::I64)?;
+                Lane::Json
+            }
+            Op::JsonLen | Op::JsonAsI64 => {
+                expect(f.a, "src_a", Lane::Json)?;
+                Lane::I64
+            }
+            Op::JsonAsF64 => {
+                expect(f.a, "src_a", Lane::Json)?;
+                Lane::F64
+            }
+            Op::JsonAsBool => {
+                expect(f.a, "src_a", Lane::Json)?;
+                Lane::Bool
+            }
+            Op::JsonNull => Lane::Json,
+            Op::JsonFromI64 => {
+                expect(f.a, "src_a", Lane::I64)?;
+                Lane::Json
+            }
+            Op::JsonFromF64 => {
+                expect(f.a, "src_a", Lane::F64)?;
+                Lane::Json
+            }
+            Op::JsonFromStr => {
+                expect(f.a, "src_a", Lane::Str)?;
+                Lane::Json
+            }
+            Op::JsonFromBool => {
+                expect(f.a, "src_a", Lane::Bool)?;
+                Lane::Json
+            }
+            Op::JsonPush => {
+                expect(f.a, "array", Lane::Json)?;
+                expect(f.b, "value", Lane::Json)?;
+                Lane::Json
+            }
+            Op::JsonSet => {
+                expect(f.a, "object", Lane::Json)?;
+                expect(f.b, "key", Lane::Str)?;
+                expect(f.imm, "value", Lane::Json)?;
+                Lane::Json
+            }
+            // Stdlib
+            Op::TimeNowMs | Op::RandomNextI64 => Lane::I64,
+            Op::RandomF64 => Lane::F64,
+            Op::RandomSeed => {
+                expect(f.a, "seed", Lane::I64)?;
+                Lane::I64
+            }
+            Op::RandomRange => {
+                expect(f.a, "bound", Lane::I64)?;
+                Lane::I64
+            }
+            Op::FileReadStr => {
+                expect(f.a, "path", Lane::Str)?;
+                Lane::Str
+            }
+            Op::FileWriteStr | Op::FileAppendStr => {
+                expect(f.a, "path", Lane::Str)?;
+                expect(f.b, "content", Lane::Str)?;
+                Lane::I64
+            }
+            Op::FileExists => {
+                expect(f.a, "path", Lane::Str)?;
+                Lane::Bool
+            }
         };
         lanes.push(lane);
+        arg_types.push(this_arg_types);
     }
     Ok(lanes)
 }
@@ -658,40 +1475,622 @@ pub fn verify_and_stamp(prog: &mut Program) -> Result<Vec<Lane>, String> {
     Ok(lanes)
 }
 
+/// JSON value. Objects preserve insertion order; duplicate keys keep the
+/// first position with the last value. Numbers are f64 (integers above
+/// 2^53 lose precision, as in many JSON implementations).
+#[derive(Clone, PartialEq, Debug)]
+pub enum JsonValue {
+    Null,
+    Bool(bool),
+    Num(f64),
+    Str(String),
+    Arr(Vec<JsonValue>),
+    Obj(Vec<(String, JsonValue)>),
+}
+
+impl JsonValue {
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            JsonValue::Null => "null",
+            JsonValue::Bool(_) => "bool",
+            JsonValue::Num(_) => "number",
+            JsonValue::Str(_) => "string",
+            JsonValue::Arr(_) => "array",
+            JsonValue::Obj(_) => "object",
+        }
+    }
+}
+
+/// Nesting depth, computed iteratively so deeply built values are safe.
+fn json_depth(v: &JsonValue) -> usize {
+    let mut max = 0usize;
+    let mut stack: Vec<(&JsonValue, usize)> = vec![(v, 1)];
+    while let Some((cur, d)) = stack.pop() {
+        max = max.max(d);
+        match cur {
+            JsonValue::Arr(items) => {
+                for it in items {
+                    stack.push((it, d + 1));
+                }
+            }
+            JsonValue::Obj(pairs) => {
+                for (_, it) in pairs {
+                    stack.push((it, d + 1));
+                }
+            }
+            _ => {}
+        }
+    }
+    max
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    fn err(&self, msg: &str) -> String {
+        format!("json parse error at byte {}: {msg}", self.pos)
+    }
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).cloned()
+    }
+    fn skip_ws(&mut self) {
+        while matches!(self.peek(), Some(b' ') | Some(b'\t') | Some(b'\n') | Some(b'\r')) {
+            self.pos += 1;
+        }
+    }
+    fn expect(&mut self, b: u8) -> Result<(), String> {
+        self.skip_ws();
+        if self.peek() == Some(b) {
+            self.pos += 1;
+            Ok(())
+        } else {
+            Err(self.err(&format!("expected '{}'", b as char)))
+        }
+    }
+    fn literal(&mut self, lit: &str) -> Result<(), String> {
+        if self.bytes[self.pos..].starts_with(lit.as_bytes()) {
+            self.pos += lit.len();
+            Ok(())
+        } else {
+            Err(self.err(&format!("expected {lit}")))
+        }
+    }
+    fn value(&mut self, depth: usize) -> Result<JsonValue, String> {
+        if depth > MAX_JSON_DEPTH {
+            return Err(self.err("nesting too deep"));
+        }
+        self.skip_ws();
+        match self.peek() {
+            Some(b'n') => {
+                self.literal("null")?;
+                Ok(JsonValue::Null)
+            }
+            Some(b't') => {
+                self.literal("true")?;
+                Ok(JsonValue::Bool(true))
+            }
+            Some(b'f') => {
+                self.literal("false")?;
+                Ok(JsonValue::Bool(false))
+            }
+            Some(b'"') => Ok(JsonValue::Str(self.string()?)),
+            Some(b'[') => {
+                self.pos += 1;
+                let mut items = Vec::new();
+                self.skip_ws();
+                if self.peek() == Some(b']') {
+                    self.pos += 1;
+                    return Ok(JsonValue::Arr(items));
+                }
+                loop {
+                    items.push(self.value(depth + 1)?);
+                    self.skip_ws();
+                    match self.peek() {
+                        Some(b',') => self.pos += 1,
+                        Some(b']') => {
+                            self.pos += 1;
+                            return Ok(JsonValue::Arr(items));
+                        }
+                        _ => return Err(self.err("expected ',' or ']' in array")),
+                    }
+                }
+            }
+            Some(b'{') => {
+                self.pos += 1;
+                let mut pairs: Vec<(String, JsonValue)> = Vec::new();
+                self.skip_ws();
+                if self.peek() == Some(b'}') {
+                    self.pos += 1;
+                    return Ok(JsonValue::Obj(pairs));
+                }
+                loop {
+                    self.skip_ws();
+                    if self.peek() != Some(b'"') {
+                        return Err(self.err("expected string key in object"));
+                    }
+                    let key = self.string()?;
+                    self.expect(b':')?;
+                    let val = self.value(depth + 1)?;
+                    if let Some(slot) = pairs.iter_mut().find(|(k, _)| *k == key) {
+                        slot.1 = val;
+                    } else {
+                        pairs.push((key, val));
+                    }
+                    self.skip_ws();
+                    match self.peek() {
+                        Some(b',') => self.pos += 1,
+                        Some(b'}') => {
+                            self.pos += 1;
+                            return Ok(JsonValue::Obj(pairs));
+                        }
+                        _ => return Err(self.err("expected ',' or '}' in object")),
+                    }
+                }
+            }
+            Some(b'-') | Some(b'0'..=b'9') => self.number(),
+            _ => Err(self.err("unexpected character")),
+        }
+    }
+    fn hex4(&mut self) -> Result<u32, String> {
+        if self.pos + 4 > self.bytes.len() {
+            return Err(self.err("truncated \\u escape"));
+        }
+        let s = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
+            .map_err(|_| self.err("bad \\u escape"))?;
+        let v = u32::from_str_radix(s, 16).map_err(|_| self.err("bad \\u escape"))?;
+        self.pos += 4;
+        Ok(v)
+    }
+    fn string(&mut self) -> Result<String, String> {
+        // Caller checked the opening quote.
+        self.pos += 1;
+        let mut out = String::new();
+        loop {
+            let b = self.peek().ok_or_else(|| self.err("unterminated string"))?;
+            match b {
+                b'"' => {
+                    self.pos += 1;
+                    return Ok(out);
+                }
+                b'\\' => {
+                    self.pos += 1;
+                    let e = self.peek().ok_or_else(|| self.err("unterminated escape"))?;
+                    self.pos += 1;
+                    match e {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{0008}'),
+                        b'f' => out.push('\u{000c}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let hi = self.hex4()?;
+                            if (0xd800..0xdc00).contains(&hi) {
+                                // High surrogate: a low surrogate must follow.
+                                if self.bytes[self.pos..].starts_with(b"\\u") {
+                                    self.pos += 2;
+                                    let lo = self.hex4()?;
+                                    if !(0xdc00..0xe000).contains(&lo) {
+                                        return Err(self.err("invalid low surrogate"));
+                                    }
+                                    let cp = 0x10000 + ((hi - 0xd800) << 10) + (lo - 0xdc00);
+                                    out.push(
+                                        char::from_u32(cp)
+                                            .ok_or_else(|| self.err("invalid code point"))?,
+                                    );
+                                } else {
+                                    return Err(self.err("unpaired high surrogate"));
+                                }
+                            } else if (0xdc00..0xe000).contains(&hi) {
+                                return Err(self.err("unpaired low surrogate"));
+                            } else {
+                                out.push(
+                                    char::from_u32(hi)
+                                        .ok_or_else(|| self.err("invalid code point"))?,
+                                );
+                            }
+                        }
+                        _ => return Err(self.err("invalid escape")),
+                    }
+                }
+                0x00..=0x1f => return Err(self.err("control character in string")),
+                _ => {
+                    // Copy one UTF-8 scalar; input is a &str so it is valid.
+                    let rest = std::str::from_utf8(&self.bytes[self.pos..])
+                        .map_err(|_| self.err("invalid UTF-8"))?;
+                    let ch = rest.chars().next().unwrap();
+                    out.push(ch);
+                    self.pos += ch.len_utf8();
+                }
+            }
+        }
+    }
+    fn number(&mut self) -> Result<JsonValue, String> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        match self.peek() {
+            Some(b'0') => self.pos += 1,
+            Some(b'1'..=b'9') => {
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err(self.err("invalid number")),
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(self.err("invalid number fraction"));
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(), Some(b'e') | Some(b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+') | Some(b'-')) {
+                self.pos += 1;
+            }
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(self.err("invalid number exponent"));
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        let text = std::str::from_utf8(&self.bytes[start..self.pos]).unwrap();
+        let v: f64 = text.parse().map_err(|_| self.err("invalid number"))?;
+        if !v.is_finite() {
+            return Err(self.err("number out of range"));
+        }
+        Ok(JsonValue::Num(v))
+    }
+}
+
+/// Parse JSON text. Deterministic errors carry the byte position.
+/// Nesting deeper than MAX_JSON_DEPTH is rejected.
+pub fn parse_json(text: &str) -> Result<JsonValue, String> {
+    if text.len() > MAX_STRING_BYTES {
+        return Err("json parse error: input exceeds size limit".into());
+    }
+    let mut p = JsonParser { bytes: text.as_bytes(), pos: 0 };
+    let v = p.value(1)?;
+    p.skip_ws();
+    if p.pos != text.len() {
+        return Err(p.err("trailing data after JSON value"));
+    }
+    Ok(v)
+}
+
+fn write_json_string(s: &str, out: &mut String) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{0008}' => out.push_str("\\b"),
+            '\u{000c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn write_json(v: &JsonValue, out: &mut String) -> Result<(), String> {
+    match v {
+        JsonValue::Null => out.push_str("null"),
+        JsonValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        JsonValue::Num(x) => {
+            if !x.is_finite() {
+                return Err("json stringify error: non-finite number".into());
+            }
+            if *x == x.trunc() && x.abs() < 1e15 {
+                out.push_str(&format!("{}", *x as i64));
+            } else {
+                out.push_str(&format!("{x}"));
+            }
+        }
+        JsonValue::Str(s) => write_json_string(s, out),
+        JsonValue::Arr(items) => {
+            out.push('[');
+            for (i, it) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_json(it, out)?;
+            }
+            out.push(']');
+        }
+        JsonValue::Obj(pairs) => {
+            out.push('{');
+            for (i, (k, val)) in pairs.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_json_string(k, out);
+                out.push(':');
+                write_json(val, out)?;
+            }
+            out.push('}');
+        }
+    }
+    Ok(())
+}
+
+/// Serialize a JSON value. Depth is bounded by construction (parse and
+/// the push/set ops enforce MAX_JSON_DEPTH), so recursion here is safe.
+pub fn stringify_json(v: &JsonValue) -> Result<String, String> {
+    if json_depth(v) > MAX_JSON_DEPTH {
+        return Err("json stringify error: nesting too deep".into());
+    }
+    let mut out = String::new();
+    write_json(v, &mut out)?;
+    if out.len() > MAX_STRING_BYTES {
+        return Err("json stringify error: output exceeds size limit".into());
+    }
+    Ok(out)
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Value {
+    F64(f64),
+    I64(i64),
+    Bool(bool),
+    VecF64(Vec<f64>),
+    VecBool(Vec<bool>),
+    Str(String),
+    Bytes(Vec<u8>),
+    ArrI64(Vec<i64>),
+    ArrF64(Vec<f64>),
+    Json(JsonValue),
+    Args(Vec<Value>),
+}
+
+impl Value {
+    pub fn lane(&self) -> Lane {
+        match self {
+            Value::F64(_) => Lane::F64,
+            Value::I64(_) => Lane::I64,
+            Value::Bool(_) => Lane::Bool,
+            Value::VecF64(_) => Lane::VecF64,
+            Value::VecBool(_) => Lane::VecBool,
+            Value::Str(_) => Lane::Str,
+            Value::Bytes(_) => Lane::Bytes,
+            Value::ArrI64(_) => Lane::ArrI64,
+            Value::ArrF64(_) => Lane::ArrF64,
+            Value::Json(_) => Lane::Json,
+            Value::Args(_) => Lane::Args,
+        }
+    }
+}
+
+/// Strip a `#` comment, respecting double-quoted string literals.
+fn strip_comment(line: &str) -> String {
+    let mut out = String::new();
+    let mut chars = line.chars().peekable();
+    let mut in_str = false;
+    while let Some(c) = chars.next() {
+        if in_str {
+            out.push(c);
+            if c == '\\' {
+                if let Some(n) = chars.next() {
+                    out.push(n);
+                }
+            } else if c == '"' {
+                in_str = false;
+            }
+        } else if c == '"' {
+            in_str = true;
+            out.push(c);
+        } else if c == '#' {
+            break;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Tokenize one assembler line. Quoted strings stay one token (quotes
+/// included); `{ } ( ) , =` are separate tokens; `->` is one token.
+fn tokenize(text: &str) -> Result<Vec<String>, String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut tokens = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() {
+            i += 1;
+        } else if c == '"' {
+            let mut tok = String::new();
+            tok.push(c);
+            i += 1;
+            loop {
+                if i >= chars.len() {
+                    return Err("unterminated string literal".into());
+                }
+                let ch = chars[i];
+                tok.push(ch);
+                i += 1;
+                if ch == '\\' {
+                    if i < chars.len() {
+                        tok.push(chars[i]);
+                        i += 1;
+                    }
+                } else if ch == '"' {
+                    break;
+                }
+            }
+            tokens.push(tok);
+        } else if matches!(c, '{' | '}' | '(' | ')' | ',' | '=') {
+            tokens.push(c.to_string());
+            i += 1;
+        } else if c == '-' && chars.get(i + 1) == Some(&'>') {
+            tokens.push("->".to_string());
+            i += 2;
+        } else {
+            let mut tok = String::new();
+            while i < chars.len() {
+                let ch = chars[i];
+                if ch.is_whitespace() || matches!(ch, '{' | '}' | '(' | ')' | ',' | '=' | '"') {
+                    break;
+                }
+                if ch == '-' && chars.get(i + 1) == Some(&'>') && !tok.is_empty() {
+                    break;
+                }
+                tok.push(ch);
+                i += 1;
+            }
+            tokens.push(tok);
+        }
+    }
+    Ok(tokens)
+}
+
+/// Parse a quoted assembler string literal into raw bytes.
+/// Escapes: \n \r \t \\ \" \0 \xNN \u{HEX}. Other characters are UTF-8.
+fn parse_string_literal(tok: &str, line: usize) -> Result<Vec<u8>, String> {
+    let inner = tok
+        .strip_prefix('"')
+        .and_then(|t| t.strip_suffix('"'))
+        .ok_or_else(|| format!("line {line}: expected a quoted string literal, got {tok}"))?;
+    let chars: Vec<char> = inner.chars().collect();
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c != '\\' {
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let e = *chars
+            .get(i)
+            .ok_or_else(|| format!("line {line}: trailing backslash in string literal"))?;
+        i += 1;
+        match e {
+            'n' => out.push(b'\n'),
+            'r' => out.push(b'\r'),
+            't' => out.push(b'\t'),
+            '0' => out.push(0),
+            '\\' => out.push(b'\\'),
+            '"' => out.push(b'"'),
+            'x' => {
+                let hex: String = chars.iter().skip(i).take(2).collect();
+                if hex.len() != 2 {
+                    return Err(format!("line {line}: \\x needs two hex digits"));
+                }
+                let v = u8::from_str_radix(&hex, 16)
+                    .map_err(|_| format!("line {line}: bad \\x escape"))?;
+                out.push(v);
+                i += 2;
+            }
+            'u' => {
+                if chars.get(i) != Some(&'{') {
+                    return Err(format!("line {line}: expected \\u{{...}} escape"));
+                }
+                let mut hex = String::new();
+                i += 1;
+                while let Some(&ch) = chars.get(i) {
+                    if ch == '}' {
+                        break;
+                    }
+                    hex.push(ch);
+                    i += 1;
+                }
+                if chars.get(i) != Some(&'}') || hex.is_empty() || hex.len() > 6 {
+                    return Err(format!("line {line}: bad \\u escape"));
+                }
+                i += 1;
+                let cp = u32::from_str_radix(&hex, 16)
+                    .map_err(|_| format!("line {line}: bad \\u escape"))?;
+                let ch = char::from_u32(cp)
+                    .ok_or_else(|| format!("line {line}: invalid unicode code point"))?;
+                let mut buf = [0u8; 4];
+                out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+            }
+            other => return Err(format!("line {line}: unknown escape \\{other}")),
+        }
+    }
+    if out.len() > MAX_STRING_BYTES {
+        return Err(format!("line {line}: string literal exceeds size limit"));
+    }
+    Ok(out)
+}
+
 /// Symbolic assembler for `.pds` text. Syntax (original to this design):
 ///
 /// ```text
 /// # comment
-/// cap stdio
+/// cap stdio,random
+/// limit call_depth 64
+/// limit call_budget 10000
 /// arena a0 f64 4096 gen seq_mod 200
-/// %data  = load_arena a0
-/// %limit = const_f64 100.0
-/// %mask  = cmp_gt %data %limit
-/// %sq    = mul_f %data %data
-/// %kept  = select_zero %mask %sq
-/// %total = reduce_sum %kept
-/// %ok    = assert_finite %total
-/// %out   = print_f %ok
+/// fn fact(i64) -> i64 {
+///   %n = param 0
+///   %one = const_i64 1
+///   %two = const_i64 2
+///   %is_base = cmp_lt_i %n %two
+///   %j = jump_if_false %is_base recurse
+///   %r = return %one
+///   label recurse:
+///   %n1 = sub_i %n %one
+///   %rec = call fact %n1
+///   %res = mul_i %n %rec
+///   %out = return %res
+/// }
+/// %five = const_i64 5
+/// %f = call fact %five
+/// %p = print_i %f
+/// %s = const_str "hello\n"
 /// ```
 ///
-/// Loops use braces; labels use `label name:` and forward jumps only.
+/// Function definitions come before main code; calls may reference
+/// functions defined later (mutual recursion). Names and labels are
+/// scoped per function / main. Loops use braces; labels use
+/// `label name:` and jumps are forward only.
 pub fn assemble(source: &str) -> Result<Program, String> {
     let mut prog = Program::default();
     let mut names: HashMap<String, i32> = HashMap::new();
     let mut arenas: HashMap<String, i32> = HashMap::new();
     let mut labels: HashMap<String, i32> = HashMap::new();
     let mut pending_jumps: Vec<(usize, String)> = Vec::new();
+    let mut pending_calls: Vec<(usize, String)> = Vec::new();
     let mut loop_stack: Vec<usize> = Vec::new();
+    let mut fn_names: HashMap<String, i32> = HashMap::new();
+    let mut cur_fn: Option<usize> = None;
+    let mut main_started = false;
 
-    let const_idx = |prog: &mut Program, bits: u64| -> i32 {
+    fn intern(prog: &mut Program, bytes: Vec<u8>) -> i32 {
+        if let Some(i) = prog.strings.iter().position(|s| *s == bytes) {
+            i as i32
+        } else {
+            prog.strings.push(bytes);
+            (prog.strings.len() - 1) as i32
+        }
+    }
+    fn const_idx(prog: &mut Program, bits: u64) -> i32 {
         if let Some(i) = prog.consts.iter().position(|&c| c == bits) {
             i as i32
         } else {
             prog.consts.push(bits);
             (prog.consts.len() - 1) as i32
         }
-    };
-    let resolve = |names: &HashMap<String, i32>, tok: &str, line: usize| -> Result<i32, String> {
+    }
+    fn resolve(names: &HashMap<String, i32>, tok: &str, line: usize) -> Result<i32, String> {
         let t = tok.strip_prefix('%').unwrap_or(tok);
         if let Ok(n) = t.parse::<i32>() {
             return Ok(n);
@@ -700,41 +2099,84 @@ pub fn assemble(source: &str) -> Result<Program, String> {
             .get(t)
             .cloned()
             .ok_or_else(|| format!("line {line}: unknown value %{t}"))
-    };
+    }
 
     for (ln, raw) in source.lines().enumerate() {
         let line = ln + 1;
-        let text = raw.split('#').next().unwrap_or("").trim();
+        let text = strip_comment(raw);
+        let text = text.trim();
         if text.is_empty() {
             continue;
         }
-        if text == "}" {
-            let start = loop_stack
-                .pop()
-                .ok_or_else(|| format!("line {line}: closing brace without loop"))?;
-            let end = prog.frames.len();
-            prog.frames[start].imm = end as i32;
-            prog.frames.push(Frame::new(Op::LoopEnd, -1, -1, start as i32));
+        let tokens = tokenize(text).map_err(|e| format!("line {line}: {e}"))?;
+        if tokens.is_empty() {
             continue;
         }
-        if let Some(rest) = text.strip_prefix("cap ") {
-            for name in rest.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()) {
+        let head = tokens[0].as_str();
+
+        if tokens.len() == 1 && head == "}" {
+            if let Some(start) = loop_stack.pop() {
+                let end = prog.frames.len();
+                prog.frames[start].imm = end as i32;
+                prog.frames.push(Frame::new(Op::LoopEnd, -1, -1, start as i32));
+            } else if let Some(fi) = cur_fn.take() {
+                for (idx, label) in pending_jumps.drain(..) {
+                    let target = labels
+                        .get(&label)
+                        .cloned()
+                        .ok_or_else(|| format!("line {line}: unknown label {label}"))?;
+                    prog.frames[idx].imm = target;
+                }
+                let entry = prog.functions[fi].entry as usize;
+                prog.functions[fi].len = (prog.frames.len() - entry) as u32;
+                names.clear();
+                labels.clear();
+            } else {
+                return Err(format!("line {line}: closing brace without loop or function"));
+            }
+            continue;
+        }
+        if head == "cap" {
+            if cur_fn.is_some() {
+                return Err(format!("line {line}: cap directive inside a function"));
+            }
+            for name in tokens[1..].iter().filter(|t| t.as_str() != ",") {
                 let bit = cap::parse(name)
                     .ok_or_else(|| format!("line {line}: unknown capability {name}"))?;
                 prog.caps |= bit;
             }
             continue;
         }
-        if let Some(rest) = text.strip_prefix("arena ") {
+        if head == "limit" {
+            if cur_fn.is_some() {
+                return Err(format!("line {line}: limit directive inside a function"));
+            }
+            if tokens.len() != 3 {
+                return Err(format!("line {line}: expected: limit call_depth|call_budget N"));
+            }
+            let v: u32 = tokens[2]
+                .parse()
+                .map_err(|_| format!("line {line}: bad limit value"))?;
+            match tokens[1].as_str() {
+                "call_depth" => prog.max_call_depth = v,
+                "call_budget" => prog.call_budget = v,
+                other => return Err(format!("line {line}: unknown limit {other}")),
+            }
+            continue;
+        }
+        if head == "arena" {
+            if cur_fn.is_some() {
+                return Err(format!("line {line}: arena directive inside a function"));
+            }
             // arena NAME f64 COUNT gen KIND [PARAM]
-            let parts: Vec<&str> = rest.split_whitespace().collect();
+            let parts = &tokens[1..];
             if parts.len() < 5 || parts[1] != "f64" || parts[3] != "gen" {
                 return Err(format!("line {line}: expected: arena NAME f64 COUNT gen KIND [PARAM]"));
             }
             let count: u64 = parts[2]
                 .parse()
                 .map_err(|_| format!("line {line}: bad arena count"))?;
-            let (gen, param) = match parts[4] {
+            let (gen, param) = match parts[4].as_str() {
                 "zeros" => (0u8, 0i32),
                 "seq" => (1u8, 0i32),
                 "seq_mod" => (
@@ -749,35 +2191,108 @@ pub fn assemble(source: &str) -> Result<Program, String> {
                 ),
                 other => return Err(format!("line {line}: unknown arena generator {other}")),
             };
-            arenas.insert(parts[0].to_string(), prog.arenas.len() as i32);
+            arenas.insert(parts[0].clone(), prog.arenas.len() as i32);
             prog.arenas.push(ArenaDesc { count, kind: 0, gen, gen_param: param });
             continue;
         }
-        if let Some(rest) = text.strip_prefix("label ") {
-            let name = rest.trim().trim_end_matches(':').to_string();
+        if head == "fn" {
+            if cur_fn.is_some() {
+                return Err(format!("line {line}: nested function definition"));
+            }
+            if main_started {
+                return Err(format!(
+                    "line {line}: function definitions must come before main code"
+                ));
+            }
+            // fn NAME ( lane, lane ) -> lane {
+            let name = tokens
+                .get(1)
+                .ok_or_else(|| format!("line {line}: fn needs a name"))?
+                .clone();
+            if fn_names.contains_key(&name) {
+                return Err(format!("line {line}: duplicate function {name}"));
+            }
+            let open = tokens.iter().position(|t| t == "(");
+            let close = tokens.iter().position(|t| t == ")");
+            let (open, close) = match (open, close) {
+                (Some(o), Some(c)) if o == 2 && c > o => (o, c),
+                _ => return Err(format!("line {line}: expected: fn NAME(lanes) -> lane {{")),
+            };
+            let mut params = Vec::new();
+            for t in tokens[open + 1..close].iter().filter(|t| t.as_str() != ",") {
+                params.push(
+                    Lane::from_name(t)
+                        .ok_or_else(|| format!("line {line}: unknown lane {t}"))?,
+                );
+            }
+            if params.len() > MAX_PARAMS {
+                return Err(format!("line {line}: too many parameters (max {MAX_PARAMS})"));
+            }
+            if tokens.get(close + 1).map(|t| t.as_str()) != Some("->")
+                || tokens.get(close + 3).map(|t| t.as_str()) != Some("{")
+                || tokens.len() != close + 4
+            {
+                return Err(format!("line {line}: expected: fn NAME(lanes) -> lane {{"));
+            }
+            let ret = Lane::from_name(&tokens[close + 2])
+                .ok_or_else(|| format!("line {line}: unknown lane {}", tokens[close + 2]))?;
+            let name_idx = intern(&mut prog, name.clone().into_bytes()) as u32;
+            fn_names.insert(name, prog.functions.len() as i32);
+            prog.functions.push(FunctionDesc {
+                name_idx,
+                entry: prog.frames.len() as u32,
+                len: 0,
+                params,
+                ret,
+            });
+            cur_fn = Some(prog.functions.len() - 1);
+            names.clear();
+            labels.clear();
+            continue;
+        }
+        if head == "label" {
+            let name = tokens
+                .get(1)
+                .ok_or_else(|| format!("line {line}: label needs a name"))?
+                .trim_end_matches(':')
+                .to_string();
+            if cur_fn.is_none() {
+                main_started = true;
+            }
             labels.insert(name, prog.frames.len() as i32);
             continue;
         }
-        if let Some(rest) = text.strip_prefix("loop ") {
+        if head == "loop" {
             // loop %count {
-            let rest = rest.trim().trim_end_matches('{').trim();
-            let count = resolve(&names, rest, line)?;
+            if tokens.len() != 3 || tokens[2] != "{" {
+                return Err(format!("line {line}: expected: loop %count {{"));
+            }
+            let count = resolve(&names, &tokens[1], line)?;
+            if cur_fn.is_none() {
+                main_started = true;
+            }
             loop_stack.push(prog.frames.len());
             prog.frames.push(Frame::new(Op::LoopStart, count, -1, -1));
             continue;
         }
         // %name = op args...
-        let (lhs, rhs) = text
-            .split_once('=')
-            .ok_or_else(|| format!("line {line}: expected `%name = op args`, got: {text}"))?;
-        let name = lhs.trim().strip_prefix('%').unwrap_or(lhs.trim()).to_string();
-        let parts: Vec<&str> = rhs.split_whitespace().collect();
-        if parts.is_empty() {
-            return Err(format!("line {line}: missing opcode"));
+        if tokens.len() < 3 || tokens[1] != "=" {
+            return Err(format!("line {line}: expected `%name = op args`, got: {text}"));
         }
-        let op = Op::from_name(parts[0])
-            .ok_or_else(|| format!("line {line}: unknown opcode {}", parts[0]))?;
-        let args = &parts[1..];
+        let name = tokens[0]
+            .strip_prefix('%')
+            .unwrap_or(&tokens[0])
+            .to_string();
+        let op = Op::from_name(&tokens[2])
+            .ok_or_else(|| format!("line {line}: unknown opcode {}", tokens[2]))?;
+        let args: Vec<&str> = tokens[3..]
+            .iter()
+            .map(|t| t.as_str())
+            .filter(|t| *t != ",")
+            .collect();
+        if cur_fn.is_none() {
+            main_started = true;
+        }
         let need = |k: usize| -> Result<(), String> {
             if args.len() != k {
                 Err(format!("line {line}: {} takes {k} argument(s), got {}", op.name(), args.len()))
@@ -785,6 +2300,42 @@ pub fn assemble(source: &str) -> Result<Program, String> {
                 Ok(())
             }
         };
+        let r = |tok: &str| resolve(&names, tok, line);
+
+        if op == Op::Call {
+            if args.is_empty() {
+                return Err(format!("line {line}: call needs a function name"));
+            }
+            let callee = args[0].to_string();
+            let operands: Vec<i32> =
+                args[1..].iter().map(|t| r(t)).collect::<Result<_, _>>()?;
+            let a = if operands.is_empty() {
+                -1
+            } else if operands.len() == 1
+                && matches!(
+                    prog.frames.get(operands[0] as usize).map(|f| f.op),
+                    Some(Op::Arg) | Some(Op::ArgPush)
+                )
+            {
+                // Prebuilt argument list (as emitted by decompile).
+                operands[0]
+            } else {
+                // Build the argument list with arg/arg_push frames.
+                let mut cur = prog.frames.len() as i32;
+                prog.frames.push(Frame::new(Op::Arg, operands[0], -1, -1));
+                for &operand in &operands[1..] {
+                    let next = prog.frames.len() as i32;
+                    prog.frames.push(Frame::new(Op::ArgPush, cur, operand, -1));
+                    cur = next;
+                }
+                cur
+            };
+            pending_calls.push((prog.frames.len(), callee));
+            names.insert(name, prog.frames.len() as i32);
+            prog.frames.push(Frame::new(Op::Call, a, -1, -1));
+            continue;
+        }
+
         let frame = match op {
             Op::ConstF64 => {
                 need(1)?;
@@ -798,6 +2349,36 @@ pub fn assemble(source: &str) -> Result<Program, String> {
                 let idx = const_idx(&mut prog, v as u64);
                 Frame::new(op, -1, -1, idx)
             }
+            Op::ConstBool => {
+                need(1)?;
+                let v = match args[0] {
+                    "true" | "1" => 1,
+                    "false" | "0" => 0,
+                    _ => return Err(format!("line {line}: const_bool takes true/false")),
+                };
+                Frame::new(op, -1, -1, v)
+            }
+            Op::ConstStr => {
+                need(1)?;
+                let bytes = parse_string_literal(args[0], line)?;
+                String::from_utf8(bytes.clone())
+                    .map_err(|_| format!("line {line}: const_str is not valid UTF-8"))?;
+                let idx = intern(&mut prog, bytes);
+                Frame::new(op, -1, -1, idx)
+            }
+            Op::ConstBytes => {
+                need(1)?;
+                let bytes = parse_string_literal(args[0], line)?;
+                let idx = intern(&mut prog, bytes);
+                Frame::new(op, -1, -1, idx)
+            }
+            Op::Param => {
+                need(1)?;
+                let idx: i32 = args[0]
+                    .parse()
+                    .map_err(|_| format!("line {line}: param needs an index"))?;
+                Frame::new(op, -1, -1, idx)
+            }
             Op::LoadArena => {
                 need(1)?;
                 let idx = *arenas
@@ -805,38 +2386,41 @@ pub fn assemble(source: &str) -> Result<Program, String> {
                     .ok_or_else(|| format!("line {line}: unknown arena {}", args[0]))?;
                 Frame::new(op, -1, -1, idx)
             }
-            Op::Select => {
-                need(3)?;
-                Frame::new(
-                    op,
-                    resolve(&names, args[0], line)?,
-                    resolve(&names, args[1], line)?,
-                    resolve(&names, args[2], line)?,
-                )
-            }
             Op::JumpIfFalse => {
                 need(2)?;
-                let cond = resolve(&names, args[0], line)?;
+                let cond = r(args[0])?;
                 pending_jumps.push((prog.frames.len(), args[1].to_string()));
                 Frame::new(op, cond, -1, -1)
             }
-            Op::LoopIndex => {
+            Op::LoopIndex | Op::JsonNull | Op::TimeNowMs | Op::RandomNextI64
+            | Op::RandomF64 => {
                 need(0)?;
                 Frame::new(op, -1, -1, -1)
             }
-            Op::NegF | Op::ReduceSum | Op::ReduceCount | Op::AssertFinite
-            | Op::PrintF | Op::PrintI => {
-                need(1)?;
-                Frame::new(op, resolve(&names, args[0], line)?, -1, -1)
+            // Three-operand ops: imm holds the third operand frame.
+            Op::Select | Op::StrSlice | Op::BytesSlice | Op::ArrayI64Set
+            | Op::ArrayF64Set | Op::JsonSet => {
+                need(3)?;
+                Frame::new(op, r(args[0])?, r(args[1])?, r(args[2])?)
             }
+            // Unary ops.
+            Op::NegF | Op::ReduceSum | Op::ReduceCount | Op::AssertFinite
+            | Op::PrintF | Op::PrintI | Op::PrintStr | Op::PrintBool
+            | Op::Return | Op::Arg | Op::StrLen | Op::BytesLen | Op::StrToBytes
+            | Op::BytesToStr | Op::I64ToStr | Op::F64ToStr | Op::StrToI64
+            | Op::StrToF64 | Op::ArrayLen | Op::I64ToF64 | Op::F64ToI64
+            | Op::NotBool | Op::JsonParse | Op::JsonStringify | Op::JsonType
+            | Op::JsonLen | Op::JsonAsI64 | Op::JsonAsF64 | Op::JsonAsStr
+            | Op::JsonAsBool | Op::JsonFromI64 | Op::JsonFromF64
+            | Op::JsonFromStr | Op::JsonFromBool | Op::RandomSeed
+            | Op::RandomRange | Op::FileReadStr | Op::FileExists => {
+                need(1)?;
+                Frame::new(op, r(args[0])?, -1, -1)
+            }
+            // Binary ops (the rest).
             _ => {
                 need(2)?;
-                Frame::new(
-                    op,
-                    resolve(&names, args[0], line)?,
-                    resolve(&names, args[1], line)?,
-                    -1,
-                )
+                Frame::new(op, r(args[0])?, r(args[1])?, -1)
             }
         };
         names.insert(name, prog.frames.len() as i32);
@@ -845,6 +2429,9 @@ pub fn assemble(source: &str) -> Result<Program, String> {
     if !loop_stack.is_empty() {
         return Err("unclosed loop: missing }".into());
     }
+    if cur_fn.is_some() {
+        return Err("unclosed function: missing }".into());
+    }
     for (idx, label) in pending_jumps {
         let target = labels
             .get(&label)
@@ -852,17 +2439,64 @@ pub fn assemble(source: &str) -> Result<Program, String> {
             .ok_or_else(|| format!("unknown label {label}"))?;
         prog.frames[idx].imm = target;
     }
+    for (idx, callee) in pending_calls {
+        let target = fn_names
+            .get(&callee)
+            .cloned()
+            .ok_or_else(|| format!("unknown function {callee}"))?;
+        prog.frames[idx].imm = target;
+    }
+    prog.main_entry = prog.functions.iter().map(|f| f.len as usize).sum();
     verify_and_stamp(&mut prog)?;
     Ok(prog)
 }
 
-/// Human-readable listing of a program (used by `pmd decompile`).
+fn escape_str_literal(s: &str) -> String {
+    let mut out = String::from("\"");
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0' => out.push_str("\\0"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn escape_bytes_literal(bytes: &[u8]) -> String {
+    let mut out = String::from("\"");
+    for &b in bytes {
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            0 => out.push_str("\\0"),
+            0x20..=0x7e => out.push(b as char),
+            _ => out.push_str(&format!("\\x{b:02x}")),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Human-readable, re-assemblable listing of a program
+/// (used by `pmd decompile`).
 pub fn decompile(prog: &Program) -> String {
     let mut out = String::new();
     let caps = cap::names(prog.caps);
     if !caps.is_empty() {
         out.push_str(&format!("cap {}\n", caps.join(",")));
     }
+    out.push_str(&format!("limit call_depth {}\n", prog.max_call_depth));
+    out.push_str(&format!("limit call_budget {}\n", prog.call_budget));
     for (i, a) in prog.arenas.iter().enumerate() {
         let gen = match a.gen {
             1 => "seq".to_string(),
@@ -872,54 +2506,144 @@ pub fn decompile(prog: &Program) -> String {
         };
         out.push_str(&format!("arena a{i} f64 {} gen {gen}\n", a.count));
     }
-    for (i, f) in prog.frames.iter().enumerate() {
-        let args = match f.op {
+    let jump_targets: HashSet<i32> = prog
+        .frames
+        .iter()
+        .filter(|f| f.op == Op::JumpIfFalse)
+        .map(|f| f.imm)
+        .collect();
+
+    let frame_args = |f: &Frame| -> String {
+        match f.op {
             Op::ConstF64 => format!("{}", f64::from_bits(prog.consts[f.imm as usize])),
             Op::ConstI64 => format!("{}", prog.consts[f.imm as usize] as i64),
+            Op::ConstBool => if f.imm == 1 { "true".into() } else { "false".into() },
+            Op::ConstStr => {
+                let s = std::str::from_utf8(&prog.strings[f.imm as usize]).unwrap_or("");
+                escape_str_literal(s)
+            }
+            Op::ConstBytes => escape_bytes_literal(&prog.strings[f.imm as usize]),
             Op::LoadArena => format!("a{}", f.imm),
-            Op::Select => format!("%{} %{} %{}", f.a, f.b, f.imm),
-            Op::JumpIfFalse => format!("%{} -> frame {}", f.a, f.imm),
-            Op::LoopStart => format!("%{} -> end frame {}", f.a, f.imm),
-            Op::LoopEnd => format!("-> start frame {}", f.imm),
-            Op::LoopIndex => String::new(),
+            Op::Param => format!("{}", f.imm),
+            Op::Call => {
+                let name = prog
+                    .functions
+                    .get(f.imm as usize)
+                    .map(|func| prog.function_name(func).to_string())
+                    .unwrap_or_else(|| format!("<fn {}>", f.imm));
+                if f.a >= 0 {
+                    format!("{name} %{}", f.a)
+                } else {
+                    name
+                }
+            }
+            Op::JumpIfFalse => format!("%{} l{}", f.a, f.imm),
+            Op::Select | Op::StrSlice | Op::BytesSlice | Op::ArrayI64Set
+            | Op::ArrayF64Set | Op::JsonSet => {
+                format!("%{} %{} %{}", f.a, f.b, f.imm)
+            }
+            Op::LoopIndex | Op::JsonNull | Op::TimeNowMs | Op::RandomNextI64
+            | Op::RandomF64 => String::new(),
             Op::NegF | Op::ReduceSum | Op::ReduceCount | Op::AssertFinite
-            | Op::PrintF | Op::PrintI => format!("%{}", f.a),
+            | Op::PrintF | Op::PrintI | Op::PrintStr | Op::PrintBool
+            | Op::Return | Op::Arg | Op::StrLen | Op::BytesLen | Op::StrToBytes
+            | Op::BytesToStr | Op::I64ToStr | Op::F64ToStr | Op::StrToI64
+            | Op::StrToF64 | Op::ArrayLen | Op::I64ToF64 | Op::F64ToI64
+            | Op::NotBool | Op::JsonParse | Op::JsonStringify | Op::JsonType
+            | Op::JsonLen | Op::JsonAsI64 | Op::JsonAsF64 | Op::JsonAsStr
+            | Op::JsonAsBool | Op::JsonFromI64 | Op::JsonFromF64
+            | Op::JsonFromStr | Op::JsonFromBool | Op::RandomSeed
+            | Op::RandomRange | Op::FileReadStr | Op::FileExists => {
+                format!("%{}", f.a)
+            }
             _ => format!("%{} %{}", f.a, f.b),
-        };
-        out.push_str(&format!("%{i} = {} {args}  # {}\n", f.op.name(), f.lane));
+        }
+    };
+
+    // Emit one segment (function body or main) with structured loops.
+    let emit_segment = |out: &mut String, start: usize, end: usize, base: usize| {
+        let mut level = base;
+        for i in start..end {
+            if jump_targets.contains(&(i as i32)) {
+                out.push_str(&format!("{}label l{i}:\n", "  ".repeat(base)));
+            }
+            let f = &prog.frames[i];
+            let indent = "  ".repeat(level);
+            match f.op {
+                Op::LoopStart => {
+                    out.push_str(&format!("{indent}loop %{} {{\n", f.a));
+                    level += 1;
+                }
+                Op::LoopEnd => {
+                    level = level.saturating_sub(1);
+                    out.push_str(&format!("{}}}\n", "  ".repeat(level)));
+                }
+                _ => {
+                    let args = frame_args(f);
+                    if args.is_empty() {
+                        out.push_str(&format!("{indent}%{i} = {}  # {}\n", f.op.name(), f.lane));
+                    } else {
+                        out.push_str(&format!(
+                            "{indent}%{i} = {} {args}  # {}\n",
+                            f.op.name(),
+                            f.lane
+                        ));
+                    }
+                }
+            }
+        }
+        if jump_targets.contains(&(end as i32)) {
+            out.push_str(&format!("{}label l{end}:\n", "  ".repeat(base)));
+        }
+    };
+
+    for func in &prog.functions {
+        let params: Vec<&str> = func.params.iter().map(|l| l.name()).collect();
+        // Lane::name uses vec<f64> spelling; assembler accepts it, but the
+        // tokenizer splits on nothing there, so it stays one token.
+        out.push_str(&format!(
+            "fn {}({}) -> {} {{\n",
+            prog.function_name(func),
+            params.join(", "),
+            func.ret.name()
+        ));
+        emit_segment(
+            &mut out,
+            func.entry as usize,
+            func.entry as usize + func.len as usize,
+            1,
+        );
+        out.push_str("}\n");
     }
+    emit_segment(&mut out, prog.main_entry, prog.frames.len(), 0);
     out
 }
 
 pub fn inspect(prog: &Program) -> String {
-    format!(
-        "Pmd clean-room .pd v{VERSION_MAJOR}.{VERSION_MINOR}\nframes: {}\nconstants: {}\narenas: {}\ncapabilities: {}\n",
+    let mut out = format!(
+        "Pmd clean-room .pd v{VERSION_MAJOR}.{VERSION_MINOR}\nframes: {}\nconstants: {}\nstrings: {}\narenas: {}\nfunctions: {}\nmain_entry: {}\nmax_call_depth: {}\ncall_budget: {}\ncapabilities: {}\n",
         prog.frames.len(),
         prog.consts.len(),
+        prog.strings.len(),
         prog.arenas.len(),
+        prog.functions.len(),
+        prog.main_entry,
+        prog.max_call_depth,
+        prog.call_budget,
         if prog.caps == 0 { "(none)".to_string() } else { cap::names(prog.caps).join(",") }
-    )
-}
-
-#[derive(Clone, PartialEq, Debug)]
-pub enum Value {
-    F64(f64),
-    I64(i64),
-    Bool(bool),
-    VecF64(Vec<f64>),
-    VecBool(Vec<bool>),
-}
-
-impl Value {
-    pub fn lane(&self) -> Lane {
-        match self {
-            Value::F64(_) => Lane::F64,
-            Value::I64(_) => Lane::I64,
-            Value::Bool(_) => Lane::Bool,
-            Value::VecF64(_) => Lane::VecF64,
-            Value::VecBool(_) => Lane::VecBool,
-        }
+    );
+    for func in &prog.functions {
+        let params: Vec<&str> = func.params.iter().map(|l| l.name()).collect();
+        out.push_str(&format!(
+            "fn {}({}) -> {}  # frames {}..{}\n",
+            prog.function_name(func),
+            params.join(", "),
+            func.ret.name(),
+            func.entry,
+            func.entry + func.len
+        ));
     }
+    out
 }
 
 #[derive(Clone, Debug, Default)]
@@ -937,241 +2661,918 @@ struct LoopState {
 const MAX_STEPS: u64 = 100_000_000;
 const MAX_LOOP_ITERATIONS: i64 = 10_000_000;
 
-/// Interpreter. Verifies first; a program that fails verification never runs.
-pub fn run(prog: &Program) -> Result<RunOutput, String> {
-    verify(prog)?;
-    let n = prog.frames.len();
-    let mut slots: Vec<Option<Value>> = vec![None; n];
-    let mut out = RunOutput::default();
-    let mut loops: Vec<LoopState> = Vec::new();
-    let mut pc: usize = 0;
-    let mut steps: u64 = 0;
+fn get(slots: &[Option<Value>], seg_start: usize, idx: i32, pc: usize) -> Result<Value, String> {
+    if idx < seg_start as i32 {
+        return Err(format!("frame {pc}: value %{idx} is outside this segment"));
+    }
+    slots
+        .get(idx as usize - seg_start)
+        .cloned()
+        .flatten()
+        .ok_or_else(|| format!("frame {pc}: value %{idx} has not been computed"))
+}
 
-    let get = |slots: &Vec<Option<Value>>, idx: i32, pc: usize| -> Result<Value, String> {
-        slots
-            .get(idx as usize)
-            .cloned()
-            .flatten()
-            .ok_or_else(|| format!("frame {pc}: value %{idx} has not been computed"))
-    };
+fn as_i64(v: Value, pc: usize) -> Result<i64, String> {
+    match v {
+        Value::I64(x) => Ok(x),
+        other => Err(format!("frame {pc}: expected i64, got {}", other.lane())),
+    }
+}
+fn as_f64(v: Value, pc: usize) -> Result<f64, String> {
+    match v {
+        Value::F64(x) => Ok(x),
+        other => Err(format!("frame {pc}: expected f64, got {}", other.lane())),
+    }
+}
+fn as_bool(v: Value, pc: usize) -> Result<bool, String> {
+    match v {
+        Value::Bool(x) => Ok(x),
+        other => Err(format!("frame {pc}: expected bool, got {}", other.lane())),
+    }
+}
+fn as_str(v: Value, pc: usize) -> Result<String, String> {
+    match v {
+        Value::Str(s) => Ok(s),
+        other => Err(format!("frame {pc}: expected str, got {}", other.lane())),
+    }
+}
+fn as_bytes(v: Value, pc: usize) -> Result<Vec<u8>, String> {
+    match v {
+        Value::Bytes(b) => Ok(b),
+        other => Err(format!("frame {pc}: expected bytes, got {}", other.lane())),
+    }
+}
+fn as_json(v: Value, pc: usize) -> Result<JsonValue, String> {
+    match v {
+        Value::Json(j) => Ok(j),
+        other => Err(format!("frame {pc}: expected json, got {}", other.lane())),
+    }
+}
 
-    while pc < n {
-        steps += 1;
-        if steps > MAX_STEPS {
-            return Err("step limit exceeded".into());
-        }
-        let f = prog.frames[pc];
-        let mut next = pc + 1;
-        let value: Value = match f.op {
-            Op::ConstF64 => Value::F64(f64::from_bits(prog.consts[f.imm as usize])),
-            Op::ConstI64 => Value::I64(prog.consts[f.imm as usize] as i64),
-            Op::LoadArena => Value::VecF64(prog.arenas[f.imm as usize].generate()),
-            Op::AddF | Op::SubF | Op::MulF | Op::DivF => {
-                let a = get(&slots, f.a, pc)?;
-                let b = get(&slots, f.b, pc)?;
-                let apply = |x: f64, y: f64| match f.op {
-                    Op::AddF => x + y,
-                    Op::SubF => x - y,
-                    Op::MulF => x * y,
-                    _ => x / y,
-                };
-                match (a, b) {
-                    (Value::F64(x), Value::F64(y)) => Value::F64(apply(x, y)),
-                    (Value::VecF64(xs), Value::F64(y)) => {
-                        Value::VecF64(xs.iter().map(|&x| apply(x, y)).collect())
-                    }
-                    (Value::F64(x), Value::VecF64(ys)) => {
-                        Value::VecF64(ys.iter().map(|&y| apply(x, y)).collect())
-                    }
-                    (Value::VecF64(xs), Value::VecF64(ys)) => {
-                        if xs.len() != ys.len() {
-                            return Err(format!("frame {pc}: vector length mismatch"));
-                        }
-                        Value::VecF64(xs.iter().zip(&ys).map(|(&x, &y)| apply(x, y)).collect())
-                    }
-                    _ => return Err(format!("frame {pc}: bad operands")),
+/// Bounds-checked index conversion with a deterministic error.
+fn checked_index(idx: i64, len: usize, pc: usize, what: &str) -> Result<usize, String> {
+    if idx < 0 || idx as usize >= len {
+        return Err(format!(
+            "frame {pc}: {what} index {idx} out of bounds (length {len})"
+        ));
+    }
+    Ok(idx as usize)
+}
+
+fn checked_slice(
+    start: i64,
+    end: i64,
+    len: usize,
+    pc: usize,
+    what: &str,
+) -> Result<(usize, usize), String> {
+    if start < 0 || end < start || end as usize > len {
+        return Err(format!(
+            "frame {pc}: {what} slice {start}..{end} out of bounds (length {len})"
+        ));
+    }
+    Ok((start as usize, end as usize))
+}
+
+fn check_size(len: usize, pc: usize, what: &str) -> Result<(), String> {
+    if len > MAX_STRING_BYTES {
+        Err(format!("frame {pc}: {what} exceeds size limit ({MAX_STRING_BYTES} bytes)"))
+    } else {
+        Ok(())
+    }
+}
+
+struct Executor<'a> {
+    prog: &'a Program,
+    out: RunOutput,
+    steps: u64,
+    calls: u64,
+    /// SplitMix64 state. Default seed is 0, so an unseeded program is
+    /// still deterministic; `random_seed` reseeds from the program.
+    rng_state: u64,
+}
+
+impl<'a> Executor<'a> {
+    fn next_u64(&mut self) -> u64 {
+        // SplitMix64: a small, well-known deterministic PRNG.
+        // Not cryptographic.
+        self.rng_state = self.rng_state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.rng_state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// Execute one segment (main or a function body). Returns the
+    /// function's return value, or None if execution fell off the end
+    /// (only valid for main; a call turns that into an error).
+    fn exec_segment(
+        &mut self,
+        start: usize,
+        end: usize,
+        args: &[Value],
+        depth: u32,
+    ) -> Result<Option<Value>, String> {
+        let prog = self.prog;
+        let mut slots: Vec<Option<Value>> = vec![None; end - start];
+        let mut loops: Vec<LoopState> = Vec::new();
+        let mut pc = start;
+
+        while pc < end {
+            self.steps += 1;
+            if self.steps > MAX_STEPS {
+                return Err("step limit exceeded".into());
+            }
+            let f = prog.frames[pc];
+            let mut next = pc + 1;
+            let value: Value = match f.op {
+                Op::ConstF64 => Value::F64(f64::from_bits(prog.consts[f.imm as usize])),
+                Op::ConstI64 => Value::I64(prog.consts[f.imm as usize] as i64),
+                Op::ConstBool => Value::Bool(f.imm == 1),
+                Op::ConstStr => {
+                    let bytes = &prog.strings[f.imm as usize];
+                    Value::Str(
+                        String::from_utf8(bytes.clone())
+                            .map_err(|_| format!("frame {pc}: const_str is not valid UTF-8"))?,
+                    )
                 }
-            }
-            Op::NegF => match get(&slots, f.a, pc)? {
-                Value::F64(x) => Value::F64(-x),
-                Value::VecF64(xs) => Value::VecF64(xs.iter().map(|x| -x).collect()),
-                _ => return Err(format!("frame {pc}: bad operand")),
-            },
-            Op::AddI | Op::SubI | Op::MulI | Op::DivI => {
-                let (x, y) = match (get(&slots, f.a, pc)?, get(&slots, f.b, pc)?) {
-                    (Value::I64(x), Value::I64(y)) => (x, y),
-                    _ => return Err(format!("frame {pc}: bad operands")),
-                };
-                let r = match f.op {
-                    Op::AddI => x.checked_add(y),
-                    Op::SubI => x.checked_sub(y),
-                    Op::MulI => x.checked_mul(y),
-                    _ => {
-                        if y == 0 {
-                            return Err(format!("frame {pc}: integer division by zero"));
+                Op::ConstBytes => Value::Bytes(prog.strings[f.imm as usize].clone()),
+                Op::LoadArena => Value::VecF64(prog.arenas[f.imm as usize].generate()),
+                Op::Param => args
+                    .get(f.imm as usize)
+                    .cloned()
+                    .ok_or_else(|| format!("frame {pc}: param {} not supplied", f.imm))?,
+                Op::Arg => Value::Args(vec![get(&slots, start, f.a, pc)?]),
+                Op::ArgPush => {
+                    let mut list = match get(&slots, start, f.a, pc)? {
+                        Value::Args(list) => list,
+                        other => {
+                            return Err(format!(
+                                "frame {pc}: arg_push needs args, got {}",
+                                other.lane()
+                            ))
                         }
-                        x.checked_div(y)
+                    };
+                    list.push(get(&slots, start, f.b, pc)?);
+                    Value::Args(list)
+                }
+                Op::Call => {
+                    let callee = &prog.functions[f.imm as usize];
+                    if depth + 1 > prog.max_call_depth {
+                        return Err(format!(
+                            "frame {pc}: call depth limit exceeded (max_call_depth={}) calling {}",
+                            prog.max_call_depth,
+                            prog.function_name(callee)
+                        ));
                     }
-                };
-                Value::I64(r.ok_or_else(|| format!("frame {pc}: integer overflow"))?)
-            }
-            Op::CmpGtF | Op::CmpLtF | Op::CmpEqF => {
-                let a = get(&slots, f.a, pc)?;
-                let b = get(&slots, f.b, pc)?;
-                let apply = |x: f64, y: f64| match f.op {
-                    Op::CmpGtF => x > y,
-                    Op::CmpLtF => x < y,
-                    _ => x == y,
-                };
-                match (a, b) {
-                    (Value::F64(x), Value::F64(y)) => Value::Bool(apply(x, y)),
-                    (Value::VecF64(xs), Value::F64(y)) => {
-                        Value::VecBool(xs.iter().map(|&x| apply(x, y)).collect())
+                    self.calls += 1;
+                    if self.calls > prog.call_budget as u64 {
+                        return Err(format!(
+                            "frame {pc}: call budget exceeded (call_budget={}) calling {}",
+                            prog.call_budget,
+                            prog.function_name(callee)
+                        ));
                     }
-                    (Value::F64(x), Value::VecF64(ys)) => {
-                        Value::VecBool(ys.iter().map(|&y| apply(x, y)).collect())
-                    }
-                    (Value::VecF64(xs), Value::VecF64(ys)) => {
-                        if xs.len() != ys.len() {
-                            return Err(format!("frame {pc}: vector length mismatch"));
+                    let call_args: Vec<Value> = if f.a < 0 {
+                        Vec::new()
+                    } else {
+                        match get(&slots, start, f.a, pc)? {
+                            Value::Args(list) => list,
+                            other => {
+                                return Err(format!(
+                                    "frame {pc}: call needs args, got {}",
+                                    other.lane()
+                                ))
+                            }
                         }
-                        Value::VecBool(xs.iter().zip(&ys).map(|(&x, &y)| apply(x, y)).collect())
-                    }
-                    _ => return Err(format!("frame {pc}: bad operands")),
-                }
-            }
-            Op::CmpGtI | Op::CmpLtI | Op::CmpEqI => {
-                let (x, y) = match (get(&slots, f.a, pc)?, get(&slots, f.b, pc)?) {
-                    (Value::I64(x), Value::I64(y)) => (x, y),
-                    _ => return Err(format!("frame {pc}: bad operands")),
-                };
-                Value::Bool(match f.op {
-                    Op::CmpGtI => x > y,
-                    Op::CmpLtI => x < y,
-                    _ => x == y,
-                })
-            }
-            Op::Select => {
-                let mask = get(&slots, f.a, pc)?;
-                let a = get(&slots, f.b, pc)?;
-                let b = get(&slots, f.imm, pc)?;
-                match (mask, a, b) {
-                    (Value::Bool(m), x, y) => {
-                        if m { x } else { y }
-                    }
-                    (Value::VecBool(ms), Value::VecF64(xs), Value::VecF64(ys)) => {
-                        if ms.len() != xs.len() || xs.len() != ys.len() {
-                            return Err(format!("frame {pc}: vector length mismatch"));
+                    };
+                    let (entry, len) = (callee.entry as usize, callee.len as usize);
+                    let name = prog.function_name(callee).to_string();
+                    match self.exec_segment(entry, entry + len, &call_args, depth + 1)? {
+                        Some(v) => v,
+                        None => {
+                            return Err(format!(
+                                "frame {pc}: function {name} ended without a return"
+                            ))
                         }
-                        Value::VecF64(
-                            ms.iter()
-                                .zip(&xs)
-                                .zip(&ys)
-                                .map(|((&m, &x), &y)| if m { x } else { y })
-                                .collect(),
-                        )
                     }
-                    _ => return Err(format!("frame {pc}: bad operands")),
                 }
-            }
-            Op::SelectZero => {
-                let mask = get(&slots, f.a, pc)?;
-                let v = get(&slots, f.b, pc)?;
-                match (mask, v) {
-                    (Value::Bool(m), Value::F64(x)) => Value::F64(if m { x } else { 0.0 }),
-                    (Value::VecBool(ms), Value::VecF64(xs)) => {
-                        if ms.len() != xs.len() {
-                            return Err(format!("frame {pc}: vector length mismatch"));
+                Op::Return => {
+                    let v = get(&slots, start, f.a, pc)?;
+                    self.out.last = Some(v.clone());
+                    return Ok(Some(v));
+                }
+                Op::AddF | Op::SubF | Op::MulF | Op::DivF => {
+                    let a = get(&slots, start, f.a, pc)?;
+                    let b = get(&slots, start, f.b, pc)?;
+                    let apply = |x: f64, y: f64| match f.op {
+                        Op::AddF => x + y,
+                        Op::SubF => x - y,
+                        Op::MulF => x * y,
+                        _ => x / y,
+                    };
+                    match (a, b) {
+                        (Value::F64(x), Value::F64(y)) => Value::F64(apply(x, y)),
+                        (Value::VecF64(xs), Value::F64(y)) => {
+                            Value::VecF64(xs.iter().map(|&x| apply(x, y)).collect())
                         }
-                        Value::VecF64(
-                            ms.iter().zip(&xs).map(|(&m, &x)| if m { x } else { 0.0 }).collect(),
-                        )
+                        (Value::F64(x), Value::VecF64(ys)) => {
+                            Value::VecF64(ys.iter().map(|&y| apply(x, y)).collect())
+                        }
+                        (Value::VecF64(xs), Value::VecF64(ys)) => {
+                            if xs.len() != ys.len() {
+                                return Err(format!("frame {pc}: vector length mismatch"));
+                            }
+                            Value::VecF64(
+                                xs.iter().zip(&ys).map(|(&x, &y)| apply(x, y)).collect(),
+                            )
+                        }
+                        _ => return Err(format!("frame {pc}: bad operands")),
                     }
-                    _ => return Err(format!("frame {pc}: bad operands")),
                 }
-            }
-            Op::ReduceSum => match get(&slots, f.a, pc)? {
-                Value::VecF64(xs) => Value::F64(xs.iter().sum()),
-                _ => return Err(format!("frame {pc}: bad operand")),
-            },
-            Op::ReduceCount => match get(&slots, f.a, pc)? {
-                Value::VecBool(ms) => Value::I64(ms.iter().filter(|&&m| m).count() as i64),
-                _ => return Err(format!("frame {pc}: bad operand")),
-            },
-            Op::AssertFinite => {
-                let v = get(&slots, f.a, pc)?;
-                let ok = match &v {
-                    Value::F64(x) => x.is_finite(),
-                    Value::VecF64(xs) => xs.iter().all(|x| x.is_finite()),
-                    _ => false,
-                };
-                if !ok {
-                    return Err(format!("frame {pc}: assert_finite contract violated"));
+                Op::NegF => match get(&slots, start, f.a, pc)? {
+                    Value::F64(x) => Value::F64(-x),
+                    Value::VecF64(xs) => Value::VecF64(xs.iter().map(|x| -x).collect()),
+                    _ => return Err(format!("frame {pc}: bad operand")),
+                },
+                Op::AddI | Op::SubI | Op::MulI | Op::DivI => {
+                    let x = as_i64(get(&slots, start, f.a, pc)?, pc)?;
+                    let y = as_i64(get(&slots, start, f.b, pc)?, pc)?;
+                    let r = match f.op {
+                        Op::AddI => x.checked_add(y),
+                        Op::SubI => x.checked_sub(y),
+                        Op::MulI => x.checked_mul(y),
+                        _ => {
+                            if y == 0 {
+                                return Err(format!("frame {pc}: integer division by zero"));
+                            }
+                            x.checked_div(y)
+                        }
+                    };
+                    Value::I64(r.ok_or_else(|| format!("frame {pc}: integer overflow"))?)
                 }
-                v
-            }
-            Op::PrintF => match get(&slots, f.a, pc)? {
-                Value::F64(x) => {
-                    out.lines.push(format!("{x}"));
+                Op::CmpGtF | Op::CmpLtF | Op::CmpEqF => {
+                    let a = get(&slots, start, f.a, pc)?;
+                    let b = get(&slots, start, f.b, pc)?;
+                    let apply = |x: f64, y: f64| match f.op {
+                        Op::CmpGtF => x > y,
+                        Op::CmpLtF => x < y,
+                        _ => x == y,
+                    };
+                    match (a, b) {
+                        (Value::F64(x), Value::F64(y)) => Value::Bool(apply(x, y)),
+                        (Value::VecF64(xs), Value::F64(y)) => {
+                            Value::VecBool(xs.iter().map(|&x| apply(x, y)).collect())
+                        }
+                        (Value::F64(x), Value::VecF64(ys)) => {
+                            Value::VecBool(ys.iter().map(|&y| apply(x, y)).collect())
+                        }
+                        (Value::VecF64(xs), Value::VecF64(ys)) => {
+                            if xs.len() != ys.len() {
+                                return Err(format!("frame {pc}: vector length mismatch"));
+                            }
+                            Value::VecBool(
+                                xs.iter().zip(&ys).map(|(&x, &y)| apply(x, y)).collect(),
+                            )
+                        }
+                        _ => return Err(format!("frame {pc}: bad operands")),
+                    }
+                }
+                Op::CmpGtI | Op::CmpLtI | Op::CmpEqI => {
+                    let x = as_i64(get(&slots, start, f.a, pc)?, pc)?;
+                    let y = as_i64(get(&slots, start, f.b, pc)?, pc)?;
+                    Value::Bool(match f.op {
+                        Op::CmpGtI => x > y,
+                        Op::CmpLtI => x < y,
+                        _ => x == y,
+                    })
+                }
+                Op::Select => {
+                    let mask = get(&slots, start, f.a, pc)?;
+                    let a = get(&slots, start, f.b, pc)?;
+                    let b = get(&slots, start, f.imm, pc)?;
+                    match (mask, a, b) {
+                        (Value::Bool(m), x, y) => {
+                            if m { x } else { y }
+                        }
+                        (Value::VecBool(ms), Value::VecF64(xs), Value::VecF64(ys)) => {
+                            if ms.len() != xs.len() || xs.len() != ys.len() {
+                                return Err(format!("frame {pc}: vector length mismatch"));
+                            }
+                            Value::VecF64(
+                                ms.iter()
+                                    .zip(&xs)
+                                    .zip(&ys)
+                                    .map(|((&m, &x), &y)| if m { x } else { y })
+                                    .collect(),
+                            )
+                        }
+                        _ => return Err(format!("frame {pc}: bad operands")),
+                    }
+                }
+                Op::SelectZero => {
+                    let mask = get(&slots, start, f.a, pc)?;
+                    let v = get(&slots, start, f.b, pc)?;
+                    match (mask, v) {
+                        (Value::Bool(m), Value::F64(x)) => {
+                            Value::F64(if m { x } else { 0.0 })
+                        }
+                        (Value::VecBool(ms), Value::VecF64(xs)) => {
+                            if ms.len() != xs.len() {
+                                return Err(format!("frame {pc}: vector length mismatch"));
+                            }
+                            Value::VecF64(
+                                ms.iter()
+                                    .zip(&xs)
+                                    .map(|(&m, &x)| if m { x } else { 0.0 })
+                                    .collect(),
+                            )
+                        }
+                        _ => return Err(format!("frame {pc}: bad operands")),
+                    }
+                }
+                Op::ReduceSum => match get(&slots, start, f.a, pc)? {
+                    Value::VecF64(xs) => Value::F64(xs.iter().sum()),
+                    _ => return Err(format!("frame {pc}: bad operand")),
+                },
+                Op::ReduceCount => match get(&slots, start, f.a, pc)? {
+                    Value::VecBool(ms) => {
+                        Value::I64(ms.iter().filter(|&&m| m).count() as i64)
+                    }
+                    _ => return Err(format!("frame {pc}: bad operand")),
+                },
+                Op::AssertFinite => {
+                    let v = get(&slots, start, f.a, pc)?;
+                    let ok = match &v {
+                        Value::F64(x) => x.is_finite(),
+                        Value::VecF64(xs) => xs.iter().all(|x| x.is_finite()),
+                        _ => false,
+                    };
+                    if !ok {
+                        return Err(format!("frame {pc}: assert_finite contract violated"));
+                    }
+                    v
+                }
+                Op::PrintF => {
+                    let x = as_f64(get(&slots, start, f.a, pc)?, pc)?;
+                    self.out.lines.push(format!("{x}"));
                     Value::F64(x)
                 }
-                _ => return Err(format!("frame {pc}: bad operand")),
-            },
-            Op::PrintI => match get(&slots, f.a, pc)? {
-                Value::I64(x) => {
-                    out.lines.push(format!("{x}"));
+                Op::PrintI => {
+                    let x = as_i64(get(&slots, start, f.a, pc)?, pc)?;
+                    self.out.lines.push(format!("{x}"));
                     Value::I64(x)
                 }
-                _ => return Err(format!("frame {pc}: bad operand")),
-            },
-            Op::JumpIfFalse => match get(&slots, f.a, pc)? {
-                Value::Bool(cond) => {
+                Op::PrintStr => {
+                    let s = as_str(get(&slots, start, f.a, pc)?, pc)?;
+                    self.out.lines.push(s.clone());
+                    Value::Str(s)
+                }
+                Op::PrintBool => {
+                    let b = as_bool(get(&slots, start, f.a, pc)?, pc)?;
+                    self.out.lines.push(format!("{b}"));
+                    Value::Bool(b)
+                }
+                Op::JumpIfFalse => {
+                    let cond = as_bool(get(&slots, start, f.a, pc)?, pc)?;
                     if !cond {
                         next = f.imm as usize;
                     }
                     Value::Bool(cond)
                 }
-                _ => return Err(format!("frame {pc}: bad operand")),
-            },
-            Op::LoopStart => {
-                let count = match get(&slots, f.a, pc)? {
-                    Value::I64(c) => c,
-                    _ => return Err(format!("frame {pc}: bad loop count")),
-                };
-                if count < 0 || count > MAX_LOOP_ITERATIONS {
-                    return Err(format!("frame {pc}: loop count {count} out of allowed range"));
+                Op::LoopStart => {
+                    let count = as_i64(get(&slots, start, f.a, pc)?, pc)?;
+                    if count < 0 || count > MAX_LOOP_ITERATIONS {
+                        return Err(format!(
+                            "frame {pc}: loop count {count} out of allowed range"
+                        ));
+                    }
+                    if count == 0 {
+                        next = f.imm as usize + 1;
+                    } else {
+                        loops.push(LoopState { start: pc, remaining: count, index: 0 });
+                    }
+                    Value::I64(count)
                 }
-                if count == 0 {
-                    next = f.imm as usize + 1;
-                } else {
-                    loops.push(LoopState { start: pc, remaining: count, index: 0 });
+                Op::LoopEnd => {
+                    let state = loops
+                        .last_mut()
+                        .ok_or_else(|| format!("frame {pc}: loop_end without active loop"))?;
+                    state.remaining -= 1;
+                    if state.remaining > 0 {
+                        state.index += 1;
+                        next = state.start + 1;
+                        Value::I64(state.index)
+                    } else {
+                        let done = loops.pop().unwrap();
+                        Value::I64(done.index + 1)
+                    }
                 }
-                Value::I64(count)
-            }
-            Op::LoopEnd => {
-                let state = loops
-                    .last_mut()
-                    .ok_or_else(|| format!("frame {pc}: loop_end without active loop"))?;
-                state.remaining -= 1;
-                if state.remaining > 0 {
-                    state.index += 1;
-                    next = state.start + 1;
+                Op::LoopIndex => {
+                    let state = loops
+                        .last()
+                        .ok_or_else(|| format!("frame {pc}: loop_index without active loop"))?;
                     Value::I64(state.index)
-                } else {
-                    let done = loops.pop().unwrap();
-                    Value::I64(done.index + 1)
                 }
-            }
-            Op::LoopIndex => {
-                let state = loops
-                    .last()
-                    .ok_or_else(|| format!("frame {pc}: loop_index without active loop"))?;
-                Value::I64(state.index)
-            }
-        };
-        out.last = Some(value.clone());
-        slots[pc] = Some(value);
-        pc = next;
+                // Strings / bytes. str_len is the UTF-8 byte length;
+                // slices use byte indices and must land on char boundaries.
+                Op::StrLen => {
+                    Value::I64(as_str(get(&slots, start, f.a, pc)?, pc)?.len() as i64)
+                }
+                Op::BytesLen => {
+                    Value::I64(as_bytes(get(&slots, start, f.a, pc)?, pc)?.len() as i64)
+                }
+                Op::StrConcat => {
+                    let a = as_str(get(&slots, start, f.a, pc)?, pc)?;
+                    let b = as_str(get(&slots, start, f.b, pc)?, pc)?;
+                    check_size(a.len() + b.len(), pc, "str_concat result")?;
+                    Value::Str(format!("{a}{b}"))
+                }
+                Op::BytesConcat => {
+                    let mut a = as_bytes(get(&slots, start, f.a, pc)?, pc)?;
+                    let b = as_bytes(get(&slots, start, f.b, pc)?, pc)?;
+                    check_size(a.len() + b.len(), pc, "bytes_concat result")?;
+                    a.extend_from_slice(&b);
+                    Value::Bytes(a)
+                }
+                Op::StrEq => {
+                    let a = as_str(get(&slots, start, f.a, pc)?, pc)?;
+                    let b = as_str(get(&slots, start, f.b, pc)?, pc)?;
+                    Value::Bool(a == b)
+                }
+                Op::StrCmp => {
+                    let a = as_str(get(&slots, start, f.a, pc)?, pc)?;
+                    let b = as_str(get(&slots, start, f.b, pc)?, pc)?;
+                    Value::I64(match a.cmp(&b) {
+                        std::cmp::Ordering::Less => -1,
+                        std::cmp::Ordering::Equal => 0,
+                        std::cmp::Ordering::Greater => 1,
+                    })
+                }
+                Op::BytesEq => {
+                    let a = as_bytes(get(&slots, start, f.a, pc)?, pc)?;
+                    let b = as_bytes(get(&slots, start, f.b, pc)?, pc)?;
+                    Value::Bool(a == b)
+                }
+                Op::StrContains => {
+                    let a = as_str(get(&slots, start, f.a, pc)?, pc)?;
+                    let b = as_str(get(&slots, start, f.b, pc)?, pc)?;
+                    Value::Bool(a.contains(&b))
+                }
+                Op::StrToBytes => {
+                    Value::Bytes(as_str(get(&slots, start, f.a, pc)?, pc)?.into_bytes())
+                }
+                Op::BytesToStr => {
+                    let b = as_bytes(get(&slots, start, f.a, pc)?, pc)?;
+                    Value::Str(String::from_utf8(b).map_err(|_| {
+                        format!("frame {pc}: bytes_to_str: bytes are not valid UTF-8")
+                    })?)
+                }
+                Op::I64ToStr => {
+                    Value::Str(format!("{}", as_i64(get(&slots, start, f.a, pc)?, pc)?))
+                }
+                Op::F64ToStr => {
+                    Value::Str(format!("{}", as_f64(get(&slots, start, f.a, pc)?, pc)?))
+                }
+                Op::StrToI64 => {
+                    let s = as_str(get(&slots, start, f.a, pc)?, pc)?;
+                    Value::I64(s.trim().parse::<i64>().map_err(|_| {
+                        format!("frame {pc}: str_to_i64: cannot parse {s:?} as i64")
+                    })?)
+                }
+                Op::StrToF64 => {
+                    let s = as_str(get(&slots, start, f.a, pc)?, pc)?;
+                    Value::F64(s.trim().parse::<f64>().map_err(|_| {
+                        format!("frame {pc}: str_to_f64: cannot parse {s:?} as f64")
+                    })?)
+                }
+                Op::StrSlice => {
+                    let s = as_str(get(&slots, start, f.a, pc)?, pc)?;
+                    let lo = as_i64(get(&slots, start, f.b, pc)?, pc)?;
+                    let hi = as_i64(get(&slots, start, f.imm, pc)?, pc)?;
+                    let (lo, hi) = checked_slice(lo, hi, s.len(), pc, "str")?;
+                    if !s.is_char_boundary(lo) || !s.is_char_boundary(hi) {
+                        return Err(format!(
+                            "frame {pc}: str slice {lo}..{hi} is not on a char boundary"
+                        ));
+                    }
+                    Value::Str(s[lo..hi].to_string())
+                }
+                Op::BytesSlice => {
+                    let b = as_bytes(get(&slots, start, f.a, pc)?, pc)?;
+                    let lo = as_i64(get(&slots, start, f.b, pc)?, pc)?;
+                    let hi = as_i64(get(&slots, start, f.imm, pc)?, pc)?;
+                    let (lo, hi) = checked_slice(lo, hi, b.len(), pc, "bytes")?;
+                    Value::Bytes(b[lo..hi].to_vec())
+                }
+                Op::BytesGet => {
+                    let b = as_bytes(get(&slots, start, f.a, pc)?, pc)?;
+                    let idx = as_i64(get(&slots, start, f.b, pc)?, pc)?;
+                    let idx = checked_index(idx, b.len(), pc, "bytes")?;
+                    Value::I64(b[idx] as i64)
+                }
+                // Arrays: bounded regions with copy-on-write set semantics
+                // (the input array value is unchanged; a new one is returned).
+                Op::ArrayI64New => {
+                    let len = as_i64(get(&slots, start, f.a, pc)?, pc)?;
+                    let fill = as_i64(get(&slots, start, f.b, pc)?, pc)?;
+                    if len < 0 || len as usize > MAX_ARRAY_ELEMENTS {
+                        return Err(format!(
+                            "frame {pc}: array length {len} out of allowed range 0..={MAX_ARRAY_ELEMENTS}"
+                        ));
+                    }
+                    Value::ArrI64(vec![fill; len as usize])
+                }
+                Op::ArrayF64New => {
+                    let len = as_i64(get(&slots, start, f.a, pc)?, pc)?;
+                    let fill = as_f64(get(&slots, start, f.b, pc)?, pc)?;
+                    if len < 0 || len as usize > MAX_ARRAY_ELEMENTS {
+                        return Err(format!(
+                            "frame {pc}: array length {len} out of allowed range 0..={MAX_ARRAY_ELEMENTS}"
+                        ));
+                    }
+                    Value::ArrF64(vec![fill; len as usize])
+                }
+                Op::ArrayLen => match get(&slots, start, f.a, pc)? {
+                    Value::ArrI64(xs) => Value::I64(xs.len() as i64),
+                    Value::ArrF64(xs) => Value::I64(xs.len() as i64),
+                    other => {
+                        return Err(format!(
+                            "frame {pc}: array_len needs an array, got {}",
+                            other.lane()
+                        ))
+                    }
+                },
+                Op::ArrayI64Get => {
+                    let xs = match get(&slots, start, f.a, pc)? {
+                        Value::ArrI64(xs) => xs,
+                        other => {
+                            return Err(format!(
+                                "frame {pc}: expected arr_i64, got {}",
+                                other.lane()
+                            ))
+                        }
+                    };
+                    let idx = as_i64(get(&slots, start, f.b, pc)?, pc)?;
+                    let idx = checked_index(idx, xs.len(), pc, "array")?;
+                    Value::I64(xs[idx])
+                }
+                Op::ArrayI64Set => {
+                    let mut xs = match get(&slots, start, f.a, pc)? {
+                        Value::ArrI64(xs) => xs,
+                        other => {
+                            return Err(format!(
+                                "frame {pc}: expected arr_i64, got {}",
+                                other.lane()
+                            ))
+                        }
+                    };
+                    let idx = as_i64(get(&slots, start, f.b, pc)?, pc)?;
+                    let idx = checked_index(idx, xs.len(), pc, "array")?;
+                    xs[idx] = as_i64(get(&slots, start, f.imm, pc)?, pc)?;
+                    Value::ArrI64(xs)
+                }
+                Op::ArrayF64Get => {
+                    let xs = match get(&slots, start, f.a, pc)? {
+                        Value::ArrF64(xs) => xs,
+                        other => {
+                            return Err(format!(
+                                "frame {pc}: expected arr_f64, got {}",
+                                other.lane()
+                            ))
+                        }
+                    };
+                    let idx = as_i64(get(&slots, start, f.b, pc)?, pc)?;
+                    let idx = checked_index(idx, xs.len(), pc, "array")?;
+                    Value::F64(xs[idx])
+                }
+                Op::ArrayF64Set => {
+                    let mut xs = match get(&slots, start, f.a, pc)? {
+                        Value::ArrF64(xs) => xs,
+                        other => {
+                            return Err(format!(
+                                "frame {pc}: expected arr_f64, got {}",
+                                other.lane()
+                            ))
+                        }
+                    };
+                    let idx = as_i64(get(&slots, start, f.b, pc)?, pc)?;
+                    let idx = checked_index(idx, xs.len(), pc, "array")?;
+                    xs[idx] = as_f64(get(&slots, start, f.imm, pc)?, pc)?;
+                    Value::ArrF64(xs)
+                }
+                Op::I64ToF64 => {
+                    Value::F64(as_i64(get(&slots, start, f.a, pc)?, pc)? as f64)
+                }
+                Op::F64ToI64 => {
+                    let x = as_f64(get(&slots, start, f.a, pc)?, pc)?;
+                    if !x.is_finite() || x < i64::MIN as f64 || x >= 9_223_372_036_854_775_808.0 {
+                        return Err(format!(
+                            "frame {pc}: f64_to_i64: {x} is out of i64 range"
+                        ));
+                    }
+                    Value::I64(x as i64)
+                }
+                Op::NotBool => {
+                    Value::Bool(!as_bool(get(&slots, start, f.a, pc)?, pc)?)
+                }
+                Op::AndBool => {
+                    let a = as_bool(get(&slots, start, f.a, pc)?, pc)?;
+                    let b = as_bool(get(&slots, start, f.b, pc)?, pc)?;
+                    Value::Bool(a && b)
+                }
+                Op::OrBool => {
+                    let a = as_bool(get(&slots, start, f.a, pc)?, pc)?;
+                    let b = as_bool(get(&slots, start, f.b, pc)?, pc)?;
+                    Value::Bool(a || b)
+                }
+                // JSON
+                Op::JsonParse => {
+                    let s = as_str(get(&slots, start, f.a, pc)?, pc)?;
+                    Value::Json(
+                        parse_json(&s).map_err(|e| format!("frame {pc}: {e}"))?,
+                    )
+                }
+                Op::JsonStringify => {
+                    let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
+                    Value::Str(
+                        stringify_json(&j).map_err(|e| format!("frame {pc}: {e}"))?,
+                    )
+                }
+                Op::JsonType => {
+                    let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
+                    Value::Str(j.type_name().to_string())
+                }
+                Op::JsonGet => {
+                    let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
+                    let key = as_str(get(&slots, start, f.b, pc)?, pc)?;
+                    match j {
+                        JsonValue::Obj(pairs) => Value::Json(
+                            pairs
+                                .into_iter()
+                                .find(|(k, _)| *k == key)
+                                .map(|(_, v)| v)
+                                .unwrap_or(JsonValue::Null),
+                        ),
+                        other => {
+                            return Err(format!(
+                                "frame {pc}: json_get needs an object, got {}",
+                                other.type_name()
+                            ))
+                        }
+                    }
+                }
+                Op::JsonAt => {
+                    let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
+                    let idx = as_i64(get(&slots, start, f.b, pc)?, pc)?;
+                    match j {
+                        JsonValue::Arr(items) => {
+                            let idx = checked_index(idx, items.len(), pc, "json array")?;
+                            Value::Json(items[idx].clone())
+                        }
+                        other => {
+                            return Err(format!(
+                                "frame {pc}: json_at needs an array, got {}",
+                                other.type_name()
+                            ))
+                        }
+                    }
+                }
+                Op::JsonLen => {
+                    let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
+                    match j {
+                        JsonValue::Arr(items) => Value::I64(items.len() as i64),
+                        JsonValue::Obj(pairs) => Value::I64(pairs.len() as i64),
+                        JsonValue::Str(s) => Value::I64(s.len() as i64),
+                        other => {
+                            return Err(format!(
+                                "frame {pc}: json_len needs array/object/string, got {}",
+                                other.type_name()
+                            ))
+                        }
+                    }
+                }
+                Op::JsonAsI64 => {
+                    let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
+                    match j {
+                        JsonValue::Num(x)
+                            if x == x.trunc()
+                                && x >= i64::MIN as f64
+                                && x < 9_223_372_036_854_775_808.0 =>
+                        {
+                            Value::I64(x as i64)
+                        }
+                        other => {
+                            return Err(format!(
+                                "frame {pc}: json_as_i64: value is not an i64 (type {})",
+                                other.type_name()
+                            ))
+                        }
+                    }
+                }
+                Op::JsonAsF64 => {
+                    let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
+                    match j {
+                        JsonValue::Num(x) => Value::F64(x),
+                        other => {
+                            return Err(format!(
+                                "frame {pc}: json_as_f64 needs a number, got {}",
+                                other.type_name()
+                            ))
+                        }
+                    }
+                }
+                Op::JsonAsStr => {
+                    let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
+                    match j {
+                        JsonValue::Str(s) => Value::Str(s),
+                        other => {
+                            return Err(format!(
+                                "frame {pc}: json_as_str needs a string, got {}",
+                                other.type_name()
+                            ))
+                        }
+                    }
+                }
+                Op::JsonAsBool => {
+                    let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
+                    match j {
+                        JsonValue::Bool(b) => Value::Bool(b),
+                        other => {
+                            return Err(format!(
+                                "frame {pc}: json_as_bool needs a bool, got {}",
+                                other.type_name()
+                            ))
+                        }
+                    }
+                }
+                Op::JsonNull => Value::Json(JsonValue::Null),
+                Op::JsonFromI64 => {
+                    Value::Json(JsonValue::Num(
+                        as_i64(get(&slots, start, f.a, pc)?, pc)? as f64,
+                    ))
+                }
+                Op::JsonFromF64 => {
+                    let x = as_f64(get(&slots, start, f.a, pc)?, pc)?;
+                    if !x.is_finite() {
+                        return Err(format!(
+                            "frame {pc}: json_from_f64: non-finite numbers are not JSON"
+                        ));
+                    }
+                    Value::Json(JsonValue::Num(x))
+                }
+                Op::JsonFromStr => Value::Json(JsonValue::Str(
+                    as_str(get(&slots, start, f.a, pc)?, pc)?,
+                )),
+                Op::JsonFromBool => Value::Json(JsonValue::Bool(
+                    as_bool(get(&slots, start, f.a, pc)?, pc)?,
+                )),
+                Op::JsonPush => {
+                    let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
+                    let v = as_json(get(&slots, start, f.b, pc)?, pc)?;
+                    let mut items = match j {
+                        JsonValue::Null => Vec::new(),
+                        JsonValue::Arr(items) => items,
+                        other => {
+                            return Err(format!(
+                                "frame {pc}: json_push needs an array or null, got {}",
+                                other.type_name()
+                            ))
+                        }
+                    };
+                    items.push(v);
+                    let out = JsonValue::Arr(items);
+                    if json_depth(&out) > MAX_JSON_DEPTH {
+                        return Err(format!("frame {pc}: json nesting too deep"));
+                    }
+                    Value::Json(out)
+                }
+                Op::JsonSet => {
+                    let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
+                    let key = as_str(get(&slots, start, f.b, pc)?, pc)?;
+                    let v = as_json(get(&slots, start, f.imm, pc)?, pc)?;
+                    let mut pairs = match j {
+                        JsonValue::Null => Vec::new(),
+                        JsonValue::Obj(pairs) => pairs,
+                        other => {
+                            return Err(format!(
+                                "frame {pc}: json_set needs an object or null, got {}",
+                                other.type_name()
+                            ))
+                        }
+                    };
+                    if let Some(slot) = pairs.iter_mut().find(|(k, _)| *k == key) {
+                        slot.1 = v;
+                    } else {
+                        pairs.push((key, v));
+                    }
+                    let out = JsonValue::Obj(pairs);
+                    if json_depth(&out) > MAX_JSON_DEPTH {
+                        return Err(format!("frame {pc}: json nesting too deep"));
+                    }
+                    Value::Json(out)
+                }
+                // Stdlib: time / random / file (capability-gated by verifier;
+                // run() verifies before executing, so a missing capability
+                // is rejected before any of these can execute).
+                Op::TimeNowMs => {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_err(|_| format!("frame {pc}: system clock is before the Unix epoch"))?;
+                    Value::I64(now.as_millis() as i64)
+                }
+                Op::RandomSeed => {
+                    let seed = as_i64(get(&slots, start, f.a, pc)?, pc)?;
+                    self.rng_state = seed as u64;
+                    Value::I64(seed)
+                }
+                Op::RandomNextI64 => Value::I64(self.next_u64() as i64),
+                Op::RandomRange => {
+                    let bound = as_i64(get(&slots, start, f.a, pc)?, pc)?;
+                    if bound <= 0 {
+                        return Err(format!(
+                            "frame {pc}: random_range bound must be positive, got {bound}"
+                        ));
+                    }
+                    let x = self.next_u64();
+                    // Multiply-shift reduction into [0, bound).
+                    Value::I64(((x as u128 * bound as u128) >> 64) as i64)
+                }
+                Op::RandomF64 => {
+                    let x = self.next_u64() >> 11;
+                    Value::F64(x as f64 / (1u64 << 53) as f64)
+                }
+                Op::FileReadStr => {
+                    let path = as_str(get(&slots, start, f.a, pc)?, pc)?;
+                    let meta = std::fs::metadata(&path).map_err(|e| {
+                        format!("frame {pc}: file_read_str {path:?}: {e}")
+                    })?;
+                    if meta.len() > MAX_STRING_BYTES as u64 {
+                        return Err(format!(
+                            "frame {pc}: file_read_str {path:?}: file exceeds size limit"
+                        ));
+                    }
+                    let text = std::fs::read_to_string(&path).map_err(|e| {
+                        format!("frame {pc}: file_read_str {path:?}: {e}")
+                    })?;
+                    Value::Str(text)
+                }
+                Op::FileWriteStr | Op::FileAppendStr => {
+                    let path = as_str(get(&slots, start, f.a, pc)?, pc)?;
+                    let content = as_str(get(&slots, start, f.b, pc)?, pc)?;
+                    use std::io::Write;
+                    let mut file = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create(true)
+                        .truncate(f.op == Op::FileWriteStr)
+                        .append(f.op == Op::FileAppendStr)
+                        .open(&path)
+                        .map_err(|e| format!("frame {pc}: {} {path:?}: {e}", f.op.name()))?;
+                    file.write_all(content.as_bytes()).map_err(|e| {
+                        format!("frame {pc}: {} {path:?}: {e}", f.op.name())
+                    })?;
+                    Value::I64(content.len() as i64)
+                }
+                Op::FileExists => {
+                    let path = as_str(get(&slots, start, f.a, pc)?, pc)?;
+                    Value::Bool(std::path::Path::new(&path).exists())
+                }
+            };
+            self.out.last = Some(value.clone());
+            slots[pc - start] = Some(value);
+            pc = next;
+        }
+        Ok(None)
     }
-    Ok(out)
+}
+
+/// Interpreter. Verifies first; a program that fails verification never runs.
+///
+/// Execution runs on a dedicated thread with a large stack: call depth is
+/// bounded (max 256), and this guarantees that hitting the depth limit
+/// always produces a deterministic error instead of overflowing the
+/// host thread's stack, even in debug builds where interpreter frames
+/// are large.
+pub fn run(prog: &Program) -> Result<RunOutput, String> {
+    verify(prog)?;
+    std::thread::scope(|scope| {
+        let handle = std::thread::Builder::new()
+            .name("pmd-interpreter".to_string())
+            .stack_size(256 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                let mut exec = Executor {
+                    prog,
+                    out: RunOutput::default(),
+                    steps: 0,
+                    calls: 0,
+                    rng_state: 0,
+                };
+                exec.exec_segment(prog.main_entry, prog.frames.len(), &[], 0)?;
+                Ok(exec.out)
+            })
+            .map_err(|e| format!("cannot spawn interpreter thread: {e}"))?;
+        handle
+            .join()
+            .map_err(|_| "interpreter thread panicked".to_string())?
+    })
 }

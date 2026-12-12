@@ -1,0 +1,17 @@
+# Stdlib: seeded deterministic random and wall-clock time.
+# Both are capability-gated (random, clock).
+cap stdio,random,clock
+
+%seed = const_i64 42
+%s = random_seed %seed
+%hundred = const_i64 100
+%roll = random_range %hundred
+%p1 = print_i %roll
+%roll2 = random_range %hundred
+%p2 = print_i %roll2
+%unit = random_f64
+%p3 = print_f %unit
+%now = time_now_ms
+%zero = const_i64 0
+%after_epoch = cmp_gt_i %now %zero
+%p4 = print_bool %after_epoch

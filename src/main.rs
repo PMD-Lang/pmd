@@ -5,7 +5,7 @@ use std::process::exit;
 
 use pmd::{assemble, decompile, inspect, run, verify_and_stamp, Program};
 
-const VERSION: &str = "pmd 0.1.0 (clean-room fixed-frame binary language for AI agents)";
+const VERSION: &str = "pmd 0.2.0 (clean-room fixed-frame binary language for AI agents)";
 
 fn usage() -> ! {
     eprintln!(
@@ -109,8 +109,19 @@ fn main() {
 }
 
 const HELLO: &str = "\
-# Pmd clean-room example: sum of squares of arena values above 100.
+# Pmd clean-room example: a function, a string, and vector dataflow.
 cap stdio
+
+fn greet(str) -> str {
+  %name = param 0
+  %prefix = const_str \"hello, \"
+  %msg = str_concat %prefix %name
+  %out = return %msg
+}
+
+%who = const_str \"Pmd\"
+%msg = call greet %who
+%printed = print_str %msg
 arena a0 f64 4096 gen seq_mod 200
 %data = load_arena a0
 %limit = const_f64 100.0

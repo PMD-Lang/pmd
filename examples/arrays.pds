@@ -1,0 +1,21 @@
+# Bounded arrays: create with fill, copy-on-write set, bounds-checked get.
+cap stdio
+
+%five = const_i64 5
+%seven = const_i64 7
+%arr = array_i64_new %five %seven
+%two = const_i64 2
+%answer = const_i64 42
+%arr2 = array_i64_set %arr %two %answer
+%got = array_i64_get %arr2 %two
+%p1 = print_i %got
+%orig = array_i64_get %arr %two
+%p2 = print_i %orig
+%len = array_len %arr2
+%p3 = print_i %len
+%three = const_i64 3
+%half = const_f64 0.5
+%farr = array_f64_new %three %half
+%one = const_i64 1
+%fval = array_f64_get %farr %one
+%p4 = print_f %fval
