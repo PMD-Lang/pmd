@@ -32,6 +32,28 @@ fn usage() -> ! {
                              semantic diff: canonical fingerprint,
                              opcode/capability/signature/frame changes,
                              behavior-risk flags
+  pmd certify <file> [--out FILE] [--json]
+                             proof certificate: fingerprint, .pd
+                             SHA-256, capabilities declared/used,
+                             effect sites, limits, verifier version,
+                             digest-sealed JSON (default out:
+                             <file>.cert.json)
+  pmd verify-cert <file> <cert.json> [--json]
+                             independently check a certificate:
+                             re-verify the program and recompute
+                             every field (exit 1 when invalid)
+  pmd record <file> [--out FILE] [--json]
+             [--call FN --arg S ...]
+                             run recording every capability effect
+                             (clock/random/file/FFI/print) into a
+                             hash-chained replay recording (default
+                             out: <file>.recording.json; --call
+                             records one handler/function call with
+                             string arguments)
+  pmd replay <file> <recording.json> [--json]
+                             deterministic replay: recorded effect
+                             outputs are fed back (no clock/RNG/
+                             file/FFI access); exit 1 on divergence
   pmd budget <file> [--json] [--max-frames N]
              [--max-executed-frames N] [--max-arena-bytes N]
              [--max-call-depth N] [--max-call-budget N]
@@ -257,6 +279,10 @@ fn main() {
             "audit" => cmd_audit(&args[1..]),
             "diff" => cmd_diff(&args[1..]),
             "budget" => cmd_budget(&args[1..]),
+            "certify" => cmd_certify(&args[1..]),
+            "verify-cert" => cmd_verify_cert(&args[1..]),
+            "record" => cmd_record(&args[1..]),
+            "replay" => cmd_replay(&args[1..]),
             "resolve" | "install" => cmd_install(&args[1..], args[0] == "install"),
             "publish" => cmd_publish(&args[1..]),
             "debug" => cmd_debug(&args[1..], false),
@@ -868,6 +894,201 @@ fn cmd_budget(args: &[String]) -> Result<(), String> {
     let report = pmd::agent::estimate_budget(&prog, &limits);
     print_report(json, &report.to_json(), &report.to_human())?;
     if report.passed() {
+        Ok(())
+    } else {
+        exit(1);
+    }
+}
+
+/// `pmd certify <file> [--out FILE] [--json]`: issue a proof
+/// certificate (see `proof::certify`). The JSON document is the
+/// artifact; `--json` prints it instead of writing the default file.
+fn cmd_certify(args: &[String]) -> Result<(), String> {
+    let mut json = false;
+    let mut out: Option<PathBuf> = None;
+    let mut input: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--json" {
+            json = true;
+        } else if a == "--out" {
+            i += 1;
+            out = Some(PathBuf::from(args.get(i).ok_or("--out needs a path")?));
+        } else if let Some(v) = a.strip_prefix("--out=") {
+            out = Some(PathBuf::from(v));
+        } else if a.starts_with('-') {
+            return Err(format!("unknown certify option {a}"));
+        } else if input.is_none() {
+            input = Some(PathBuf::from(a));
+        } else {
+            return Err(format!("unexpected argument {a}"));
+        }
+        i += 1;
+    }
+    let path = input.ok_or("usage: pmd certify <file> [--out FILE] [--json]")?;
+    let prog = load(&path)?;
+    let certificate = pmd::proof::certify(&prog)?;
+    let document = pmd::stringify_json(&certificate)?;
+    if json && out.is_none() {
+        println!("{document}");
+        return Ok(());
+    }
+    let out = out.unwrap_or_else(|| {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(".cert.json");
+        PathBuf::from(name)
+    });
+    fs::write(&out, format!("{document}\n"))
+        .map_err(|e| format!("cannot write {}: {e}", out.display()))?;
+    print!("{}", pmd::proof::certificate_human(&certificate));
+    println!("Wrote {}", out.display());
+    Ok(())
+}
+
+/// `pmd verify-cert <file> <cert.json> [--json]`: independently
+/// check a proof certificate against the program (exit 1 invalid).
+fn cmd_verify_cert(args: &[String]) -> Result<(), String> {
+    let mut json = false;
+    let mut inputs: Vec<PathBuf> = Vec::new();
+    for a in args {
+        if a == "--json" {
+            json = true;
+        } else if a.starts_with('-') {
+            return Err(format!("unknown verify-cert option {a}"));
+        } else {
+            inputs.push(PathBuf::from(a));
+        }
+    }
+    if inputs.len() != 2 {
+        return Err("usage: pmd verify-cert <file> <cert.json> [--json]".into());
+    }
+    let prog = load(&inputs[0])?;
+    let text = fs::read_to_string(&inputs[1])
+        .map_err(|e| format!("cannot read {}: {e}", inputs[1].display()))?;
+    let certificate =
+        pmd::proof::parse_document(&text).map_err(|e| format!("{}: {e}", inputs[1].display()))?;
+    let check = pmd::proof::verify_certificate(&prog, &certificate);
+    print_report(json, &check.to_json(), &check.to_human())?;
+    if check.ok {
+        Ok(())
+    } else {
+        exit(1);
+    }
+}
+
+/// `pmd record <file> [--out FILE] [--json] [--call FN --arg S ...]`:
+/// run recording every capability effect into a replay recording.
+/// The program's printed lines go to stdout; the recording document
+/// goes to `--out` (default `<file>.recording.json`), or to stdout
+/// with `--json` and no `--out`. Exit 1 when the program itself
+/// errored (the recording of the failing run is still written).
+fn cmd_record(args: &[String]) -> Result<(), String> {
+    let mut json = false;
+    let mut out: Option<PathBuf> = None;
+    let mut call: Option<String> = None;
+    let mut call_args: Vec<pmd::Value> = Vec::new();
+    let mut input: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--json" {
+            json = true;
+        } else if a == "--out" {
+            i += 1;
+            out = Some(PathBuf::from(args.get(i).ok_or("--out needs a path")?));
+        } else if let Some(v) = a.strip_prefix("--out=") {
+            out = Some(PathBuf::from(v));
+        } else if a == "--call" {
+            i += 1;
+            call = Some(args.get(i).ok_or("--call needs a function name")?.clone());
+        } else if let Some(v) = a.strip_prefix("--call=") {
+            call = Some(v.to_string());
+        } else if a == "--arg" {
+            i += 1;
+            call_args.push(pmd::Value::Str(
+                args.get(i).ok_or("--arg needs a value")?.clone(),
+            ));
+        } else if let Some(v) = a.strip_prefix("--arg=") {
+            call_args.push(pmd::Value::Str(v.to_string()));
+        } else if a.starts_with('-') {
+            return Err(format!("unknown record option {a}"));
+        } else if input.is_none() {
+            input = Some(PathBuf::from(a));
+        } else {
+            return Err(format!("unexpected argument {a}"));
+        }
+        i += 1;
+    }
+    let path =
+        input.ok_or("usage: pmd record <file> [--out FILE] [--json] [--call FN --arg S ...]")?;
+    if call.is_none() && !call_args.is_empty() {
+        return Err("--arg belongs to `pmd record --call FN --arg S ...`".into());
+    }
+    let prog = load(&path)?;
+    let (document, run) = match &call {
+        Some(function) => pmd::proof::make_call_recording(&prog, function, &call_args),
+        None => pmd::proof::make_recording(&prog),
+    };
+    let document_text = pmd::stringify_json(&document)?;
+    if json && out.is_none() {
+        println!("{document_text}");
+    } else {
+        for line in &run.lines {
+            println!("{line}");
+        }
+        let out = out.unwrap_or_else(|| {
+            let mut name = path.as_os_str().to_os_string();
+            name.push(".recording.json");
+            PathBuf::from(name)
+        });
+        fs::write(&out, format!("{document_text}\n"))
+            .map_err(|e| format!("cannot write {}: {e}", out.display()))?;
+        eprintln!(
+            "recorded {} effect(s) to {}",
+            run.events.len(),
+            out.display()
+        );
+    }
+    match run.error {
+        None => Ok(()),
+        Some(e) => Err(e),
+    }
+}
+
+/// `pmd replay <file> <recording.json> [--json]`: deterministic
+/// replay of a recording (exit 1 on divergence). Reproduced output
+/// lines go to stdout in human mode.
+fn cmd_replay(args: &[String]) -> Result<(), String> {
+    let mut json = false;
+    let mut inputs: Vec<PathBuf> = Vec::new();
+    for a in args {
+        if a == "--json" {
+            json = true;
+        } else if a.starts_with('-') {
+            return Err(format!("unknown replay option {a}"));
+        } else {
+            inputs.push(PathBuf::from(a));
+        }
+    }
+    if inputs.len() != 2 {
+        return Err("usage: pmd replay <file> <recording.json> [--json]".into());
+    }
+    let prog = load(&inputs[0])?;
+    let text = fs::read_to_string(&inputs[1])
+        .map_err(|e| format!("cannot read {}: {e}", inputs[1].display()))?;
+    let recording =
+        pmd::proof::parse_document(&text).map_err(|e| format!("{}: {e}", inputs[1].display()))?;
+    let check = pmd::proof::replay_recording(&prog, &recording);
+    if json {
+        println!("{}", pmd::stringify_json(&check.to_json())?);
+    } else {
+        for line in &check.lines {
+            println!("{line}");
+        }
+        eprint!("{}", check.to_human());
+    }
+    if check.ok {
         Ok(())
     } else {
         exit(1);

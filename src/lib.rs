@@ -46,6 +46,7 @@ pub mod lambda;
 pub mod lsp;
 pub mod mcp;
 pub mod pkg;
+pub mod proof;
 pub mod scaffold;
 
 /// Toolchain version (the crate version), reported by `pmd --version`,
@@ -4135,6 +4136,78 @@ pub struct RunOutput {
     pub last: Option<Value>,
 }
 
+/// One recorded capability effect (1.0.4 deterministic replay, see
+/// `proof`). `input` is the canonical JSON of what the program asked
+/// the outside world (file path/content, FFI library:symbol + args,
+/// random bound/seed, printed line; `null` for clock/unbounded
+/// random). `output` is `{"value": <encoded>}` or `{"error": "..."}`.
+/// Integers are encoded as strings and f64 as hex bits so values
+/// above 2^53 and NaN payloads survive JSON exactly.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectEvent {
+    pub seq: u64,
+    pub frame: usize,
+    pub op: String,
+    pub input: JsonValue,
+    pub output: JsonValue,
+}
+
+/// Result of a recorded or replayed run: every effect event in
+/// order, the printed lines, the last computed value (the return
+/// value for `call_function_*`), and the program error if it failed.
+/// A replay divergence is reported as an error starting with
+/// `replay divergence:`.
+#[derive(Clone, Debug)]
+pub struct RecordedRun {
+    pub events: Vec<EffectEvent>,
+    pub lines: Vec<String>,
+    pub last: Option<Value>,
+    pub error: Option<String>,
+}
+
+enum EffectMode {
+    Live,
+    Record(Vec<EffectEvent>),
+    Replay {
+        events: Vec<EffectEvent>,
+        next: usize,
+    },
+}
+
+/// Canonical JSON encoding of a scalar effect input/output value.
+pub fn encode_effect_value(v: &Value) -> JsonValue {
+    let (lane, value) = match v {
+        Value::I64(x) => ("i64", JsonValue::Str(x.to_string())),
+        Value::F64(x) => ("f64", JsonValue::Str(format!("{:016x}", x.to_bits()))),
+        Value::Bool(b) => ("bool", JsonValue::Bool(*b)),
+        Value::Str(s) => ("str", JsonValue::Str(s.clone())),
+        other => ("other", JsonValue::Str(other.describe())),
+    };
+    JsonValue::Obj(vec![
+        ("lane".to_string(), JsonValue::Str(lane.to_string())),
+        ("value".to_string(), value),
+    ])
+}
+
+/// Inverse of [`encode_effect_value`] for the scalar lanes effects
+/// return (i64 / f64 / bool / str).
+pub fn decode_effect_value(j: &JsonValue) -> Result<Value, String> {
+    let lane = j.get("lane").and_then(|v| v.as_str()).unwrap_or("");
+    let value = j.get("value").cloned().unwrap_or(JsonValue::Null);
+    match (lane, value) {
+        ("i64", JsonValue::Str(s)) => s
+            .parse::<i64>()
+            .map(Value::I64)
+            .map_err(|_| format!("bad recorded i64 {s:?}")),
+        ("f64", JsonValue::Str(s)) => u64::from_str_radix(&s, 16)
+            .map(|bits| Value::F64(f64::from_bits(bits)))
+            .map_err(|_| format!("bad recorded f64 bits {s:?}")),
+        ("bool", JsonValue::Bool(b)) => Ok(Value::Bool(b)),
+        ("str", JsonValue::Str(s)) => Ok(Value::Str(s)),
+        _ => Err(format!("cannot decode recorded value lane {lane:?}")),
+    }
+}
+
 struct LoopState {
     start: usize,
     remaining: i64,
@@ -4279,6 +4352,8 @@ struct Executor<'a> {
     debug_hook: Option<DebugHook>,
     /// Segment names for the debugger's `where`.
     call_stack: Vec<String>,
+    /// Effect recording / replay state (1.0.4, see `proof`).
+    effects: EffectMode,
 }
 
 impl<'a> Executor<'a> {
@@ -4290,6 +4365,85 @@ impl<'a> Executor<'a> {
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^ (z >> 31)
+    }
+
+    /// Run one capability effect. In record mode the input and the
+    /// live result (value or error) are appended to the event log.
+    /// In replay mode the live closure is NOT called — no file is
+    /// touched, no FFI symbol is invoked, the clock/random source is
+    /// never read — the recorded output is returned instead, after
+    /// checking that frame, opcode, and input match the recording
+    /// exactly. Any mismatch is a `replay divergence:` error.
+    fn effect(
+        &mut self,
+        pc: usize,
+        op: &str,
+        input: JsonValue,
+        live: impl FnOnce(&mut Self) -> Result<Value, String>,
+    ) -> Result<Value, String> {
+        if let EffectMode::Replay { events, next } = &mut self.effects {
+            let Some(event) = events.get(*next).cloned() else {
+                return Err(format!(
+                    "replay divergence: program reached effect #{next} (frame {pc}: {op}) but the recording has only {} event(s)",
+                    events.len()
+                ));
+            };
+            if event.frame != pc || event.op != op || event.input != input {
+                return Err(format!(
+                    "replay divergence at effect #{}: recording has frame {} {} input {}, program reached frame {pc} {op} input {}",
+                    event.seq,
+                    event.frame,
+                    event.op,
+                    stringify_json(&event.input).unwrap_or_default(),
+                    stringify_json(&input).unwrap_or_default()
+                ));
+            }
+            *next += 1;
+            if let Some(err) = event.output.get("error").and_then(|v| v.as_str()) {
+                return Err(err.to_string());
+            }
+            return match event.output.get("value") {
+                Some(v) => decode_effect_value(v)
+                    .map_err(|e| format!("replay divergence at effect #{}: {e}", event.seq)),
+                None => Err(format!(
+                    "replay divergence at effect #{}: recorded output has neither value nor error",
+                    event.seq
+                )),
+            };
+        }
+        let result = live(self);
+        if let EffectMode::Record(events) = &mut self.effects {
+            let output = match &result {
+                Ok(v) => JsonValue::Obj(vec![("value".to_string(), encode_effect_value(v))]),
+                Err(e) => JsonValue::Obj(vec![("error".to_string(), JsonValue::Str(e.clone()))]),
+            };
+            events.push(EffectEvent {
+                seq: events.len() as u64,
+                frame: pc,
+                op: op.to_string(),
+                input,
+                output,
+            });
+        }
+        result
+    }
+
+    /// After a replayed execution: every recorded event must have
+    /// been consumed, otherwise the program took a different path.
+    fn finish_replay(&self) -> Result<(), String> {
+        if let EffectMode::Replay { events, next } = &self.effects {
+            if *next < events.len() {
+                let event = &events[*next];
+                return Err(format!(
+                    "replay divergence: program finished after {next} effect(s) but the recording has {} (next unconsumed: #{} frame {} {})",
+                    events.len(),
+                    event.seq,
+                    event.frame,
+                    event.op
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn segment_name(&self, start: usize) -> String {
@@ -4592,23 +4746,38 @@ impl<'a> Executor<'a> {
                 }
                 Op::PrintF => {
                     let x = as_f64(get(&slots, start, f.a, pc)?, pc)?;
-                    self.out.lines.push(format!("{x}"));
-                    Value::F64(x)
+                    let line = format!("{x}");
+                    let v = self.effect(pc, "print_f", JsonValue::Str(line.clone()), |_| {
+                        Ok(Value::F64(x))
+                    })?;
+                    self.out.lines.push(line);
+                    v
                 }
                 Op::PrintI => {
                     let x = as_i64(get(&slots, start, f.a, pc)?, pc)?;
-                    self.out.lines.push(format!("{x}"));
-                    Value::I64(x)
+                    let line = format!("{x}");
+                    let v = self.effect(pc, "print_i", JsonValue::Str(line.clone()), |_| {
+                        Ok(Value::I64(x))
+                    })?;
+                    self.out.lines.push(line);
+                    v
                 }
                 Op::PrintStr => {
                     let s = as_str(get(&slots, start, f.a, pc)?, pc)?;
-                    self.out.lines.push(s.clone());
-                    Value::Str(s)
+                    let v = self.effect(pc, "print_str", JsonValue::Str(s.clone()), |_| {
+                        Ok(Value::Str(s.clone()))
+                    })?;
+                    self.out.lines.push(s);
+                    v
                 }
                 Op::PrintBool => {
                     let b = as_bool(get(&slots, start, f.a, pc)?, pc)?;
-                    self.out.lines.push(format!("{b}"));
-                    Value::Bool(b)
+                    let line = format!("{b}");
+                    let v = self.effect(pc, "print_bool", JsonValue::Str(line.clone()), |_| {
+                        Ok(Value::Bool(b))
+                    })?;
+                    self.out.lines.push(line);
+                    v
                 }
                 Op::JumpIfFalse => {
                     let cond = as_bool(get(&slots, start, f.a, pc)?, pc)?;
@@ -5043,66 +5212,100 @@ impl<'a> Executor<'a> {
                 // Stdlib: time / random / file (capability-gated by verifier;
                 // run() verifies before executing, so a missing capability
                 // is rejected before any of these can execute).
-                Op::TimeNowMs => {
+                Op::TimeNowMs => self.effect(pc, "time_now_ms", JsonValue::Null, |_| {
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_err(|_| {
                             format!("frame {pc}: system clock is before the Unix epoch")
                         })?;
-                    Value::I64(now.as_millis() as i64)
-                }
+                    Ok(Value::I64(now.as_millis() as i64))
+                })?,
                 Op::RandomSeed => {
                     let seed = as_i64(get(&slots, start, f.a, pc)?, pc)?;
+                    let v = self.effect(
+                        pc,
+                        "random_seed",
+                        encode_effect_value(&Value::I64(seed)),
+                        |exec| {
+                            exec.rng_state = seed as u64;
+                            Ok(Value::I64(seed))
+                        },
+                    )?;
+                    // Keep the generator state in sync in replay too.
                     self.rng_state = seed as u64;
-                    Value::I64(seed)
+                    v
                 }
-                Op::RandomNextI64 => Value::I64(self.next_u64() as i64),
+                Op::RandomNextI64 => {
+                    self.effect(pc, "random_next_i64", JsonValue::Null, |exec| {
+                        Ok(Value::I64(exec.next_u64() as i64))
+                    })?
+                }
                 Op::RandomRange => {
                     let bound = as_i64(get(&slots, start, f.a, pc)?, pc)?;
-                    if bound <= 0 {
-                        return Err(format!(
-                            "frame {pc}: random_range bound must be positive, got {bound}"
-                        ));
-                    }
-                    let x = self.next_u64();
-                    // Multiply-shift reduction into [0, bound).
-                    Value::I64(((x as u128 * bound as u128) >> 64) as i64)
+                    self.effect(
+                        pc,
+                        "random_range",
+                        encode_effect_value(&Value::I64(bound)),
+                        |exec| {
+                            if bound <= 0 {
+                                return Err(format!(
+                                    "frame {pc}: random_range bound must be positive, got {bound}"
+                                ));
+                            }
+                            let x = exec.next_u64();
+                            // Multiply-shift reduction into [0, bound).
+                            Ok(Value::I64(((x as u128 * bound as u128) >> 64) as i64))
+                        },
+                    )?
                 }
-                Op::RandomF64 => {
-                    let x = self.next_u64() >> 11;
-                    Value::F64(x as f64 / (1u64 << 53) as f64)
-                }
+                Op::RandomF64 => self.effect(pc, "random_f64", JsonValue::Null, |exec| {
+                    let x = exec.next_u64() >> 11;
+                    Ok(Value::F64(x as f64 / (1u64 << 53) as f64))
+                })?,
                 Op::FileReadStr => {
                     let path = as_str(get(&slots, start, f.a, pc)?, pc)?;
-                    let meta = std::fs::metadata(&path)
-                        .map_err(|e| format!("frame {pc}: file_read_str {path:?}: {e}"))?;
-                    if meta.len() > MAX_STRING_BYTES as u64 {
-                        return Err(format!(
-                            "frame {pc}: file_read_str {path:?}: file exceeds size limit"
-                        ));
-                    }
-                    let text = std::fs::read_to_string(&path)
-                        .map_err(|e| format!("frame {pc}: file_read_str {path:?}: {e}"))?;
-                    Value::Str(text)
+                    self.effect(pc, "file_read_str", JsonValue::Str(path.clone()), |_| {
+                        let meta = std::fs::metadata(&path)
+                            .map_err(|e| format!("frame {pc}: file_read_str {path:?}: {e}"))?;
+                        if meta.len() > MAX_STRING_BYTES as u64 {
+                            return Err(format!(
+                                "frame {pc}: file_read_str {path:?}: file exceeds size limit"
+                            ));
+                        }
+                        let text = std::fs::read_to_string(&path)
+                            .map_err(|e| format!("frame {pc}: file_read_str {path:?}: {e}"))?;
+                        Ok(Value::Str(text))
+                    })?
                 }
                 Op::FileWriteStr | Op::FileAppendStr => {
                     let path = as_str(get(&slots, start, f.a, pc)?, pc)?;
                     let content = as_str(get(&slots, start, f.b, pc)?, pc)?;
-                    use std::io::Write;
-                    let mut file = std::fs::OpenOptions::new()
-                        .write(true)
-                        .create(true)
-                        .truncate(f.op == Op::FileWriteStr)
-                        .append(f.op == Op::FileAppendStr)
-                        .open(&path)
-                        .map_err(|e| format!("frame {pc}: {} {path:?}: {e}", f.op.name()))?;
-                    file.write_all(content.as_bytes())
-                        .map_err(|e| format!("frame {pc}: {} {path:?}: {e}", f.op.name()))?;
-                    Value::I64(content.len() as i64)
+                    let op_name = f.op.name();
+                    let input = JsonValue::Obj(vec![
+                        ("path".to_string(), JsonValue::Str(path.clone())),
+                        ("content".to_string(), JsonValue::Str(content.clone())),
+                    ]);
+                    // Replay never touches the real file: the recorded
+                    // byte count is returned after input matching.
+                    self.effect(pc, op_name, input, |_| {
+                        use std::io::Write;
+                        let mut file = std::fs::OpenOptions::new()
+                            .write(true)
+                            .create(true)
+                            .truncate(op_name == "file_write_str")
+                            .append(op_name == "file_append_str")
+                            .open(&path)
+                            .map_err(|e| format!("frame {pc}: {op_name} {path:?}: {e}"))?;
+                        file.write_all(content.as_bytes())
+                            .map_err(|e| format!("frame {pc}: {op_name} {path:?}: {e}"))?;
+                        Ok(Value::I64(content.len() as i64))
+                    })?
                 }
                 Op::FileExists => {
                     let path = as_str(get(&slots, start, f.a, pc)?, pc)?;
-                    Value::Bool(std::path::Path::new(&path).exists())
+                    self.effect(pc, "file_exists", JsonValue::Str(path.clone()), |_| {
+                        Ok(Value::Bool(std::path::Path::new(&path).exists()))
+                    })?
                 }
                 // Phase 4 routing helpers. str_index_of returns the byte
                 // index of the first occurrence, or -1 when absent.
@@ -5285,7 +5488,16 @@ impl<'a> Executor<'a> {
                             }
                         }
                     };
-                    ffi_call(&spec, &args, pc)?
+                    let input = JsonValue::Obj(vec![
+                        ("library".to_string(), JsonValue::Str(spec.library.clone())),
+                        ("symbol".to_string(), JsonValue::Str(spec.symbol.clone())),
+                        (
+                            "args".to_string(),
+                            JsonValue::Arr(args.iter().map(encode_effect_value).collect()),
+                        ),
+                    ]);
+                    // Replay never dlopens or calls native code.
+                    self.effect(pc, f.op.name(), input, |_| ffi_call(&spec, &args, pc))?
                 }
             };
             self.out.last = Some(value.clone());
@@ -5462,6 +5674,7 @@ pub fn run(prog: &Program) -> Result<RunOutput, String> {
                     globals: prog.global_inits(),
                     debug_hook: None,
                     call_stack: Vec::new(),
+                    effects: EffectMode::Live,
                 };
                 exec.exec_segment(prog.main_entry, prog.frames.len(), &[], &[], 0)?;
                 Ok(exec.out)
@@ -5493,6 +5706,7 @@ pub fn run_with_debug_hook(prog: &Program, hook: DebugHook) -> Result<RunOutput,
                     globals: prog.global_inits(),
                     debug_hook: Some(hook),
                     call_stack: Vec::new(),
+                    effects: EffectMode::Live,
                 };
                 exec.exec_segment(prog.main_entry, prog.frames.len(), &[], &[], 0)?;
                 Ok(exec.out)
@@ -5564,6 +5778,7 @@ pub fn call_function(
                     globals: prog.global_inits(),
                     debug_hook: None,
                     call_stack: Vec::new(),
+                    effects: EffectMode::Live,
                 };
                 let value = exec
                     .exec_segment(entry, entry + len, args, &[], 0)?
@@ -5575,4 +5790,180 @@ pub fn call_function(
             .join()
             .map_err(|_| "interpreter thread panicked".to_string())?
     })
+}
+
+/// Shared engine for recorded/replayed execution (1.0.4). `target`
+/// is `(entry, len, args)`: main code or one function call. The
+/// program is verified first, exactly like `run` / `call_function`.
+fn execute_with_effects(
+    prog: &Program,
+    mode: EffectMode,
+    entry: usize,
+    len: usize,
+    args: &[Value],
+) -> RecordedRun {
+    if let Err(e) = verify(prog) {
+        return RecordedRun {
+            events: Vec::new(),
+            lines: Vec::new(),
+            last: None,
+            error: Some(e),
+        };
+    }
+    let args: Vec<Value> = args.to_vec();
+    let result = std::thread::scope(|scope| {
+        let handle = std::thread::Builder::new()
+            .name("pmd-record-replay".to_string())
+            .stack_size(256 * 1024 * 1024)
+            .spawn_scoped(scope, move || {
+                let mut exec = Executor {
+                    prog,
+                    out: RunOutput::default(),
+                    steps: 0,
+                    calls: 0,
+                    rng_state: 0,
+                    globals: prog.global_inits(),
+                    debug_hook: None,
+                    call_stack: Vec::new(),
+                    effects: mode,
+                };
+                let outcome = exec.exec_segment(entry, entry + len, &args, &[], 0);
+                let finish = exec.finish_replay();
+                let (last, mut error) = match outcome {
+                    Ok(value) => (value.or(exec.out.last.clone()), None),
+                    Err(e) => (exec.out.last.clone(), Some(e)),
+                };
+                // A divergence outranks the program's own error: the
+                // recorded error only counts when replay consumed the
+                // whole recording on the recorded path.
+                if let Err(divergence) = finish {
+                    error = Some(divergence);
+                }
+                let events = match exec.effects {
+                    EffectMode::Record(events) => events,
+                    EffectMode::Replay { events, .. } => events,
+                    EffectMode::Live => Vec::new(),
+                };
+                RecordedRun {
+                    events,
+                    lines: exec.out.lines,
+                    last,
+                    error,
+                }
+            })
+            .map_err(|e| format!("cannot spawn interpreter thread: {e}"));
+        match handle {
+            Ok(h) => h
+                .join()
+                .map_err(|_| "interpreter thread panicked".to_string()),
+            Err(e) => Err(e),
+        }
+    });
+    match result {
+        Ok(run) => run,
+        Err(e) => RecordedRun {
+            events: Vec::new(),
+            lines: Vec::new(),
+            last: None,
+            error: Some(e),
+        },
+    }
+}
+
+/// Run `main` recording every capability effect (clock, random,
+/// file read/write/exists, FFI, print) in order. The returned
+/// events plus the program fingerprint are a deterministic replay
+/// recording (see `proof::make_recording`).
+pub fn run_recorded(prog: &Program) -> RecordedRun {
+    execute_with_effects(
+        prog,
+        EffectMode::Record(Vec::new()),
+        prog.main_entry,
+        prog.frames.len() - prog.main_entry,
+        &[],
+    )
+}
+
+/// Re-run `main` feeding recorded effect outputs back instead of
+/// touching the outside world. Any path/input/output mismatch is a
+/// `replay divergence:` error; a faithfully replayed failing run
+/// returns the original program error.
+pub fn run_replay(prog: &Program, events: Vec<EffectEvent>) -> RecordedRun {
+    execute_with_effects(
+        prog,
+        EffectMode::Replay { events, next: 0 },
+        prog.main_entry,
+        prog.frames.len() - prog.main_entry,
+        &[],
+    )
+}
+
+fn call_target(prog: &Program, name: &str, args: &[Value]) -> Result<(usize, usize), String> {
+    let func = prog
+        .functions
+        .iter()
+        .find(|f| prog.function_name(f) == name)
+        .ok_or_else(|| format!("program has no function named {name}"))?;
+    if !func.captures.is_empty() {
+        return Err(format!(
+            "function {name} captures values and can only be called through a closure"
+        ));
+    }
+    if args.len() != func.params.len() {
+        return Err(format!(
+            "function {name} takes {} argument(s), got {}",
+            func.params.len(),
+            args.len()
+        ));
+    }
+    for (i, (arg, want)) in args.iter().zip(func.params.iter()).enumerate() {
+        if arg.lane() != *want {
+            return Err(format!(
+                "function {name} argument {i} must be {want}, got {}",
+                arg.lane()
+            ));
+        }
+    }
+    Ok((func.entry as usize, func.len as usize))
+}
+
+/// `call_function` with effect recording — this is how a web/Lambda
+/// handler invocation (request args in, response value out) is
+/// recorded for deterministic replay.
+pub fn call_function_recorded(prog: &Program, name: &str, args: &[Value]) -> RecordedRun {
+    match call_target(prog, name, args) {
+        Ok((entry, len)) => {
+            execute_with_effects(prog, EffectMode::Record(Vec::new()), entry, len, args)
+        }
+        Err(e) => RecordedRun {
+            events: Vec::new(),
+            lines: Vec::new(),
+            last: None,
+            error: Some(e),
+        },
+    }
+}
+
+/// `call_function` replayed from recorded effects (see `run_replay`).
+pub fn call_function_replay(
+    prog: &Program,
+    name: &str,
+    args: &[Value],
+    events: Vec<EffectEvent>,
+) -> RecordedRun {
+    match call_target(prog, name, args) {
+        Ok((entry, len)) => execute_with_effects(
+            prog,
+            EffectMode::Replay { events, next: 0 },
+            entry,
+            len,
+            args,
+        ),
+        Err(e) => RecordedRun {
+            events: Vec::new(),
+            lines: Vec::new(),
+            last: None,
+            error: Some(e),
+        },
+    }
 }

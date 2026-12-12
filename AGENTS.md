@@ -1,6 +1,6 @@
 # AGENTS.md — writing Pmd as an AI agent
 
-Pmd 1.0.3 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
+Pmd 1.0.4 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
 language designed for agent-written software. This file is the short
 operating manual for writing correct `.pds` programs. The full
 reference is `llms-full.txt`; the specification is `SPEC.md`; runnable
@@ -16,7 +16,9 @@ the hint, don't retry blindly. When a program is broken, the
 and applies the safe ones itself; before shipping, `audit` checks
 capability grants against a policy, `budget` estimates static cost,
 and `diff` compares two versions semantically (see "Analysis
-tools" below).
+tools" below). To hand a third party evidence about a program, use
+`certify`/`verify_cert`; to reproduce a run exactly, use
+`record`/`replay` (see "Proof certificates and replay" below).
 
 ## Workflow
 
@@ -82,6 +84,37 @@ CLI subcommands with `--json`, and MCP tools of the same names:
   call depth, recursive functions, loop bounds, arena memory.
   Runtime loop counts, recursion, and closure calls are reported
   as unknown, never as zero; `--strict-unknown` fails CI on them.
+
+## Proof certificates and replay (1.0.4)
+
+- **`certify` / `verify_cert`** (`pmd certify file.pds [--out FILE]`,
+  `pmd verify-cert file.pds file.pds.cert.json`) — use when someone
+  else must check what a program is allowed to do without trusting
+  you: shipping agent-written code, a CI gate, an audit trail. The
+  certificate (`pmd-proof-certificate/1` JSON) binds the semantic
+  fingerprint, declared/used capabilities, effect sites, call limits,
+  and a budget summary under a SHA-256 digest seal. `verify-cert`
+  re-verifies the program and recomputes every field — never parse
+  the certificate yourself and trust its claims; run `verify-cert`
+  (exit 1 = invalid). It is **not a cryptographic signature**: anyone
+  can certify a program that truly verifies, so a valid certificate
+  proves "this exact program verifies with exactly these capabilities
+  and limits", not "a trusted party approved it". `certify` refuses
+  programs that do not verify — fix them first (`repair`).
+- **`record` / `replay`** (`pmd record file.pds [--call FN --arg S]`,
+  `pmd replay file.pds recording.json`) — use to reproduce a run
+  exactly: debugging a clock/random/file-dependent failure, pinning a
+  web/Lambda handler invocation (`--call handle --arg ...`), or
+  regression-testing effects. `record` executes like `run` (same
+  capability trust) and writes a hash-chained recording of every
+  capability effect; `replay` re-runs feeding back the recorded
+  outputs without reading the clock/RNG, touching files, or calling
+  FFI (writes are matched and counted, not performed), and exits 1 on
+  any divergence. A diverged replay after an edit means the edit
+  changed the effect sequence or output — investigate, don't just
+  re-record. Recordings contain returned effect data (file contents,
+  FFI results): handle them as sensitive, don't commit them blindly.
+  Interpreter-only; native AOT binaries do not record/replay.
 
 ## Core syntax
 
@@ -237,8 +270,9 @@ line, and end with `; hint: ...`. MCP failures also carry a stable
 - Do verify after every edit (`check`), and run before claiming a
   program works. Do keep programs small and composable; thread JSON
   and array updates through fresh SSA names.
-- Do declare the minimum capabilities, and treat `run`/`benchmark`
-  on untrusted source like executing native code.
+- Do declare the minimum capabilities, and treat `run`/`benchmark`/
+  `record` on untrusted source like executing native code (`replay`
+  and `verify_cert` touch nothing outside).
 - Don't invent opcodes, lanes, or syntax from other languages —
   there are no variables to mutate, no `if`/`while` keywords, no
   method calls, no implicit conversions. If an opcode isn't in the

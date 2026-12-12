@@ -9,6 +9,82 @@ for the toolchain. The `.pd` binary format is versioned separately; see
 
 ## [Unreleased]
 
+## [1.0.4] - 2026-12-12
+
+Proof certificates and deterministic replay: two ways to hand someone
+evidence about a program instead of asking them to trust the issuer —
+a certificate that a program verifies with exactly these capabilities
+and limits, checked by recomputation rather than by signature, and a
+hash-chained recording of a run that replays deterministically
+without touching the outside world. Both are CLI subcommands and MCP
+tools (the MCP server grows from 12 to 16 tools). The `.pd` format
+(v1.2), the 112-opcode instruction set, and the verifier rules are
+unchanged from 1.0.3.
+
+### Added
+
+- **Proof certificate** (`pmd certify <file> [--out FILE] [--json]`,
+  MCP `certify`): issues a JSON certificate
+  (`pmd-proof-certificate/1`, default `<file>.cert.json`) for a
+  program that verifies, and refuses programs that do not. The
+  certificate binds the semantic SHA-256 fingerprint, the `.pd`
+  digest and size (`pdSha256`/`pdBytes`), frame counts, function
+  signatures (name/params/returns/captures/frames), globals and
+  arenas, capabilities declared/used/unused, every effect site
+  (frame/op/capability/detail), FFI libraries, `maxCallDepth` and
+  `callBudget`, a budget summary (estimated executed frames/calls,
+  arena bytes, unknowns), `formatVersion` 1.2,
+  `pmdVersion`/`verifierVersion`, and a `claim`, sealed with a
+  SHA-256 `digest` over the canonical JSON.
+- **Certificate checking** (`pmd verify-cert <file> <cert.json>
+  [--json]`, MCP `verify_cert`): trusts nothing from the issuer — it
+  re-verifies the program and recomputes every field independently,
+  exiting 1 if the certificate is invalid. Edited fields, forged
+  capabilities, a certificate for a different program, and raised
+  limits are all detected. Honest limit: this is **not a
+  cryptographic signature** (there is no key and no issuer identity),
+  so anyone can certify a program that truly verifies with exactly
+  those capabilities — but no certificate can be made to validate
+  for a different program, wider capabilities, higher limits, or a
+  program the verifier rejects.
+- **Deterministic replay** (`pmd record <file> [--out FILE] [--json]
+  [--call FN --arg S ...]`, `pmd replay <file> <recording.json>
+  [--json]`, MCP `record`/`replay`): `record` executes in the
+  interpreter and records every capability effect in order — clock,
+  random (seed/next/range/f64), file read/write/append/exists, FFI,
+  and print — as a `pmd-replay-recording/1` JSON recording with the
+  program fingerprint, the entry (main, or a call with arguments, so
+  web/Lambda handler invocations record via `--call`), hash-chained
+  events (seq/frame/op/input/output/chain), `finalChain`, printed
+  `lines`, `last`, `error`, and a digest seal. `replay` re-runs the
+  program feeding back the recorded outputs: it never reads the
+  clock or RNG, never touches the filesystem (writes are matched and
+  counted, not performed), and never calls FFI, exiting 1 on any
+  divergence — a different effect or input, extra/missing/reordered
+  events, different output, result, or error, or an edited recording
+  (digest and hash chain). A failing run records and replays its
+  error faithfully. Honest limits: interpreter-only (native AOT
+  binaries do not record or replay), and a recording contains the
+  data effects returned (file contents, FFI results), so it is as
+  sensitive as the data the program touched.
+- **Documentation updated in all 12 languages:** README and
+  `docs/i18n/` summaries describe proof certificates and
+  deterministic replay and the 16-tool MCP server in each language;
+  `SPEC.md` gains §17 (proof certificates and deterministic replay),
+  and `AGENTS.md`, `llms.txt`, and `llms-full.txt` teach agents when
+  to reach for each tool. Benchmark figures are unchanged and still
+  attributed to the recorded 1.0.2 run in `benchmarks/RESULTS.md`.
+
+### Changed
+
+- Test suite grown to 169 tests, including `tests/proof_replay.rs`
+  (13 tests: certificate issue/check, tamper and forgery detection,
+  record/replay round-trips, divergence detection, MCP tools, CLI
+  exit codes).
+- Release packaging rebuilt for 1.0.4: musl-static x86_64 and
+  AArch64 tarballs, the amd64 `.deb`, and `SHA256SUMS`, via
+  `scripts/package-release.sh`; `install.sh` pins 1.0.4 by default.
+
 ## [1.0.3] - 2026-12-12
 
 Agent analysis tools: four machine-readable answers about a program —
@@ -208,7 +284,8 @@ Repository: <https://github.com/PMD-Lang/pmd>.
   `LICENSE-APACHE`, and `NOTICE`. The Pmd name and logo are covered by
   `TRADEMARK.md`.
 
-[Unreleased]: https://github.com/PMD-Lang/pmd/compare/v1.0.3...HEAD
+[Unreleased]: https://github.com/PMD-Lang/pmd/compare/v1.0.4...HEAD
+[1.0.4]: https://github.com/PMD-Lang/pmd/releases/tag/v1.0.4
 [1.0.3]: https://github.com/PMD-Lang/pmd/releases/tag/v1.0.3
 [1.0.2]: https://github.com/PMD-Lang/pmd/releases/tag/v1.0.2
 [1.0.1]: https://github.com/PMD-Lang/pmd/releases/tag/v1.0.1

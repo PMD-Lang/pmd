@@ -1,6 +1,6 @@
 # Pmd — full reference for AI agents
 
-> Pmd (`.pd`) 1.0.3: a general-purpose programming language designed
+> Pmd (`.pd`) 1.0.4: a general-purpose programming language designed
 > for software written by AI agents. Fixed 16-byte (128-bit) binary
 > instruction frames in SSA form, 112 opcodes, typed lanes, declared
 > capabilities, bounded recursion, single-pass static verification,
@@ -311,6 +311,14 @@ pmd diff <a> <b> [--json] [--fail-on-diff]
 pmd budget <file> [--json] [--max-frames N] [--max-executed-frames N]
         [--max-arena-bytes N] [--max-call-depth N] [--max-call-budget N]
         [--strict-unknown]    # static budget estimate (exit 1 over budget)
+pmd certify <file> [--out FILE] [--json]
+                              # JSON proof certificate (below)
+pmd verify-cert <file> <cert.json> [--json]
+                              # independently check a certificate (exit 1)
+pmd record <file> [--out FILE] [--json] [--call FN --arg S ...]
+                              # run + record every capability effect
+pmd replay <file> <recording.json> [--json]
+                              # deterministic replay (exit 1 diverged)
 pmd debug <file>              # interactive frame debugger (stdin commands)
 pmd trace <file>              # run and print every frame as it executes
 pmd mcp                       # MCP server over stdio
@@ -323,7 +331,8 @@ Workflow: write `.pds` → `pmd check` → `pmd run` → `pmd build`
 source, the source line, and end with `; hint: ...` giving the fix.
 Broken program: `pmd repair` (below). Before shipping: `pmd audit`
 (capability policy) and `pmd budget` (static cost); to review an
-edit: `pmd diff`.
+edit: `pmd diff`. To hand over evidence: `pmd certify` +
+`pmd verify-cert`; to reproduce a run: `pmd record` + `pmd replay`.
 
 ## Agent analysis tools (1.0.3)
 
@@ -378,6 +387,50 @@ MCP tools. None executes the analyzed program.
   `--strict-unknown` fails on unknown budgeted estimates. Exit 1
   over budget. MCP: `maxFrames` etc. + `strictUnknown`.
 
+## Proof certificates and deterministic replay (1.0.4)
+
+- `certify` — `pmd certify <file> [--out FILE] [--json]` (default
+  `<file>.cert.json`) issues a `pmd-proof-certificate/1` JSON
+  certificate for a program that verifies; a program that does not
+  verify is refused. Fields: semantic SHA-256 `fingerprint` (as in
+  `diff`), `pdSha256`/`pdBytes`, `frames`/`mainFrames`, `functions`
+  (name/params/returns/captures/frames), `globals`, `arenas`,
+  `capabilitiesDeclared`/`capabilitiesUsed`/`capabilitiesUnused`,
+  `effectSites` (frame/op/capability/detail), `ffiLibraries`,
+  `maxCallDepth`, `callBudget`, a `budget` summary
+  (estimatedExecutedFrames/Calls/arenaBytes/unknowns), `formatVersion`
+  (1.2), `pmdVersion`/`verifierVersion`, a `claim`, and a `digest`
+  SHA-256 seal over the canonical JSON.
+- `verify-cert` — `pmd verify-cert <file> <cert.json> [--json]`
+  trusts nothing from the issuer: it re-verifies the program and
+  recomputes every field, exiting 1 if invalid. Edited fields, forged
+  capabilities, a different program, and raised limits are all
+  detected. **Not a cryptographic signature** (no key): anyone can
+  certify a program that truly verifies with exactly those
+  capabilities, but no certificate can be made to validate for a
+  different program, wider capabilities, higher limits, or a program
+  the verifier rejects.
+- `record` — `pmd record <file> [--out FILE] [--json] [--call FN
+  --arg S ...]` executes in the interpreter like `run` and writes a
+  `pmd-replay-recording/1` JSON recording of every capability effect
+  in order: clock, random (seed/next/range/f64), file
+  read/write/append/exists, FFI, and print. Fields: `fingerprint`,
+  `entry` (main, or call + args — record web/Lambda handlers with
+  `--call`), `events` (seq/frame/op/input/output/chain hash-chain),
+  `finalChain`, `lines`, `last`, `error`, and a `digest` seal. A run
+  that fails records its error faithfully.
+- `replay` — `pmd replay <file> <recording.json> [--json]` re-runs
+  the program feeding back recorded outputs. It never reads the
+  clock or RNG, never touches the filesystem (writes are matched and
+  counted, not performed), and never calls FFI. Exit 1 on divergence:
+  a different effect or input, extra/missing/reordered events,
+  different output/`last`/`error`, or an edited recording (digest +
+  hash chain). Interpreter-only — native AOT binaries do not record
+  or replay. Recordings contain returned effect data (file contents,
+  FFI results); treat them as sensitive.
+- MCP: `certify`, `verify_cert`, `record`, `replay` (16 tools total).
+  `record` executes like `run`; `replay` touches nothing outside.
+
 ## MCP server (`pmd mcp`)
 
 JSON-RPC 2.0 over stdio, one message per line. Methods: `initialize`,
@@ -416,7 +469,10 @@ nearest `pmd.toml`):
   code, position, and fix hint. Given a program that fails to
   assemble/verify, explains the failure instead.
 - `repair` / `audit` / `diff` / `budget` — the agent analysis tools
-  above (12 tools total); none executes the analyzed program.
+  above; none executes the analyzed program.
+- `certify` / `verify_cert` / `record` / `replay` — proof
+  certificates and deterministic replay above (16 tools total);
+  `record` executes like `run`, `replay` touches nothing outside.
 
 Resources (read-only, bundled): `pmd://spec`, `pmd://readme`,
 `pmd://opcodes`, `pmd://llms`, `pmd://llms-full`, `pmd://agents`,
@@ -426,9 +482,11 @@ file_io}`. Prompts: `write-program`, `review-program`,
 `explain-program`, `fix-program`.
 
 Security: a stdio MCP server runs with the user's privileges and the
-`run`/`benchmark` tools execute the program they are given, including
-file I/O its capabilities allow (`repair`/`audit`/`diff`/`budget` do
-not execute anything). Connect only trusted local clients.
+`run`/`benchmark`/`record` tools execute the program they are given,
+including file I/O its capabilities allow
+(`repair`/`audit`/`diff`/`budget`/`certify`/`verify_cert`/`replay` do
+not execute effects; `replay` touches nothing outside). Connect only
+trusted local clients.
 
 ## Pmd Web contract
 
@@ -706,6 +764,9 @@ cap stdio, fs_read, fs_write
   arenas 16,777,216 elements, JSON depth 128, parameters/captures 8,
   globals 128, FFI arguments 4, call depth 256, call budget
   1,000,000. JSON numbers are f64.
+- Proof certificates are digest-sealed, not cryptographic signatures
+  (no key/issuer identity). Record/replay is interpreter-only, and
+  recordings contain returned effect data — treat as sensitive.
 - There is no garbage collector to tune and no async runtime;
   concurrency is the host's (HTTP connections, Lambda invocations),
   not the language's.

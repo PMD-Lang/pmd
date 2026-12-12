@@ -451,7 +451,11 @@ fn mcp_protocol_and_tools() {
             "repair",
             "audit",
             "diff",
-            "budget"
+            "budget",
+            "certify",
+            "verify_cert",
+            "record",
+            "replay"
         ]
     );
     for tool in &tools {

@@ -1,6 +1,6 @@
 # Pmd
 
-> Pmd (`.pd`) 1.0.3 is a general-purpose programming language designed
+> Pmd (`.pd`) 1.0.4 is a general-purpose programming language designed
 > for software written by AI agents. Programs are fixed 16-byte
 > (128-bit) binary instruction frames in SSA form — 112 opcodes, typed
 > lanes, declared capabilities, bounded recursion — verified in a
@@ -14,7 +14,7 @@
 - Source: https://github.com/PMD-Lang/pmd
 - Contact: thuong@pmdlang.com
 - License: MIT OR Apache-2.0
-- Current release: Pmd 1.0.3
+- Current release: Pmd 1.0.4
 
 ## For AI agents
 
@@ -27,17 +27,26 @@
 - [SPEC.md](https://github.com/PMD-Lang/pmd/blob/main/SPEC.md):
   the complete language specification (binary format v1.2, verifier
   rules, assembler syntax, AOT, HTTP, MCP, packages, LSP, Lambda).
-- MCP server: run `pmd mcp` (stdio, JSON-RPC 2.0). Tools (12):
+- MCP server: run `pmd mcp` (stdio, JSON-RPC 2.0). Tools (16):
   `check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`,
-  `explain`, `repair`, `audit`, `diff`, `budget`. The last four are
-  agent analysis tools that never execute the program: `repair`
-  returns machine-readable patches for a broken program and applies
-  safe fixes (missing capability, unambiguous typo) until it
-  verifies; `audit` reports declared vs used capabilities and effect
-  sites with an allow/deny policy verdict; `diff` compares two
-  programs by canonical SHA-256 fingerprint (comments/renames
-  invisible) with behavior-risk flags; `budget` estimates executed
-  frames/call depth/memory against caller budgets.
+  `explain`, `repair`, `audit`, `diff`, `budget`, `certify`,
+  `verify_cert`, `record`, `replay`. The four analysis tools never
+  execute the program: `repair` returns machine-readable patches for
+  a broken program and applies safe fixes (missing capability,
+  unambiguous typo) until it verifies; `audit` reports declared vs
+  used capabilities and effect sites with an allow/deny policy
+  verdict; `diff` compares two programs by canonical SHA-256
+  fingerprint (comments/renames invisible) with behavior-risk flags;
+  `budget` estimates executed frames/call depth/memory against
+  caller budgets. The 1.0.4 proof/replay tools: `certify` issues a
+  JSON proof certificate for a verifying program and `verify_cert`
+  re-verifies + recomputes every field independently (not a
+  cryptographic signature — anyone can certify a program that truly
+  verifies, but no certificate validates for a different program,
+  wider capabilities, or higher limits); `record` executes like
+  `run`, recording every capability effect in order, and `replay`
+  re-runs from the recording without clock/RNG/files/FFI, failing on
+  any divergence.
   Resources: `pmd://spec`, `pmd://opcodes`, `pmd://llms`,
   `pmd://llms-full`, `pmd://agents`, `pmd://examples/*`.
   Prompts: `write-program`, `review-program`, `explain-program`,
@@ -108,6 +117,10 @@ pmd repair <file> [--json] [--write]   # diagnostic + patches, safe fixes applie
 pmd audit <file> [--json] [--allow a,b] [--deny a,b]  # capability policy verdict
 pmd diff <a> <b> [--json]     # semantic diff by canonical fingerprint
 pmd budget <file> [--json] [--max-executed-frames N]  # static cost estimate
+pmd certify <file> [--out FILE] [--json]  # JSON proof certificate (default <file>.cert.json)
+pmd verify-cert <file> <cert.json> [--json]  # recompute + check cert (exit 1 invalid)
+pmd record <file> [--out FILE] [--json] [--call FN --arg S ...]  # record every effect
+pmd replay <file> <recording.json> [--json]  # deterministic replay (exit 1 diverged)
 pmd debug <file>              # interactive frame debugger
 pmd trace <file>              # run, printing every frame
 pmd mcp                       # MCP server over stdio
@@ -138,3 +151,7 @@ pmd --version
   full native-code trust boundary.
 - JSON numbers are f64; strings are capped at 16 MiB; arrays at
   1,000,000 elements; call depth at 256 and call budget at 1,000,000.
+- Proof certificates are digest-sealed evidence, not cryptographic
+  signatures (no key, no issuer identity). Replay is interpreter-only,
+  and recordings contain returned effect data (file contents, FFI
+  results) — treat them as sensitive.

@@ -62,6 +62,18 @@
 //! - `budget` — static budget estimate: executed frames with
 //!   constant loops folded, call depth/calls, arena memory, and a
 //!   verdict against `max*` budgets.
+//! - `certify` — issue a proof certificate: fingerprint, .pd
+//!   SHA-256, capabilities declared/used, effect sites, limits,
+//!   verifier version, digest-sealed JSON.
+//! - `verify_cert` — independently check a certificate against a
+//!   program: re-verify and recompute every field; the issuer is
+//!   never trusted.
+//! - `record` — run recording every capability effect
+//!   (clock/random/file/FFI/print) into a hash-chained replay
+//!   recording. Executes the program, like `run`.
+//! - `replay` — deterministic replay: recorded effect outputs are
+//!   fed back (no clock/RNG/file/FFI access); divergence is
+//!   reported by effect index.
 //!
 //! Every tool result carries both human-readable `content` text and a
 //! `structuredContent` object for programmatic clients. Tool failures
@@ -71,8 +83,9 @@
 //! `crate::diagnose_error`.
 //!
 //! Security note: stdio MCP servers run with the user's privileges and
-//! the `run` / `benchmark` tools execute the program they are given
-//! (benchmark repeatedly, so side effects repeat), including any file
+//! the `run` / `benchmark` / `record` tools execute the program they
+//! are given (benchmark repeatedly, so side effects repeat; replay
+//! executes with recorded effects and touches nothing), including any file
 //! I/O its capability declarations allow. The `new` tool writes files
 //! only when an explicit `path` is given. Only connect trusted local
 //! clients, exactly as with any local MCP server. Resources are
@@ -445,6 +458,45 @@ fn tools_list() -> JsonValue {
                         ),
                     ),
                 ]),
+            ),
+            tool(
+                "certify",
+                "Issue a proof certificate for a Pmd program: canonical fingerprint, SHA-256 of the encoded .pd, frame/function counts, capabilities declared vs used vs unused, every effect site, declared call limits, static budget summary, format and verifier versions, sealed with a SHA-256 digest. The program must verify. Anyone can later check it independently with verify_cert without trusting the issuer. Does not execute the program.",
+                source_or_path_schema(),
+            ),
+            tool(
+                "verify_cert",
+                "Independently verify a proof certificate (from certify) against a Pmd program: the digest seal is checked, the program is re-verified, and every claimed field (fingerprint, .pd hash, capabilities, effect sites, limits, budget) is recomputed from the program itself. Pass `certificate` as the certificate object or its JSON text. ok/verdict is INVALID with named mismatches on any tampering or program change. Does not execute the program.",
+                program_schema(vec![(
+                    "certificate",
+                    obj(vec![
+                        ("description", text("The proof certificate object, or its JSON text.")),
+                    ]),
+                )]),
+            ),
+            tool(
+                "record",
+                "Run a Pmd program recording every capability effect in order (clock, random, file read/write/exists, FFI, print) into a hash-chained deterministic replay recording. Returns the recording document plus printed lines. Pass `call` (function name) and `args` (array of strings, or encoded {lane,value} objects) to record one handler/function invocation instead of main. Executes the program with its declared capabilities, exactly like `run`; the recording contains whatever the effects returned (file contents, FFI results), so treat it as sensitive.",
+                program_schema(vec![
+                    ("call", prop("string", "Record one call of this function instead of main.")),
+                    (
+                        "args",
+                        obj(vec![
+                            ("type", text("array")),
+                            ("description", text("Call arguments: strings (str lane) or encoded {lane, value} objects as in recordings.")),
+                        ]),
+                    ),
+                ]),
+            ),
+            tool(
+                "replay",
+                "Deterministically replay a recording (from record) against a Pmd program: seal, fingerprint, and hash chain are checked, then the program is re-executed with recorded effect outputs fed back — the clock/RNG are never read, no file is touched (writes are matched and counted, not performed), no FFI symbol is called. Pass `recording` as the recording object or its JSON text. ok/verdict is DIVERGED with the first mismatching effect named when execution takes a different path or produces different output.",
+                program_schema(vec![(
+                    "recording",
+                    obj(vec![
+                        ("description", text("The replay recording object, or its JSON text.")),
+                    ]),
+                )]),
             ),
         ]),
     )])
@@ -1206,6 +1258,139 @@ fn budget_tool(args: &JsonValue) -> JsonValue {
     tool_result(report.to_json(), human, false)
 }
 
+/// A JSON document argument (`certificate` / `recording`): the
+/// object itself, or its JSON text.
+fn document_arg(args: &JsonValue, key: &str) -> Result<JsonValue, String> {
+    match args.get(key) {
+        Some(JsonValue::Str(text)) => parse_json(text).map_err(|e| format!("`{key}`: {e}")),
+        Some(doc @ JsonValue::Obj(_)) => Ok(doc.clone()),
+        Some(_) => Err(format!("`{key}` must be a JSON object or its JSON text")),
+        None => Err(format!(
+            "pass `{key}` (the document object or its JSON text)"
+        )),
+    }
+}
+
+/// `certify`: issue a proof certificate (see `proof::certify`).
+fn certify_tool(args: &JsonValue) -> JsonValue {
+    let prog = match load_from_arguments(args) {
+        Ok(prog) => prog,
+        Err(e) => return tool_error(e),
+    };
+    match crate::proof::certify(&prog) {
+        Ok(certificate) => {
+            let human = crate::proof::certificate_human(&certificate);
+            let mut fields = vec![("ok", JsonValue::Bool(true))];
+            fields.push(("certificate", certificate));
+            tool_result(obj(fields), human, false)
+        }
+        Err(e) => tool_error(e),
+    }
+}
+
+/// `verify_cert`: independently check a certificate (see
+/// `proof::verify_certificate`). An invalid certificate is
+/// `ok: false` structured content, not a tool error.
+fn verify_cert_tool(args: &JsonValue) -> JsonValue {
+    let certificate = match document_arg(args, "certificate") {
+        Ok(doc) => doc,
+        Err(e) => return tool_error(e),
+    };
+    let prog = match load_from_arguments(args) {
+        Ok(prog) => prog,
+        Err(e) => return tool_error(e),
+    };
+    let check = crate::proof::verify_certificate(&prog, &certificate);
+    let human = check.to_human();
+    tool_result(check.to_json(), human, false)
+}
+
+/// `record`: run with effect recording (see `proof::make_recording`
+/// / `make_call_recording`). Executes the program, like `run`.
+fn record_tool(args: &JsonValue) -> JsonValue {
+    let prog = match load_from_arguments(args) {
+        Ok(prog) => prog,
+        Err(e) => return tool_error(e),
+    };
+    let call = match args.get("call") {
+        None => None,
+        Some(JsonValue::Str(name)) => Some(name.clone()),
+        Some(_) => return tool_error("record `call` must be a function name string".into()),
+    };
+    let mut call_args: Vec<crate::Value> = Vec::new();
+    if let Some(items) = args.get("args") {
+        let JsonValue::Arr(items) = items else {
+            return tool_error("record `args` must be an array".into());
+        };
+        for item in items {
+            match item {
+                JsonValue::Str(s) => call_args.push(crate::Value::Str(s.clone())),
+                encoded @ JsonValue::Obj(_) => match crate::decode_effect_value(encoded) {
+                    Ok(v) => call_args.push(v),
+                    Err(e) => return tool_error(format!("record `args`: {e}")),
+                },
+                _ => {
+                    return tool_error(
+                        "record `args` items must be strings or encoded {lane, value} objects"
+                            .into(),
+                    )
+                }
+            }
+        }
+    }
+    if call.is_none() && !call_args.is_empty() {
+        return tool_error("record `args` belongs with `call`".into());
+    }
+    let (document, run) = match &call {
+        Some(function) => crate::proof::make_call_recording(&prog, function, &call_args),
+        None => crate::proof::make_recording(&prog),
+    };
+    let human = format!(
+        "recorded {} effect(s){}",
+        run.events.len(),
+        if run.lines.is_empty() {
+            String::new()
+        } else {
+            format!("\n{}", run.lines.join("\n"))
+        }
+    );
+    tool_result(
+        obj(vec![
+            ("ok", JsonValue::Bool(run.error.is_none())),
+            ("recording", document),
+            (
+                "lines",
+                JsonValue::Arr(run.lines.iter().cloned().map(text).collect()),
+            ),
+            (
+                "error",
+                match &run.error {
+                    Some(e) => text(e.clone()),
+                    None => JsonValue::Null,
+                },
+            ),
+        ]),
+        human,
+        false,
+    )
+}
+
+/// `replay`: deterministic replay (see `proof::replay_recording`).
+/// Divergence is `ok: false` structured content, not a tool error.
+fn replay_tool(args: &JsonValue) -> JsonValue {
+    let recording = match document_arg(args, "recording") {
+        Ok(doc) => doc,
+        Err(e) => return tool_error(e),
+    };
+    let prog = match load_from_arguments(args) {
+        Ok(prog) => prog,
+        Err(e) => return tool_error(e),
+    };
+    let check = crate::proof::replay_recording(&prog, &recording);
+    let human = check.to_human();
+    tool_result(check.to_json(), human, false)
+}
+
 fn call_tool(name: &str, args: &JsonValue) -> Result<JsonValue, (i64, String)> {
     // Accept the pmd_ prefix as an alias; tools/list advertises the
     // short names.
@@ -1319,6 +1504,10 @@ fn call_tool(name: &str, args: &JsonValue) -> Result<JsonValue, (i64, String)> {
         "audit" => Ok(audit_tool(args)),
         "diff" => Ok(diff_tool(args)),
         "budget" => Ok(budget_tool(args)),
+        "certify" => Ok(certify_tool(args)),
+        "verify_cert" => Ok(verify_cert_tool(args)),
+        "record" => Ok(record_tool(args)),
+        "replay" => Ok(replay_tool(args)),
         "fmt" => {
             let source = match args.get("source") {
                 Some(JsonValue::Str(s)) => s.clone(),
@@ -1343,7 +1532,7 @@ fn call_tool(name: &str, args: &JsonValue) -> Result<JsonValue, (i64, String)> {
         other => Err((
             -32602,
             format!(
-                "unknown tool {other:?} (available: check, run, inspect, fmt, decompile, new, benchmark, explain, repair, audit, diff, budget)"
+                "unknown tool {other:?} (available: check, run, inspect, fmt, decompile, new, benchmark, explain, repair, audit, diff, budget, certify, verify_cert, record, replay)"
             ),
         )),
     }

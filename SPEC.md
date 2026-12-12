@@ -618,7 +618,7 @@ program is served static-only. `examples/web_server/` is the same
 project, checked into the repo and exercised by the test suite over
 real TCP on an ephemeral port.
 
-## 11. MCP server (Phase 5 tools, Phase 8 resources/prompts, 1.0.3 agent analysis tools)
+## 11. MCP server (Phase 5 tools, Phase 8 resources/prompts, 1.0.3 agent analysis tools, 1.0.4 proof/replay tools)
 
 `pmd mcp` serves the Model Context Protocol over stdio: JSON-RPC 2.0,
 one message per line, no external dependencies. Methods:
@@ -686,9 +686,20 @@ information as `(source line N)` plus a `; hint: ...` suffix.
 - `budget` — static budget estimate (§16) against optional
   `maxFrames` / `maxExecutedFrames` / `maxArenaBytes` /
   `maxCallDepth` / `maxCallBudget` and `strictUnknown`.
+- `certify` — issue a JSON proof certificate (§17) for a verifying
+  program; refuses programs that do not verify.
+- `verify_cert` — check a proof certificate (§17) independently:
+  re-verify the program and recompute every field.
+- `record` — execute in the interpreter like `run`, recording every
+  capability effect in order (§17); a handler invocation can be
+  recorded by naming the entry function and its arguments.
+- `replay` — deterministically replay a recording (§17) without
+  reading the clock/RNG, touching files, or calling FFI; divergence
+  is reported, not silently accepted.
 
 The four analysis tools never execute the program they analyze and
-write no files.
+write no files. The server exposes 16 tools in total. `record`
+executes like `run`; `replay` touches nothing outside.
 
 Resources (Phase 8) are bundled, read-only documents so a client can
 ground itself before writing `.pds` source; `resources/read` never
@@ -715,10 +726,12 @@ resources and at the `check`/`run` tools for verification. Missing
 required arguments and unknown prompts are `-32602` errors.
 
 Security note: a stdio MCP server runs with the user's privileges and
-the `run` / `benchmark` tools execute the program they are given
-(the `repair` / `audit` / `diff` / `budget` analysis tools do not)
-(benchmark repeatedly), including any file I/O its capability
-declarations allow; `new` writes files only for an explicit `path`.
+the `run` / `benchmark` / `record` tools execute the program they are
+given (benchmark repeatedly), including any file I/O its capability
+declarations allow; the `repair` / `audit` / `diff` / `budget`
+analysis tools and `certify` / `verify_cert` / `replay` do not
+execute effects (`replay` touches nothing outside). `new` writes
+files only for an explicit `path`.
 Connect only trusted local clients, as with any local MCP server.
 There is no HTTP/SSE transport and no sampling in this phase.
 
@@ -1047,7 +1060,108 @@ entry) and recursion by the declared limits. Budgets:
 declared limits); `--strict-unknown` fails when a budgeted estimate
 is unknown. Exit code 1 over budget.
 
-## 17. Overall status and roadmap
+## 17. Proof certificates and deterministic replay (1.0.4)
+
+Two evidence mechanisms over a verified program, implemented in
+`src/proof.rs` and exposed as CLI subcommands (`pmd certify`,
+`pmd verify-cert`, `pmd record`, `pmd replay`, each with `--json`) and
+as the MCP tools `certify`, `verify_cert`, `record`, `replay` (§11).
+The `.pd` format (v1.2), opcode set, and verifier rules are unchanged;
+neither mechanism adds opcodes or changes program semantics.
+
+### Proof certificate (`pmd certify` / `pmd verify-cert`)
+
+`pmd certify <file> [--out FILE] [--json]` verifies the program and
+issues a JSON certificate (default output `<file>.cert.json`). A
+program that does not verify is refused — no certificate is issued
+for it. The certificate format is `pmd-proof-certificate/1`:
+
+| Field | Meaning |
+| --- | --- |
+| `format` | `pmd-proof-certificate/1` |
+| `fingerprint` | canonical semantic SHA-256 fingerprint (§16) |
+| `pdSha256`, `pdBytes` | SHA-256 and byte length of the `.pd` encoding |
+| `frames`, `mainFrames` | total frames; frames in main |
+| `functions` | per function: `name`, `params`, `returns`, `captures`, `frames` |
+| `globals`, `arenas` | module globals and arena descriptors |
+| `capabilitiesDeclared` / `capabilitiesUsed` / `capabilitiesUnused` | capability sets (§16 audit) |
+| `effectSites` | every effect: `frame`, `op`, `capability`, `detail` (literal path or FFI `library:symbol` when statically known) |
+| `ffiLibraries` | shared libraries named by FFI effect sites |
+| `maxCallDepth`, `callBudget` | declared call limits |
+| `budget` | budget summary: `estimatedExecutedFrames`, `estimatedCalls`, `arenaBytes`, `unknowns` (§16) |
+| `formatVersion` | `.pd` format version (`1.2`) |
+| `pmdVersion`, `verifierVersion` | issuing toolchain / verifier version |
+| `claim` | the statement the certificate makes about the program |
+| `digest` | SHA-256 seal over the canonical JSON of the certificate |
+
+`pmd verify-cert <file> <cert.json> [--json]` checks a certificate
+**independently**: it does not trust the issuer, the claim, or the
+digest alone. It re-verifies the program and recomputes every field
+from the program itself, then compares. The exit code is 1 when the
+certificate is invalid. Detected forgeries include an edited field,
+a forged (widened or narrowed) capability set, a certificate presented
+for a different program, and raised call limits.
+
+Honest limit: a certificate is **not a cryptographic signature**.
+There is no key and no issuer identity, so anyone can issue a
+certificate for a program that truly verifies with exactly the
+capabilities and limits it states. What cannot be done is make a
+certificate validate for a different program, for wider capabilities,
+for higher limits, or for a program the verifier rejects — because
+validation recomputes everything from the program rather than
+checking a signature over the issuer's claims.
+
+### Deterministic replay (`pmd record` / `pmd replay`)
+
+`pmd record <file> [--out FILE] [--json] [--call FN --arg S ...]`
+executes the program in the interpreter — with the same capability
+trust as `pmd run` — and records **every capability effect in
+execution order**: clock reads, random (`seed`/`next`/`range`/`f64`),
+file read/write/append/exists, FFI calls, and print. The recording
+format is `pmd-replay-recording/1`:
+
+| Field | Meaning |
+| --- | --- |
+| `format` | `pmd-replay-recording/1` |
+| `fingerprint` | canonical semantic SHA-256 fingerprint of the program |
+| `entry` | `main`, or a function call with its arguments (`--call FN --arg S ...`; this is how web/Lambda handler invocations are recorded) |
+| `events` | ordered effects: `seq`, `frame`, `op`, `input`, `output`, and `chain` (see below) |
+| `finalChain` | hash-chain value after the last event |
+| `lines` | printed output lines |
+| `last` | final result value, when the entry returns one |
+| `error` | the runtime error, when the run failed |
+| `digest` | SHA-256 seal over the canonical JSON of the recording |
+
+Each event carries a `chain` value: a running SHA-256 hash chain over
+the events in order, so inserting, removing, or reordering events
+breaks every subsequent chain value and `finalChain`. The `digest`
+seal additionally covers the whole recording, so editing any field
+(including `lines`, `last`, or `error`) is detected before replay
+begins. A run that fails at run time records its error, and replaying
+it reproduces that error.
+
+`pmd replay <file> <recording.json> [--json]` re-executes the program
+in the interpreter, feeding back the recorded effect outputs instead
+of performing the effects. Replay **never reads the clock or the
+RNG, never touches the filesystem** (file writes/appends are matched
+against the recording and counted, not performed) **and never calls
+FFI**. The exit code is 1 on **divergence**, which includes: an effect
+or effect input different from the recording; extra, missing, or
+reordered events; printed output, `last`, or `error` different from
+the recording; and an edited recording (digest or hash-chain
+mismatch). A replay that exits 0 proves the program, given exactly
+the recorded effect outputs, deterministically reproduces the
+recorded run.
+
+Honest limits: record/replay is **interpreter-only** — native AOT
+binaries neither record nor replay. A recording contains the data
+effects returned (file contents read, FFI results, clock/random
+values), so it is as sensitive as the data the program touched and
+should be handled accordingly. Replay proves determinism given the
+recorded inputs; it does not prove the recorded run was the run that
+should have happened, and it does not re-check the outside world.
+
+## 18. Overall status and roadmap
 
 Phase 9 adds SIMD vector codegen, a huge-page AOT heap, release
 packaging, CI, and 12-language summary docs on top of the Phase 8
@@ -1062,10 +1176,12 @@ ways, gzip; TLS via reverse proxy), MCP server with tools +
 resources + prompts, a package manager with path/registry/git
 dependencies and a checksum lockfile, formatter + LSP with
 diagnostics/formatting/completion/hover/definition, a frame
-debugger/tracer, a Lambda custom runtime, and the 1.0.3 agent
+debugger/tracer, a Lambda custom runtime, the 1.0.3 agent
 analysis tools (repair loop, capability audit, semantic
-fingerprint/diff, budget estimate; §16). Toolchain version
-1.0.3; no external crates (git dependencies use the system git CLI;
+fingerprint/diff, budget estimate; §16), and the 1.0.4 proof
+certificates and deterministic replay (certify/verify-cert,
+record/replay; §17; MCP server at 16 tools). Toolchain version
+1.0.4; no external crates (git dependencies use the system git CLI;
 the embedded runtime blobs are built from `runtime/pmd_rt.rs` with
 rustc and committed; building Pmd itself needs only cargo).
 
@@ -1096,7 +1212,11 @@ are UTF-8 text. Packages pin exact versions only, registries are
 directories (no hosted service/auth), and functions share one
 namespace; MCP is stdio-only; the LSP has no rename/references/
 incremental sync and caches package info per session; the debugger
-is frame-level and interpreter-only; Lambda is JSON-text, 6 MiB,
+is frame-level and interpreter-only; proof certificates are
+digest-sealed evidence, not cryptographic signatures (no key or
+issuer identity), and record/replay is interpreter-only, with
+recordings containing returned effect data; Lambda is JSON-text,
+6 MiB,
 mock-verified only. There is no mutable aliasing (arrays/JSON are
 copy-on-write, captures are copies), and file access is
 capability-gated but not sandboxed to a directory. Pmd is a working
