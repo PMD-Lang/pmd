@@ -1,16 +1,22 @@
+[English](README.md) | [Tiếng Việt](README.vi.md) | [中文](README.zh.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Русский](README.ru.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [Español](README.es.md) | [Português](README.pt.md) | [Italiano](README.it.md) | [Nederlands](README.nl.md)
+
 <p align="center">
-  <img src="assets/pmd-banner-dark.png" alt="Pmd Language" width="100%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/pmd-banner-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/pmd-banner-light.svg">
+    <img alt="Pmd (.pd) — AI-Native 128-Bit Binary Programming Language" src="./assets/pmd-banner-dark.svg" width="100%">
+  </picture>
 </p>
 
 # Pmd (`.pd`) — Un langage de programmation binaire 128 bits pour agents IA
 
 **Pmd est un langage de programmation binaire conçu pour être écrit, vérifié et exécuté par des agents IA.** Les programmes sont des graphes de trames d'instructions fixes de 16 octets. Un vérificateur statique contrôle la structure, les bornes, les types, les limites d'appel et les autorisations avant toute exécution, et la forme assembleur symbolique (`.pds`) garde les programmes lisibles pour les humains comme pour les agents.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE-MIT)
-[![Version: 1.0.1](https://img.shields.io/badge/Version-1.0.1-informational.svg)](https://github.com/PMD-Lang/pmd/releases)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
+[![Version: 1.0.1](https://img.shields.io/badge/Version-1.0.1-informational.svg)](./CHANGELOG.md)
+[![Spec: 112 opcodes](https://img.shields.io/badge/Spec-112%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
-[en](README.md) · [vi](README.vi.md) · [zh](README.zh.md) · [ja](README.ja.md) · [ko](README.ko.md) · [ru](README.ru.md) · [de](README.de.md) · [fr](README.fr.md) · [es](README.es.md) · [pt](README.pt.md) · [it](README.it.md) · [nl](README.nl.md)
 
 ## Fonctionnalités
 

@@ -1,6 +1,7 @@
-Pmd Language — Clean-Room Core
+Pmd Language
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com>
 Website: https://pmdlang.com
+Repository: https://github.com/PMD-Lang/pmd
 
 This product is an original clean-room implementation. The binary format,
 opcode design, assembler syntax, specification, and source code in this
@@ -8,4 +9,8 @@ repository were designed and written for the Pmd project. It uses only
 general computer-science concepts (SSA form, fixed-size instruction
 frames, static verification, capability masks).
 
-Licensed under the MIT License; see LICENSE-MIT.
+Licensed under the MIT License or the Apache License, Version 2.0, at
+your option (MIT OR Apache-2.0); see LICENSE-MIT and LICENSE-APACHE.
+
+The Pmd name and logo are trademarks of Pham Van Thuong; see
+TRADEMARK.md. The licenses above do not grant rights to the name or logo.

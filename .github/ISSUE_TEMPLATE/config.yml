@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Pmd website & documentation
+    url: https://pmdlang.com
+    about: Language overview, specification, and guides — please check here before opening an issue.
+  - name: Installation guide (Ubuntu)
+    url: https://github.com/PMD-Lang/pmd/blob/main/INSTALL_UBUNTU.md
+    about: .deb, tarball, install.sh, and building from source.
+  - name: Email the maintainer
+    url: mailto:thuong@pmdlang.com
+    about: For security reports or anything that should not be public, email Pham Van Thuong instead of opening an issue.

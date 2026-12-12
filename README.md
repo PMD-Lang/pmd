@@ -1,238 +1,524 @@
+[English](README.md) | [Tiếng Việt](README.vi.md) | [中文](README.zh.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Русский](README.ru.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [Español](README.es.md) | [Português](README.pt.md) | [Italiano](README.it.md) | [Nederlands](README.nl.md)
+
 <p align="center">
-  <img src="assets/pmd-banner-dark.png" alt="Pmd Language" width="100%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/pmd-banner-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/pmd-banner-light.svg">
+    <img alt="Pmd (.pd) — AI-Native 128-Bit Binary Programming Language" src="./assets/pmd-banner-dark.svg" width="100%">
+  </picture>
 </p>
 
 # Pmd (`.pd`) — A 128-Bit Binary Programming Language for AI Agents
 
-**Pmd is a binary programming language designed for AI agents to write,
-verify, and run.** Programs are graphs of fixed 16-byte instruction frames.
-A static verifier checks structure, bounds, types, call limits, and
-capability grants before anything executes, and a symbolic assembler
-(`.pds`) keeps every program readable for humans and agents alike.
+**Pmd** is a general-purpose systems programming language designed for software
+written by AI agents. Instead of emitting thousands of lines of text that a
+compiler then has to parse, infer, and optimize, an AI agent emits compact
+**128-bit (16-byte) binary instructions** that already carry the operation,
+its operands, its result type, and the evidence a verifier needs to prove the
+program safe. Pmd verifies a program in a single linear pass and compiles it
+to a small standalone native binary — without LLVM and without an external
+linker.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE-MIT)
-[![Version: 1.0.1](https://img.shields.io/badge/Version-1.0.1-informational.svg)](https://github.com/PMD-Lang/pmd/releases)
+- Website: <https://pmdlang.com>
+- Source repository: <https://github.com/PMD-Lang/pmd>
+- Contact: <thuong@pmdlang.com>
+- Current release: **Pmd 1.0.1**
+- License: **MIT OR Apache-2.0**
+
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
+[![Version: 1.0.1](https://img.shields.io/badge/Version-1.0.1-informational.svg)](./CHANGELOG.md)
 [![Spec: 112 opcodes](https://img.shields.io/badge/Spec-112%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
-[en](README.md) · [vi](README.vi.md) · [zh](README.zh.md) · [ja](README.ja.md) · [ko](README.ko.md) · [ru](README.ru.md) · [de](README.de.md) · [fr](README.fr.md) · [es](README.es.md) · [pt](README.pt.md) · [it](README.it.md) · [nl](README.nl.md)
-
 ## Pmd at a Glance
 
-| | |
-| --- | --- |
-| **Format** | `.pd` v1.2 — fixed 16-byte (128-bit) instruction frames |
-| **Opcodes** | 112, fully covered by the native compiler |
-| **Verification** | Single-pass static verifier: SSA order, bounds, type lanes, signatures, recursion limits, capabilities |
-| **Execution** | Interpreter plus AOT native compiler for Linux x86_64 and AArch64 |
-| **Vector code** | SIMD code generation (SSE2 on x86_64, NEON on AArch64) |
-| **Web** | Pmd Web HTTP/1.1 server with handlers written in Pmd |
-| **Cloud** | AWS Lambda custom runtime (`pmd new --lambda`) |
-| **Tooling** | Package manager, MCP server, LSP server, formatter, frame debugger |
-| **Dependencies** | No external crates; building needs only Cargo |
-| **License** | MIT |
+| Item | Value |
+| :--- | :--- |
+| Language | Pmd |
+| Binary format | `.pd` v1.2 — fixed 16-byte (128-bit) instruction frames, magic `PMDC` |
+| Text format | `.pds` — human-readable symbolic listing, losslessly convertible to/from `.pd` |
+| Instruction set | 112 opcodes |
+| Verifier | Single-pass static verification (SSA order, bounds, type lanes, signatures, call limits, capabilities) |
+| Native backends | 2 zero-LLVM AOT backends: Linux `x86_64` and Linux `AArch64`, covering all 112 opcodes |
+| Standard library | Built-in strings, bytes, arrays, JSON, file I/O, time, randomness, and TCP networking |
+| AI tooling | `pmd mcp` — Model Context Protocol server (tools, resources, prompts); `pmd lsp` for editors |
+| Binaries | `pmd` (single binary: compiler, web server, Lambda runtime, package manager, MCP/LSP, debugger) |
+| License | MIT OR Apache-2.0 |
 
 ## Why Pmd?
 
-AI agents generate code at machine speed, but the languages they write were
-designed for human typing: free-form text, implicit effects, and errors that
-only surface at runtime. Pmd takes the opposite approach.
+Languages such as C, Go, and Rust were designed for humans typing text. When
+an AI agent writes in those languages today, it produces long text files, and
+the compiler spends seconds parsing syntax, solving ownership constraints, and
+searching for optimizations the author never stated explicitly.
 
-- **Fixed frames, no parsing ambiguity.** Every instruction is exactly
-  16 bytes. There is one canonical encoding, so agents and tools always agree
-  on what a program says.
-- **Verified before it runs.** Bounds, types, call depth, and capability
-  grants are proven statically. A program that passes verification cannot
-  read out of bounds, call beyond its budget, or touch a resource it was not
-  granted.
-- **Capabilities are explicit.** File, network, FFI, and console access are
-  declared in the program and enforced by the verifier — an agent-written
-  program carries its own permission manifest.
-- **Readable when it matters.** The `.pds` symbolic form assembles to `.pd`
-  and decompiles back, so humans can audit exactly what an agent produced.
-- **Native speed.** The AOT compiler emits static Linux executables for
-  x86_64 and AArch64, with SIMD vector code where the program is vector-shaped.
+Pmd removes that text layer from the machine-facing side of programming:
+
+1. **No text parsing on the hot path.** An agent emits 16-byte binary
+   instructions directly, or assembles a flat `.pds` listing. There is one
+   canonical encoding for every program, so agents and tools always agree on
+   what a program says — there is no macro expansion, no AST, and no
+   syntax-error class of failure.
+2. **Safety is proven before execution.** The verifier checks SSA ordering,
+   operand bounds, type-lane consistency, function signatures, call depth and
+   budget limits, loop structure, and capability grants in one forward pass.
+   A program that passes verification cannot read out of bounds, call beyond
+   its budget, or touch a resource it was not granted.
+3. **Capabilities are declared up front.** The 64-byte file header carries a
+   capability mask (`stdio`, `fs_read`, `fs_write`, `net`, `clock`,
+   `random`, `ffi`). A program with no network capability cannot open a
+   socket; a program with no filesystem capability cannot touch files. The
+   verifier rejects violations before the program ever runs, so an
+   agent-written program carries its own permission manifest.
+4. **Recursion is bounded by construction.** The header declares a maximum
+   call depth and a total call budget. Exceeding either at run time is a
+   deterministic error, never a crash or a hang.
+5. **Small, fast native output.** Verified programs compile directly to
+   standalone static Linux executables for `x86_64` and `AArch64` — no LLVM,
+   no external linker, no libc, no runtime dependency — with SIMD vector
+   code generation (SSE2 on x86_64, NEON on AArch64) where the program is
+   vector-shaped.
+6. **Humans can still inspect everything.** `pmd decompile` shows the
+   readable `.pds` listing, `pmd inspect` summarizes a module, `pmd trace`
+   prints every frame as it executes, and `pmd debug` steps through a program
+   frame by frame. Humans define the boundaries — schemas, capabilities,
+   assertions — and agents regenerate and re-verify the binary inside those
+   boundaries.
 
 ## Features
 
-- **112 opcodes** in one fixed frame format: arithmetic, control flow,
-  functions and bounded recursion, closures, module globals and constants,
-  result types with error propagation, strings, arrays, and JSON.
-- **Native AOT compiler** covering all 112 opcodes on both targets, with
-  SIMD vector code generation and static, self-contained executables.
-- **Capability-gated I/O**: console, files, time, randomness, TCP networking,
-  and C-ABI FFI, each behind an explicit grant.
-- **Pmd Web**: HTTP/1.1 server with keep-alive, chunked bodies, custom
-  handler headers, gzip, static files, and JSON APIs.
-- **AWS Lambda** custom runtime scaffolding and a local runtime-API runner.
-- **Package manager** with path, registry, and git dependencies, immutable
-  published versions, and a checksum lockfile.
-- **Agent tooling**: MCP server with tools, resources, and prompts; LSP
-  server with diagnostics, formatting, completion, hover, and definition;
-  a formatter; and a frame-level debugger with tracing.
+- **128-bit binary IR** — 112 opcodes covering scalar and vector dataflow,
+  structured control flow, functions and bounded recursion, closures with
+  captures, module globals and constants, result types with error
+  propagation, strings and bytes, copy-on-write arrays, JSON, and
+  capability-gated I/O (console, files, clock, randomness, TCP networking,
+  C-ABI FFI).
+- **Single-pass verifier** — SSA order, bounds, type lanes, function
+  signatures, call depth/budget, loop structure, and capability grants are
+  all proven statically before anything executes.
+- **Full native AOT compiler** — every one of the 112 opcodes compiles on
+  both Linux `x86_64` and `AArch64`, including strings, JSON, file and
+  network access, closures, and web handlers. Output is a static ELF64
+  executable with direct syscalls; FFI programs link dynamically through
+  `dlopen`/`dlsym` instead.
+- **SIMD vector code** — vector arithmetic and reductions compile to SSE2
+  (x86_64) or NEON (AArch64) instructions with scalar tails.
 - **Measured performance** (native vs interpreter, best of five runs,
-  startup included): recursion 29.0x, strings 10.7x, vectors 3.2x, JSON 2.8x.
+  process startup included): recursion **29.0x**, strings **10.7x**, vectors
+  **3.2x**, JSON **2.8x**. Reproduce with `benchmarks/bench.py`.
+- **Pmd Web** — `pmd new --web <dir>` scaffolds a complete website whose
+  request handler is written in Pmd itself, and `pmd serve` / `pmd dev` runs
+  it: HTTP/1.1 keep-alive, chunked bodies, custom handler headers, gzip,
+  static files, JSON APIs, and built-in `/health` + Prometheus `/metrics`.
+- **AWS Lambda runtime** — `pmd new --lambda <dir>` scaffolds a Lambda
+  custom-runtime project (bootstrap + handler) speaking the Lambda Runtime
+  API; the same native binaries run on Graviton (AArch64) and x86_64.
+- **Package manager** — path, registry, and git dependencies declared in
+  `pmd.toml`, immutable published versions, and a checksum lockfile
+  (`pmd.lock`) verified with `pmd install --locked`.
+- **Agent and editor tooling** — `pmd mcp` exposes the toolchain over the
+  Model Context Protocol (tools, resources, prompts), `pmd lsp` serves
+  editors with diagnostics, formatting, completion, hover, and
+  go-to-definition, `pmd fmt` formats `.pds` source, and `pmd debug` is a
+  frame-level debugger.
+- **No external dependencies** — the toolchain builds with Cargo alone; the
+  embedded native runtime is compiled from `runtime/pmd_rt.rs` and shipped
+  in-tree.
 
 ## Installation
 
-Pmd 1.0.1 is available from
-[GitHub Releases](https://github.com/PMD-Lang/pmd/releases) with `SHA256SUMS`
-for verification.
+> **Status:** Pmd 1.0.1 is the current stable release. Pmd is **not yet in
+> the official Ubuntu package archive** — `sudo apt install pmd` does not
+> work today. The supported routes are the `.deb` package, the release
+> tarball, the install script, or building from source with Cargo. A
+> dedicated APT repository and, longer term, inclusion in the official
+> Ubuntu archive are on the roadmap. See
+> [`INSTALL_UBUNTU.md`](./INSTALL_UBUNTU.md) for the full Ubuntu guide in
+> 12 languages.
 
 ### Ubuntu / Debian (`.deb` package)
 
-```sh
-sudo dpkg -i pmd_1.0.1_amd64.deb
+Download `pmd_1.0.1_amd64.deb` from the release page at
+<https://github.com/PMD-Lang/pmd/releases> (or from <https://pmdlang.com>),
+then install it with APT so dependencies are resolved automatically:
+
+```bash
+sudo apt install ./pmd_1.0.1_amd64.deb
 pmd --version
 ```
+
+This installs the `pmd` binary system-wide, ready to use on a workstation
+or a VPS.
 
 ### Linux tarball
 
-```sh
-tar -xzf pmd-1.0.1-linux-x86_64.tar.gz   # or pmd-1.0.1-linux-aarch64.tar.gz
+Release tarballs are published for `x86_64` and `AArch64`
+(`pmd-1.0.1-linux-x86_64.tar.gz`, `pmd-1.0.1-linux-aarch64.tar.gz`),
+together with `SHA256SUMS` for verification. The archive extracts into a
+`pmd-1.0.1-linux-x86_64/` subdirectory containing the `pmd` binary, the
+license files, and an install script:
+
+```bash
+tar -xzf pmd-1.0.1-linux-x86_64.tar.gz
 cd pmd-1.0.1-linux-x86_64
-./install.sh                            # installs to ~/.local by default
+./install.sh            # installs to ~/.local by default
 pmd --version
 ```
 
+### Install script
+
+The installer in this repository installs from a local tarball, from a
+local build, or downloads the matching release archive from GitHub
+Releases:
+
+```bash
+./install.sh                          # from this directory / tarball
+PMD_DOWNLOAD=1 ./install.sh           # download Pmd 1.0.1 from GitHub
+PMD_VERSION=1.0.1 PMD_DOWNLOAD=1 ./install.sh ~/.local
+```
+
+The script is [`install.sh`](./install.sh) in this repository; read it
+before running it, as with any installer.
+
 ### From source (Cargo)
 
-```sh
+You need a Rust toolchain (`rustc` + `cargo`). Then build from a local
+checkout:
+
+```bash
 git clone https://github.com/PMD-Lang/pmd.git
 cd pmd
 cargo build --release
 ./target/release/pmd --version
+# pmd 1.0.1
+```
+
+Building Pmd itself needs only Cargo — there are no external crates.
+Install the binary anywhere on your `PATH`, for example:
+
+```bash
+sudo install -m 0755 target/release/pmd /usr/local/bin/
 ```
 
 ## Quickstart
 
-```sh
-pmd new myapp
-pmd run examples/functions.pds
-pmd check examples/hello.pds
-pmd build examples/functions.pds --target x86_64 -o functions
-./functions
+Create, verify, and run your first Pmd project:
+
+```bash
+pmd new my-ai-pipeline
+cd my-ai-pipeline
+pmd check src/main.pds    # single-pass static verification
+pmd run src/main.pds      # verify and execute
+pmd build src/main.pds --target x86_64 -o my-ai-pipeline
+./my-ai-pipeline          # standalone native binary
 ```
 
-A first program (`examples/hello.pds`) sums the squares of arena values
-above 100 and prints the result — the same program runs identically under
-the interpreter and as a native executable on both architectures.
+The checked-in example [`examples/hello.pds`](./examples/hello.pds) sums the
+squares of arena values above `100.0`:
+
+```text
+# Sum of squares of arena values above 100.
+cap stdio
+arena a0 f64 4096 gen seq_mod 200
+%data = load_arena a0
+%limit = const_f64 100.0
+%mask = cmp_gt %data %limit
+%sq = mul_f %data %data
+%kept = select_zero %mask %sq
+%total = reduce_sum %kept
+%ok = assert_finite %total
+%out = print_f %ok
+```
+
+```bash
+pmd check examples/hello.pds
+pmd run examples/hello.pds        # prints 46167000
+pmd build examples/hello.pds --target x86_64 -o hello && ./hello
+pmd build examples/hello.pds --target aarch64 -o hello_arm
+pmd trace examples/hello.pds      # every frame, as it executes
+```
+
+The same program runs identically under the interpreter and as a native
+executable on both architectures. More examples live in
+[`examples/`](./examples/): functions and recursion, closures, strings,
+arrays, JSON, file I/O, FFI, packages, a web server, and a Lambda function.
 
 ### Web quickstart (Pmd Web)
 
-```sh
-pmd new --web myweb
-pmd serve myweb              # http://127.0.0.1:8080/
+Scaffold and run a complete website with the built-in Pmd Web framework.
+`pmd new --web <dir>` creates `src/main.pds` (the request handler, written
+in Pmd), `public/index.html`, `public/style.css`, `public/app.js`,
+`public/404.html`, `pmd.toml`, and a README:
+
+```bash
+pmd new --web my-site
+cd my-site
+pmd serve            # http://127.0.0.1:8080/  (Ctrl+C to stop)
+# pmd dev            # alias for pmd serve
 ```
 
-## Pmd Web: Server and Framework
+Open <http://127.0.0.1:8080/> in a browser, or check the JSON endpoints
+with `curl -i http://127.0.0.1:8080/health` and
+`curl -i http://127.0.0.1:8080/api/hello`.
 
-`pmd new --web` scaffolds a project whose request handler is written in Pmd
-itself, next to a static site directory. The server speaks HTTP/1.1 with
-keep-alive connections, chunked request and response bodies, custom handler
-headers, and gzip compression. Routes match exactly or by prefix; static
-files are served with correct content types; path traversal, dotfiles, and
-symlink escapes are blocked. Health and metrics endpoints are built in.
-For TLS, put a reverse proxy in front — templates for Nginx, Caddy, and
-LiteSpeed ship in `examples/tls-proxy/`.
+## Pmd Web: Web Server and Framework
+
+**Pmd Web** is the built-in web framework: an HTTP/1.1 server whose routing
+and handler logic are written in Pmd (`.pds`), scaffolded by
+`pmd new --web <dir>` and run with `pmd serve` (alias `pmd dev`). The host
+runtime owns sockets, request parsing, and static files; the handler
+program owns the routes. A minimal checked-in example lives in
+[`examples/web_server/`](./examples/web_server/).
+
+| Route | Result |
+| :--- | :--- |
+| `GET /` | `200 OK`, `public/index.html` (directory index) |
+| `GET /<file>` | `200 OK`, the file from `public/` with the correct `Content-Type` |
+| `GET /health` | `200 OK`, JSON health status with uptime |
+| `GET /metrics` | `200 OK`, Prometheus metrics (`pmd_http_requests_total`, `pmd_up 1`, …) |
+| `GET /api/hello` | `200 OK`, JSON from the Pmd handler |
+
+```bash
+pmd new --web my-site
+cd my-site
+pmd serve --port 8080
+curl -i http://127.0.0.1:8080/
+curl -i http://127.0.0.1:8080/health
+curl -i http://127.0.0.1:8080/api/hello
+```
+
+The handler contract is one function —
+`fn handle(str, str, str, str, str) -> str` receiving method, path, query,
+body, and headers, and returning `"<status>\n<content-type>\n<body>"`.
+Returning status `0` passes the request through to static files, then 404.
+Handlers can set custom response headers, ask for chunked responses, and
+match routes exactly or by prefix. The server speaks HTTP/1.1 with
+keep-alive connections, chunked request and response bodies, gzip
+compression, and thread-per-connection concurrency. Static files are
+served from the document root (`public/` by default, changeable with
+`--docroot <path>`) with the correct `Content-Type` per extension; unknown
+paths return the scaffolded `404.html` (JSON under `/api/`), `HEAD` returns
+headers without a body, unsupported methods return `405`, and
+path-traversal, dotfile, and symlink-escape attempts are blocked.
+
+**Deploying on a VPS:** copy the project to the server, install Pmd (`.deb`
+package or tarball above), and run `pmd serve` under systemd, typically
+behind Nginx, Caddy, or LiteSpeed as a reverse proxy — TLS terminates at
+the proxy, with ready-made samples in
+[`examples/tls-proxy/`](./examples/tls-proxy/). By default the server binds
+loopback only (`127.0.0.1:8080`); pass `--host 0.0.0.0` to expose it
+directly. A [`Dockerfile`](./Dockerfile) and
+[`docker-compose.yml`](./docker-compose.yml) are included for container
+deployments.
 
 ## Command-Line Interface
 
-| Command | Purpose |
-| --- | --- |
-| `pmd new <dir>` | Create a project (`--web` and `--lambda` variants) |
-| `pmd check <file>` | Verify a `.pds` or `.pd` program |
-| `pmd run <file>` | Verify and run |
-| `pmd build <file> --target pd\|x86_64\|aarch64` | Build bytecode or a native executable |
-| `pmd serve [dir]` / `pmd dev [dir]` | Run the Pmd Web HTTP server |
-| `pmd install [--locked]` | Resolve dependencies, write `pmd.lock` |
-| `pmd publish --registry <dir>` | Publish an immutable package version |
-| `pmd fmt [--check]` | Format `.pds` source |
-| `pmd debug <file>` / `pmd trace <file>` | Frame debugger and tracer |
-| `pmd mcp` / `pmd lsp` | MCP and LSP servers over stdio |
-| `pmd inspect <file>` / `pmd decompile <file.pd>` | Inspect and list programs |
+The toolchain is a single binary, `pmd`:
+
+| Command | Description |
+| :--- | :--- |
+| `pmd new <dir>` | Scaffold a new Pmd project (`pmd.toml`, `src/main.pds`) |
+| `pmd new --web <dir>` | Scaffold a Pmd Web project (handler, `public/` static files, `pmd.toml`) |
+| `pmd new --lambda <dir>` | Scaffold an AWS Lambda custom-runtime project (`bootstrap`, handler, `event.json`) |
+| `pmd check <file>` | Run the single-pass static verifier on a `.pds` or `.pd` program |
+| `pmd run <file>` | Verify and execute a program |
+| `pmd build <file> [-o out] [--target pd\|x86_64\|aarch64]` | Build `.pd` bytecode (default) or a native Linux executable |
+| `pmd serve [dir] [--port N] [--host IP] [--docroot DIR]` | Run the Pmd Web HTTP server (default `127.0.0.1:8080`) |
+| `pmd dev [dir] [...]` | Alias for `pmd serve` |
+| `pmd install [dir] [--locked]` | Resolve path/registry/git dependencies, write `pmd.lock` |
+| `pmd publish [dir] --registry <dir>` | Publish an immutable package version into a registry directory |
+| `pmd fmt [file...] [--check]` | Format `.pds` source |
+| `pmd debug <file>` | Interactive frame-level debugger |
+| `pmd trace <file>` | Run and print every frame as it executes |
+| `pmd inspect <file>` | Summarize a module: header, capabilities, functions, frames |
+| `pmd decompile <file.pd>` | Show the readable `.pds` listing of a binary `.pd` module |
+| `pmd mcp` | Model Context Protocol server over stdio (tools, resources, prompts) |
+| `pmd lsp` | Language Server Protocol server over stdio |
+| `pmd lambda-run [handler.pds]` | AWS Lambda Runtime API loop |
 | `pmd --version` | Print the toolchain version |
 
 ## Architecture
 
 ### Binary format
 
-A `.pd` file is a header, a constant pool, arena descriptors, and a sequence
-of 16-byte frames. Each frame names an opcode, its operands, and its result
-lane. Format v1.2 is current; v1.0 and v1.1 files still decode and run.
-The complete layout is specified in [SPEC.md](SPEC.md).
+A `.pd` file starts with a 64-byte header (magic `PMDC`, format version
+1.2, frame/constant/arena counts, capability mask, FNV-1a body checksum,
+function table and call-limit fields), followed by a constant pool, arena
+descriptors, a string pool, a function table, a globals table, and the
+instruction stream itself: fixed 16-byte frames across **112 opcodes**.
+Each frame names an opcode, a result type lane (`f64`, `i64`, `bool`,
+`vec<f64>`, `str`, `bytes`, arrays, `json`, `closure`, `result_i64`, …),
+flags, two source frame indices, and an immediate. The destination slot of
+a frame is its own index — the program is in SSA form. The `.pds` text
+format is a lossless, human-readable view of the same program: assemble it
+with the toolchain, or decompile any `.pd` back to `.pds` for review.
+Decoders accept format 1.0, 1.1, and 1.2; there is no breaking change for
+earlier programs. The complete layout is specified in
+[`SPEC.md`](./SPEC.md).
 
 ### Verifier
 
-Verification is a single forward pass. It proves SSA ordering, operand
-bounds, type-lane consistency, function signatures, call depth and budget
-limits, loop structure, and that every effect is covered by a declared
-capability. Programs that fail verification never execute.
+Verification is a single forward pass. It checks SSA ordering (operands
+reference earlier frames of the same segment), operand bounds, type-lane
+consistency and scalar broadcast, function signatures and argument lanes,
+closure captures, globals, call depth and budget limits, loop structure,
+and that every effect — file, network, clock, randomness, FFI, console — is
+covered by a capability declared in the header. Programs that fail
+verification never execute: `pmd run` always verifies first, and the AOT
+compiler only compiles verified frames.
 
 ### Execution and AOT backends
 
 The interpreter is the reference semantics. The AOT compiler translates the
-same verified frames to static Linux executables for x86_64 and AArch64,
-covering all 112 opcodes, including strings, JSON, file and network access,
-and web handlers. Vector operations compile to SSE2 or NEON instructions.
+same verified frames directly to native code through **two zero-LLVM
+backends**:
+
+| Target | Output | Notes |
+| :--- | :--- | :--- |
+| Linux `x86_64` | Static `ELF64` executable | SSE2 vector code, direct syscalls, no libc |
+| Linux `AArch64` | Static `ELF64` executable | NEON vector code, direct syscalls, no libc |
+
+All 112 opcodes compile on both targets, in every lane, including function
+signatures with `str`/`bytes`/`json` parameters and returns. Sixty opcodes
+use inline code generation; the remaining 52 call an embedded native
+runtime (strings, JSON, file/time/random, FFI) that is included only when
+a program needs it, so pure numeric binaries stay a few kilobytes.
+Programs using FFI are dynamic ELFs instead, resolving `dlopen`/`dlsym` at
+run time. Semantics match the interpreter: checked integer arithmetic,
+deterministic runtime errors with messages and exit code 1, seeded random
+bit-identical to the interpreter, and exact shortest-round-trip `f64`
+formatting.
 
 ### Standard library
 
-Programs draw on built-in operations for strings, arrays, JSON, files, time,
-randomness, and networking, plus the example projects in `examples/` —
-web server, Lambda, packages, registry, FFI, and more.
+Built-in operations cover the everyday surface, each behind its capability
+grant where it touches the outside world:
 
-### MCP server
+| Area | Contents |
+| :--- | :--- |
+| Strings and bytes | Length, concat, compare, slice, search, UTF-8 conversion, number formatting/parsing |
+| Arrays | Copy-on-write `arr_i64` / `arr_f64` with bounds-checked access |
+| JSON | Parse and stringify objects, arrays, strings, numbers, booleans, null; key order preserved |
+| File I/O | Read, write, append, exists (`fs_read` / `fs_write`) |
+| Time and randomness | Unix epoch milliseconds (`clock`); seeded SplitMix64 PRNG (`random`) |
+| Networking | TCP server runtime behind `net` (Pmd Web) |
+| FFI | Capability-gated C-ABI calls (`ffi`) into shared libraries |
 
-`pmd mcp` exposes the toolchain to AI agents over the Model Context
-Protocol: tools to check, run, inspect, and format programs, plus resources
-and prompts that describe the language. `pmd lsp` serves editors with
-diagnostics, formatting, completion, hover, and go-to-definition.
+Example projects in [`examples/`](./examples/) exercise each area: hello,
+functions, closures, strings, arrays, JSON, file I/O, FFI, packages, a
+registry, a web server, TLS proxy samples, and a Lambda function.
+
+### MCP server (`pmd mcp`)
+
+`pmd mcp` is a stdio JSON-RPC 2.0 Model Context Protocol server that lets
+an AI agent use the whole toolchain natively. It exposes **tools** to
+check, run, inspect, and format programs; **resources** that ground the
+agent before it writes code (`pmd://spec`, `pmd://readme`,
+`pmd://opcodes` with all 112 opcodes and their required capabilities, and
+bundled examples); and **prompts** for writing, reviewing, explaining, and
+fixing programs. Point your MCP client at the `pmd mcp` command; it waits
+on stdin, so do not run it bare in a terminal. `pmd lsp` serves editors
+with diagnostics, formatting, completion, hover, and go-to-definition.
 
 ## Documentation and Languages
 
-The full specification is [SPEC.md](SPEC.md) (English). Summaries are
-available in twelve languages under `docs/i18n/`:
-[English](docs/i18n/en.md) · [Tiếng Việt](docs/i18n/vi.md) ·
-[中文](docs/i18n/zh.md) · [日本語](docs/i18n/ja.md) ·
-[한국어](docs/i18n/ko.md) · [Русский](docs/i18n/ru.md) ·
-[Deutsch](docs/i18n/de.md) · [Français](docs/i18n/fr.md) ·
-[Español](docs/i18n/es.md) · [Português](docs/i18n/pt.md) ·
-[Italiano](docs/i18n/it.md) · [Nederlands](docs/i18n/nl.md).
-The project website is [pmdlang.com](https://pmdlang.com).
+- [Specification](./SPEC.md) — binary layout, the 112-opcode instruction
+  set, verifier rules, HTTP/Lambda contracts, and compatibility guarantees.
+- [Changelog](./CHANGELOG.md) and [roadmap](./ROADMAP.md) — what shipped
+  and what is planned.
+- [Ubuntu install guide](./INSTALL_UBUNTU.md) — `.deb`, tarball, install
+  script, and source builds, in 12 languages.
+- [Examples](./examples/) — runnable programs for every part of the
+  language, including [`examples/web_server/`](./examples/web_server/) and
+  [`examples/lambda/`](./examples/lambda/).
+- Website: <https://pmdlang.com> — specification, ISA, CLI, MCP, standard
+  library, install guide, benchmarks, cloud, and changelog in all
+  12 languages.
+
+Documentation summaries are available in the same 12 languages as this
+README, under [`docs/i18n/`](./docs/i18n/):
+[English](./docs/i18n/en.md), [Tiếng Việt](./docs/i18n/vi.md),
+[中文](./docs/i18n/zh.md), [日本語](./docs/i18n/ja.md),
+[한국어](./docs/i18n/ko.md), [Русский](./docs/i18n/ru.md),
+[Deutsch](./docs/i18n/de.md), [Français](./docs/i18n/fr.md),
+[Español](./docs/i18n/es.md), [Português](./docs/i18n/pt.md),
+[Italiano](./docs/i18n/it.md), [Nederlands](./docs/i18n/nl.md). Where a
+translation and the English text disagree, the English text is
+authoritative.
 
 ## Pmd Cloud
 
-`pmd new --lambda` generates an AWS Lambda custom runtime project: a
-bootstrap speaking the Lambda Runtime API and a handler written in Pmd that
-receives the event as JSON. The same native binaries run on Graviton
-(AArch64) and x86_64, and Pmd Web serves directly behind a reverse proxy
-for container and VM deployments. See
-[pmdlang.com/cloud](https://pmdlang.com/cloud/).
+Pmd ships with the pieces needed to run AI-generated software in the cloud:
+
+- **AWS Lambda custom runtime** — `pmd new --lambda my-fn` scaffolds a
+  Lambda function (bootstrap + handler written in Pmd) that speaks the
+  Lambda Runtime API, with the event and context delivered as JSON; see
+  [`examples/lambda/`](./examples/lambda/).
+- **Graviton / ARM64** — programs cross-compile to AArch64 with full
+  112-opcode coverage, and an `aarch64` Linux toolchain tarball is
+  published alongside the `x86_64` packages, ready for Graviton instances
+  and ARM Lambda functions.
+- **Containers** — a multi-stage [`Dockerfile`](./Dockerfile) and
+  [`docker-compose.yml`](./docker-compose.yml) run the Pmd web server as a
+  non-root container with a `/health` healthcheck, ready for ECS Fargate
+  or App Runner.
+- **Observability** — the web framework serves `GET /health` and
+  Prometheus `GET /metrics` out of the box.
+- **Program applications** — draft AWS Activate and NVIDIA Inception
+  application packs live in [`AWS_ACTIVATE.md`](./AWS_ACTIVATE.md) and
+  [`NVIDIA_INCEPTION.md`](./NVIDIA_INCEPTION.md) (with Vietnamese versions).
+
+The cloud guide is on the website at <https://pmdlang.com/cloud/>.
 
 ## Project Status and Roadmap
 
-Pmd 1.0.1 is the current stable release: language, verifier, native
-compiler, web server, package manager, and developer tools are complete
-and tested (127 tests, CI on every push). Known limits are documented
-honestly in [SPEC.md](SPEC.md).
+Pmd 1.0.1 is the current stable release: the language, verifier, native
+compiler, web framework, Lambda runtime, package manager, MCP/LSP servers,
+formatter, and debugger are complete and tested — 127 tests, with CI
+running format, clippy, the full test suite, and an AArch64 build check on
+every push. Release packages (`.deb`, `x86_64` and `AArch64` tarballs,
+`SHA256SUMS`) are published on GitHub Releases, and the official website,
+<https://pmdlang.com>, is live. Known limits are documented honestly in
+[`SPEC.md`](./SPEC.md).
 
-Roadmap:
+Planned next steps, in broad order:
 
-- Generic closure and result signatures
-- AVX2 dispatch and a freeing AOT allocator
-- Hosted package registry and version ranges
-- Built-in TLS, HTTP/2, and WebSockets
-- LSP rename, references, and incremental sync
+1. **Publish and package** — a dedicated APT repository
+   (`apt.pmdlang.com`), and eventually submission to the official Ubuntu
+   archive.
+2. **Language completion** — generic closure and result signatures, wider
+   FFI types.
+3. **Performance** — AVX2 dispatch and a freeing AOT allocator.
+4. **Ecosystem** — package version ranges, a hosted registry, MCP HTTP
+   transport, LSP rename/references/incremental sync.
+5. **Cloud depth** — Lambda streaming/binary payloads verified on real
+   AWS, built-in TLS, HTTP/2, and WebSockets.
+
+See [`ROADMAP.md`](./ROADMAP.md) for the detailed technical roadmap.
 
 ## Contributing
 
-Issues and pull requests are welcome. Please run `cargo fmt --check`,
-`cargo clippy --all-targets -- -D warnings`, and `cargo test` before
-submitting; CI runs the same checks on Ubuntu, plus an AArch64 build check.
+Contributions are welcome. Please read [`CONTRIBUTING.md`](./CONTRIBUTING.md)
+and the [`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md) first. Security issues
+should follow [`SECURITY.md`](./SECURITY.md); general support is described
+in [`SUPPORT.md`](./SUPPORT.md). Before submitting, run the same checks CI
+runs:
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
 
 ## License and Contact
 
-MIT. Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com>.
-See [LICENSE-MIT](LICENSE-MIT) and [NOTICE](NOTICE).
-Website: [pmdlang.com](https://pmdlang.com).
+Pmd is dual-licensed under either the [MIT License](./LICENSE-MIT) or the
+[Apache License, Version 2.0](./LICENSE-APACHE), at your option.
+Redistributions must preserve the attribution notice in
+[`NOTICE`](./NOTICE). The "Pmd" name and logo are governed by
+[`TRADEMARK.md`](./TRADEMARK.md); citation metadata is in
+[`CITATION.cff`](./CITATION.cff).
+
+- Website: <https://pmdlang.com>
+- Repository: <https://github.com/PMD-Lang/pmd>
+- Email: <thuong@pmdlang.com>

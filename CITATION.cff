@@ -1,0 +1,32 @@
+cff-version: 1.2.0
+message: "If you use Pmd Language in your work, please cite it using the metadata in this file."
+title: "Pmd Language"
+abstract: >-
+  Pmd is a binary programming language designed for AI agents to write,
+  verify, and run. Programs are graphs of fixed 16-byte instruction frames
+  in the .pd format, checked by a static verifier before execution. The
+  single pmd binary provides an interpreter, a native AOT compiler for
+  Linux x86_64 and AArch64 covering all 112 opcodes, Pmd Web, a package
+  manager, and agent tooling including an MCP server (pmd mcp) and an
+  LSP server.
+type: software
+authors:
+  - family-names: "Thuong"
+    given-names: "Pham Van"
+    email: "thuong@pmdlang.com"
+version: "1.0.1"
+date-released: "2026-12-12"
+url: "https://pmdlang.com"
+repository-code: "https://github.com/PMD-Lang/pmd"
+license: "MIT OR Apache-2.0"
+keywords:
+  - programming-language
+  - ai-agents
+  - binary-format
+  - static-verification
+  - compiler
+  - aot-compilation
+  - x86-64
+  - aarch64
+  - mcp
+  - web-server

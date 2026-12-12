@@ -1,0 +1,101 @@
+# Pmd Roadmap
+
+This roadmap describes where Pmd Language is today (version 1.0.1,
+released 2026-12-12) and what is planned next. It follows section 16 of
+[`SPEC.md`](SPEC.md), which remains the normative description of the
+format, opcodes, and verifier rules. Items below are intentions, not
+release commitments; ordering may change as the design settles.
+
+## Where Pmd is now
+
+Pmd 1.0.1 is a working language and toolchain core:
+
+- **Format and language.** The `.pd` binary format (version 1.2) with
+  fixed 16-byte instruction frames, a symbolic `.pds` assembler form, and
+  a single-pass static verifier covering SSA order, bounds, type lanes,
+  function signatures, recursion and call-budget limits, and capability
+  grants. The instruction set has **112 opcodes**, including closures
+  with captures, module globals and constants, `result_i64` with
+  `result_try`, strings, bytes, arrays, and JSON.
+- **Native compilation.** The AOT compiler covers all 112 opcodes on
+  Linux x86_64 and AArch64, emitting static executables (dynamic only
+  for programs using the capability-gated C-ABI FFI). Vector code uses
+  SIMD (SSE2 2-wide `f64` on x86_64, NEON 2-wide on AArch64, with scalar
+  tails), and the AOT heap is a 1 GiB bump allocator over a best-effort
+  huge-page mapping.
+- **Web and cloud.** Pmd Web serves HTTP/1.1 with keep-alive, custom
+  handler headers, chunked bodies in both directions, and gzip, with
+  TLS terminated by a reverse proxy. An AWS Lambda custom runtime is
+  scaffolded by `pmd new --lambda`.
+- **Tooling.** One `pmd` binary provides the interpreter, AOT compiler,
+  package manager (path, registry, and git dependencies with a checksum
+  lockfile), MCP server (`pmd mcp`, stdio, with tools, resources, and
+  prompts), LSP server (diagnostics, formatting, completion, hover,
+  definition), formatter, and a frame-level debugger/tracer. Building
+  Pmd itself needs only Cargo; there are no external crate dependencies.
+- **Releases.** Musl tarballs for x86_64 and AArch64, an amd64 `.deb`,
+  and `SHA256SUMS`, built by `scripts/package-release.sh`; `install.sh`
+  installs from a tarball or from GitHub Releases
+  (<https://github.com/PMD-Lang/pmd>). Documentation is available in
+  12 languages at <https://pmdlang.com>.
+
+### Known limits today
+
+These are documented honestly so users can plan around them:
+
+- Closures have the fixed signature `fn(i64) -> i64` (captures
+  themselves are fully typed); globals are `i64`/`f64`/`bool`/`str` with
+  literal initializers and reset per run or request; `result_i64` is the
+  only result type.
+- FFI takes integer/pointer-sized arguments and returns only (no floats,
+  structs, or callbacks), is a full native-code trust boundary behind
+  the `ffi` capability, and makes AOT output dynamic. AArch64 FFI
+  binaries are compile-checked in the current environment; non-FFI
+  AArch64 binaries are exercised under qemu-aarch64 when present, not
+  yet on physical ARM hardware.
+- Packed `reduce_sum` reassociates, so last bits may differ from the
+  interpreter for non-exact inputs. The AOT heap never frees.
+- Web serving, MCP, packages, the debugger, and Lambda run on the
+  interpreter/host runtime; their Pmd programs compile natively, but the
+  host loops are not AOT-compiled.
+- HTTP has no built-in TLS, no HTTP/2, WebSockets, or range requests,
+  and handler bodies are UTF-8 text.
+- Packages pin exact versions only, registries are directories (no
+  hosted service or authentication), and functions share one namespace.
+- MCP is stdio-only. The LSP has no rename, references, or incremental
+  sync, and caches package info per session. The debugger is frame-level
+  and interpreter-only. Lambda payloads are JSON text up to 6 MiB and
+  have been verified against a mock runtime API.
+- There is no mutable aliasing (arrays and JSON are copy-on-write,
+  captures are copies), and capability-gated file access is not
+  sandboxed to a directory.
+
+Pmd today is a language and toolchain core to build on, not yet a full
+replacement for a mature toolchain.
+
+## Planned next
+
+- **Richer types:** generic closure signatures and generic result types,
+  beyond today's fixed `fn(i64) -> i64` closures and `result_i64`.
+- **Native performance:** a freeing allocator for AOT programs and AVX2
+  dispatch alongside the current SSE2/NEON vector code generation.
+- **AOT-compiled web serving**, so the Pmd Web host loop itself runs as
+  native code rather than on the interpreter runtime.
+- **Packages:** version ranges instead of exact pins only, and a hosted
+  registry with authentication alongside today's directory registries.
+- **Editor support:** LSP rename and find-references, building on the
+  current diagnostics, formatting, completion, hover, and definition.
+- **MCP over HTTP**, in addition to today's stdio transport, so agents
+  can reach the Pmd MCP server over the network.
+- **Lambda:** streaming and binary payloads, and verification against
+  real AWS rather than only a mock runtime API.
+- **HTTP:** HTTP/2 and WebSockets for Pmd Web, complementing the current
+  HTTP/1.1 server.
+
+## How to influence the roadmap
+
+Open an issue at <https://github.com/PMD-Lang/pmd/issues> describing the
+problem you want solved, or see [CONTRIBUTING.md](CONTRIBUTING.md) for
+how to propose a change. Anything that would alter the binary format,
+the opcode set, or the verifier rules needs a design discussion and a
+matching `SPEC.md` update before code.

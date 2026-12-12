@@ -1,0 +1,34 @@
+# Default: auto-detect text files and normalize line endings to LF.
+* text=auto eol=lf
+
+# Source and documentation are always text with LF endings.
+*.rs text eol=lf
+*.pds text eol=lf
+*.md text eol=lf
+*.toml text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+*.sh text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.js text eol=lf
+*.txt text eol=lf
+Dockerfile text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+
+# Compiled Pmd programs and embedded runtime blobs are binary.
+*.pd binary
+*.bin binary
+
+# Images and release artifacts are binary.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.tar.gz binary
+*.tgz binary
+*.zip binary
+*.deb binary

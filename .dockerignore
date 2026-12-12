@@ -1,0 +1,27 @@
+# VCS / CI metadata
+.git
+.github
+
+# Build output and release artifacts (rebuilt inside the image)
+target
+dist
+*.deb
+*.tar.gz
+
+# Local tooling / editor files
+.pmd
+*.log
+.DS_Store
+.idea
+.vscode
+
+# Docs and site assets are not needed to build the binary
+*.md
+assets
+benchmarks
+docs
+
+# Docker files themselves
+Dockerfile
+.dockerignore
+docker-compose.yml

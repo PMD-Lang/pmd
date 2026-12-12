@@ -1,0 +1,80 @@
+name: Crash / internal compiler error (ICE)
+description: The pmd binary panicked, crashed, or reported an internal error
+title: "[ice] "
+labels: ["bug", "ice"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A crash or panic in `pmd` is always a bug — invalid programs should be
+        rejected by the verifier with a proper error, never crash the tool.
+        Please attach the exact program that triggers it if you can.
+  - type: textarea
+    id: command
+    attributes:
+      label: Command that crashed
+      description: The exact command line you ran.
+      render: shell
+      placeholder: "pmd build crash.pds"
+    validations:
+      required: true
+  - type: textarea
+    id: program
+    attributes:
+      label: Program that triggers the crash
+      description: The smallest `.pds` (or `.pd`) program that reproduces the crash. If it is large, attach it as a file or link a gist.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: backtrace
+    attributes:
+      label: Panic message / backtrace
+      description: |
+        Full output of the crash. If possible, re-run with `RUST_BACKTRACE=1`
+        and paste that output — it pinpoints the faulting code.
+      render: shell
+      placeholder: "RUST_BACKTRACE=1 pmd build crash.pds"
+    validations:
+      required: true
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Which stage crashed?
+      options:
+        - Assembler (.pds parsing)
+        - Verifier (pmd check)
+        - Interpreter (pmd run)
+        - AOT compiler — x86_64 (pmd build)
+        - AOT compiler — aarch64 (pmd build)
+        - Web server (pmd serve)
+        - Lambda runtime
+        - MCP / LSP server
+        - Package manager (pmd install / publish)
+        - Formatter / debugger / other tooling
+        - Not sure
+  - type: input
+    id: version
+    attributes:
+      label: Pmd version
+      description: Output of `pmd --version` (for example `pmd 1.0.1`).
+      placeholder: "pmd 1.0.1"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, distribution and architecture (output of `uname -a` is ideal).
+      placeholder: "Ubuntu 24.04, x86_64"
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: The crash reproduces with the program/command above on a clean run.
+          required: true
+        - label: I searched existing issues and this crash is not already reported.
+          required: true

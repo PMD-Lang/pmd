@@ -1,244 +1,514 @@
+[English](README.md) | [Tiếng Việt](README.vi.md) | [中文](README.zh.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Русский](README.ru.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [Español](README.es.md) | [Português](README.pt.md) | [Italiano](README.it.md) | [Nederlands](README.nl.md)
+
 <p align="center">
-  <img src="assets/pmd-banner-dark.png" alt="Pmd Language" width="100%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/pmd-banner-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/pmd-banner-light.svg">
+    <img alt="Pmd (.pd) — Ngôn ngữ lập trình nhị phân 128 bit cho AI agent" src="./assets/pmd-banner-dark.svg" width="100%">
+  </picture>
 </p>
 
 # Pmd (`.pd`) — Ngôn ngữ lập trình nhị phân 128 bit cho AI agent
 
-**Pmd là ngôn ngữ lập trình nhị phân được thiết kế để AI agent viết, kiểm
-chứng và chạy.** Chương trình là đồ thị các frame lệnh cố định 16 byte.
-Verifier tĩnh kiểm tra cấu trúc, giới hạn, kiểu dữ liệu, giới hạn gọi hàm và
-quyền capability trước khi chương trình chạy; assembler ký hiệu (`.pds`)
-giúp chương trình dễ đọc đối với cả con người lẫn AI agent.
+**Pmd** là ngôn ngữ lập trình hệ thống đa dụng được thiết kế cho phần mềm do
+AI agent viết. Thay vì sinh ra hàng nghìn dòng văn bản để trình biên dịch
+phải phân tích, suy luận và tối ưu lại, AI agent sinh trực tiếp các **lệnh
+nhị phân 128 bit (16 byte)** đã chứa sẵn phép toán, toán hạng, kiểu kết quả
+và bằng chứng để bộ kiểm chứng chứng minh chương trình an toàn. Pmd kiểm
+chứng chương trình trong một lượt tuyến tính duy nhất và biên dịch thành
+binary native độc lập, nhỏ gọn — không cần LLVM, không cần linker ngoài.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE-MIT)
-[![Version: 1.0.1](https://img.shields.io/badge/Version-1.0.1-informational.svg)](https://github.com/PMD-Lang/pmd/releases)
+- Website: <https://pmdlang.com>
+- Mã nguồn: <https://github.com/PMD-Lang/pmd>
+- Liên hệ: <thuong@pmdlang.com>
+- Bản phát hành hiện tại: **Pmd 1.0.1**
+- Giấy phép: **MIT OR Apache-2.0**
+
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
+[![Version: 1.0.1](https://img.shields.io/badge/Version-1.0.1-informational.svg)](./CHANGELOG.md)
 [![Spec: 112 opcodes](https://img.shields.io/badge/Spec-112%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
-[en](README.md) · [vi](README.vi.md) · [zh](README.zh.md) · [ja](README.ja.md) · [ko](README.ko.md) · [ru](README.ru.md) · [de](README.de.md) · [fr](README.fr.md) · [es](README.es.md) · [pt](README.pt.md) · [it](README.it.md) · [nl](README.nl.md)
-
 ## Pmd trong một cái nhìn
 
-| | |
-| --- | --- |
-| **Định dạng** | `.pd` v1.2 — frame lệnh cố định 16 byte (128 bit) |
-| **Opcode** | 112, được trình biên dịch native phủ đầy đủ |
-| **Kiểm chứng** | Verifier tĩnh một lượt: thứ tự SSA, giới hạn, lane kiểu, chữ ký hàm, giới hạn đệ quy, capability |
-| **Thực thi** | Interpreter và trình biên dịch AOT native cho Linux x86_64 và AArch64 |
-| **Mã vector** | Sinh mã SIMD (SSE2 trên x86_64, NEON trên AArch64) |
-| **Web** | Máy chủ HTTP/1.1 Pmd Web, handler viết bằng chính Pmd |
-| **Cloud** | Runtime tùy chỉnh cho AWS Lambda (`pmd new --lambda`) |
-| **Công cụ** | Trình quản lý gói, máy chủ MCP, máy chủ LSP, trình định dạng, debugger theo frame |
-| **Phụ thuộc** | Không dùng crate ngoài; biên dịch chỉ cần Cargo |
-| **Giấy phép** | MIT |
+| Hạng mục | Giá trị |
+| :--- | :--- |
+| Ngôn ngữ | Pmd |
+| Định dạng nhị phân | `.pd` v1.2 — frame lệnh cố định 16 byte (128 bit), magic `PMDC` |
+| Định dạng văn bản | `.pds` — bản liệt kê ký hiệu dễ đọc, chuyển đổi qua lại với `.pd` không mất thông tin |
+| Tập lệnh | 112 opcode |
+| Bộ kiểm chứng | Kiểm chứng tĩnh một lượt (thứ tự SSA, giới hạn, làn kiểu, chữ ký hàm, giới hạn gọi, capability) |
+| Backend native | 2 backend AOT không dùng LLVM: Linux `x86_64` và Linux `AArch64`, phủ đủ 112 opcode |
+| Thư viện chuẩn | Chuỗi, bytes, mảng, JSON, file, thời gian, số ngẫu nhiên và mạng TCP tích hợp sẵn |
+| Công cụ cho AI | `pmd mcp` — máy chủ Model Context Protocol (tools, resources, prompts); `pmd lsp` cho trình soạn thảo |
+| Binary | `pmd` (một binary duy nhất: trình biên dịch, web server, Lambda runtime, quản lý gói, MCP/LSP, debugger) |
+| Giấy phép | MIT OR Apache-2.0 |
 
 ## Vì sao chọn Pmd?
 
-AI agent sinh mã với tốc độ máy, nhưng các ngôn ngữ chúng viết được thiết kế
-cho việc gõ phím của con người: văn bản tự do, hiệu ứng ngầm, và lỗi chỉ lộ
-ra khi chạy. Pmd đi theo hướng ngược lại.
+Các ngôn ngữ như C, Go và Rust được thiết kế cho con người gõ văn bản. Khi
+AI agent viết bằng những ngôn ngữ đó ngày nay, nó tạo ra các file văn bản
+dài, và trình biên dịch tốn nhiều giây để phân tích cú pháp, giải ràng buộc
+sở hữu và tìm tối ưu mà tác giả chưa hề nêu rõ.
 
-- **Frame cố định, không mơ hồ khi phân tích.** Mọi lệnh đều đúng 16 byte.
-  Chỉ có một cách mã hóa chuẩn duy nhất, nên agent và công cụ luôn thống
-  nhất về nội dung chương trình.
-- **Kiểm chứng trước khi chạy.** Giới hạn, kiểu dữ liệu, độ sâu gọi hàm và
-  quyền capability được chứng minh tĩnh. Chương trình qua được kiểm chứng
-  không thể đọc ngoài giới hạn, gọi vượt ngân sách, hay chạm vào tài nguyên
-  chưa được cấp quyền.
-- **Capability rõ ràng.** Quyền truy cập file, mạng, FFI và console được
-  khai báo trong chương trình và được verifier thực thi — chương trình do
-  agent viết tự mang theo bản kê khai quyền của chính nó.
-- **Đọc được khi cần.** Dạng ký hiệu `.pds` lắp ráp thành `.pd` và dịch
-  ngược lại được, nên con người kiểm tra được chính xác những gì agent tạo ra.
-- **Tốc độ native.** Trình biên dịch AOT tạo file thực thi Linux tĩnh cho
-  x86_64 và AArch64, với mã vector SIMD ở những phần chương trình có dạng
-  vector.
+Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
+
+1. **Không phân tích văn bản trên đường nóng.** Agent sinh trực tiếp lệnh
+   nhị phân 16 byte, hoặc lắp ráp bản liệt kê `.pds` phẳng. Mỗi chương
+   trình chỉ có một cách mã hóa chuẩn duy nhất, nên agent và công cụ luôn
+   thống nhất chương trình nói gì — không mở rộng macro, không AST, không
+   còn lớp lỗi cú pháp.
+2. **An toàn được chứng minh trước khi chạy.** Bộ kiểm chứng kiểm tra thứ
+   tự SSA, giới hạn toán hạng, tính nhất quán của làn kiểu, chữ ký hàm,
+   giới hạn độ sâu và ngân sách gọi hàm, cấu trúc vòng lặp và quyền
+   capability trong một lượt duyệt xuôi. Chương trình qua được kiểm chứng
+   không thể đọc ngoài giới hạn, gọi vượt ngân sách, hay chạm vào tài
+   nguyên chưa được cấp.
+3. **Capability khai báo ngay từ đầu.** Header file 64 byte chứa mặt nạ
+   capability (`stdio`, `fs_read`, `fs_write`, `net`, `clock`, `random`,
+   `ffi`). Chương trình không có capability mạng thì không mở được socket;
+   không có capability hệ thống file thì không chạm được vào file. Bộ kiểm
+   chứng từ chối vi phạm trước khi chương trình chạy, nên chương trình do
+   agent viết tự mang theo bản khai quyền của chính nó.
+4. **Đệ quy bị chặn ngay từ cấu trúc.** Header khai báo độ sâu gọi tối đa
+   và tổng ngân sách gọi. Vượt một trong hai giới hạn khi chạy là lỗi xác
+   định, không bao giờ là crash hay treo máy.
+5. **Đầu ra native nhỏ và nhanh.** Chương trình đã kiểm chứng biên dịch
+   thẳng thành file thực thi Linux tĩnh độc lập cho `x86_64` và `AArch64`
+   — không LLVM, không linker ngoài, không libc, không phụ thuộc runtime —
+   với mã vector SIMD (SSE2 trên x86_64, NEON trên AArch64) ở những đoạn
+   chương trình có dạng vector.
+6. **Con người vẫn kiểm tra được mọi thứ.** `pmd decompile` hiện bản liệt
+   kê `.pds` dễ đọc, `pmd inspect` tóm tắt module, `pmd trace` in từng
+   frame khi chạy, và `pmd debug` bước qua chương trình từng frame. Con
+   người định ra ranh giới — schema, capability, khẳng định — và agent tái
+   sinh, tái kiểm chứng binary bên trong những ranh giới đó.
 
 ## Tính năng
 
-- **112 opcode** trong một định dạng frame cố định: số học, điều khiển
-  luồng, hàm và đệ quy có giới hạn, closure, biến toàn cục và hằng số
-  module, kiểu result với lan truyền lỗi, chuỗi, mảng và JSON.
-- **Trình biên dịch AOT native** phủ đủ 112 opcode trên cả hai kiến trúc,
-  sinh mã vector SIMD, tạo file thực thi tĩnh tự chứa.
-- **Truy cập có kiểm soát bằng capability**: console, file, thời gian,
-  số ngẫu nhiên, mạng TCP và FFI theo chuẩn C-ABI, mỗi quyền đều phải được
-  cấp rõ ràng.
-- **Pmd Web**: máy chủ HTTP/1.1 với keep-alive, body dạng chunked, header
-  handler tùy chỉnh, gzip, file tĩnh và API JSON.
-- **AWS Lambda**: tạo sẵn dự án runtime tùy chỉnh và công cụ chạy thử
-  Runtime API tại máy local.
-- **Trình quản lý gói** với dependency theo đường dẫn, registry và git,
-  phiên bản đã phát hành là bất biến, kèm lockfile checksum.
-- **Công cụ cho agent**: máy chủ MCP với tools, resources và prompts; máy
-  chủ LSP với chẩn đoán, định dạng, gợi ý, hover và nhảy tới định nghĩa;
-  trình định dạng mã nguồn; debugger theo frame kèm trace.
-- **Hiệu năng đo được** (native so với interpreter, tốt nhất trong năm lần
-  chạy, tính cả khởi động): đệ quy 29,0 lần, chuỗi 10,7 lần, vector 3,2
-  lần, JSON 2,8 lần.
+- **IR nhị phân 128 bit** — 112 opcode bao phủ luồng dữ liệu vô hướng và
+  vector, điều khiển cấu trúc, hàm và đệ quy có giới hạn, closure có
+  capture, biến toàn cục và hằng của module, kiểu result với truyền lỗi,
+  chuỗi và bytes, mảng copy-on-write, JSON, và I/O theo capability
+  (console, file, đồng hồ, ngẫu nhiên, mạng TCP, FFI C-ABI).
+- **Bộ kiểm chứng một lượt** — thứ tự SSA, giới hạn, làn kiểu, chữ ký hàm,
+  độ sâu/ngân sách gọi, cấu trúc vòng lặp và quyền capability đều được
+  chứng minh tĩnh trước khi bất cứ thứ gì chạy.
+- **Trình biên dịch AOT native đầy đủ** — cả 112 opcode đều biên dịch được
+  trên Linux `x86_64` lẫn `AArch64`, gồm chuỗi, JSON, truy cập file và
+  mạng, closure và handler web. Đầu ra là file thực thi ELF64 tĩnh gọi
+  syscall trực tiếp; chương trình dùng FFI thì liên kết động qua
+  `dlopen`/`dlsym`.
+- **Mã vector SIMD** — phép toán và rút gọn vector biên dịch thành lệnh
+  SSE2 (x86_64) hoặc NEON (AArch64) với phần đuôi vô hướng.
+- **Hiệu năng đo thật** (native so với interpreter, tốt nhất trong năm lần
+  chạy, tính cả khởi động tiến trình): đệ quy **29,0x**, chuỗi **10,7x**,
+  vector **3,2x**, JSON **2,8x**. Tái tạo bằng `benchmarks/bench.py`.
+- **Pmd Web** — `pmd new --web <dir>` tạo sẵn một website hoàn chỉnh mà
+  handler xử lý yêu cầu viết bằng chính Pmd, và `pmd serve` / `pmd dev`
+  chạy nó: HTTP/1.1 keep-alive, body chunked, header tùy chỉnh từ handler,
+  gzip, file tĩnh, JSON API, cùng `/health` và `/metrics` Prometheus tích
+  hợp sẵn.
+- **Runtime AWS Lambda** — `pmd new --lambda <dir>` tạo sẵn dự án Lambda
+  custom runtime (bootstrap + handler) nói chuyện với Lambda Runtime API;
+  cùng binary native chạy trên Graviton (AArch64) và x86_64.
+- **Quản lý gói** — phụ thuộc dạng path, registry và git khai báo trong
+  `pmd.toml`, phiên bản đã xuất bản là bất biến, và lockfile checksum
+  (`pmd.lock`) được kiểm tra bằng `pmd install --locked`.
+- **Công cụ cho agent và trình soạn thảo** — `pmd mcp` mở toolchain qua
+  Model Context Protocol (tools, resources, prompts), `pmd lsp` phục vụ
+  trình soạn thảo với chẩn đoán, định dạng, hoàn thành, hover và nhảy tới
+  định nghĩa, `pmd fmt` định dạng mã `.pds`, và `pmd debug` là debugger
+  theo từng frame.
+- **Không phụ thuộc ngoài** — toolchain chỉ cần Cargo để build; runtime
+  native nhúng được biên dịch từ `runtime/pmd_rt.rs` và đi kèm trong repo.
 
 ## Cài đặt
 
-Pmd 1.0.1 có tại
-[GitHub Releases](https://github.com/PMD-Lang/pmd/releases) kèm `SHA256SUMS`
-để kiểm chứng.
+> **Trạng thái:** Pmd 1.0.1 là bản phát hành ổn định hiện tại. Pmd **chưa
+> có trong kho gói Ubuntu chính thức** — `sudo apt install pmd` hiện chưa
+> dùng được. Các đường hỗ trợ là gói `.deb`, tarball phát hành, script cài
+> đặt, hoặc build từ mã nguồn bằng Cargo. Kho APT riêng và, dài hạn, đưa
+> vào kho Ubuntu chính thức nằm trong lộ trình. Xem
+> [`INSTALL_UBUNTU.vi.md`](./INSTALL_UBUNTU.vi.md) để đọc hướng dẫn Ubuntu
+> đầy đủ bằng 12 ngôn ngữ.
 
 ### Ubuntu / Debian (gói `.deb`)
 
-```sh
-sudo dpkg -i pmd_1.0.1_amd64.deb
+Tải `pmd_1.0.1_amd64.deb` từ trang phát hành tại
+<https://github.com/PMD-Lang/pmd/releases> (hoặc từ <https://pmdlang.com>),
+rồi cài bằng APT để phụ thuộc được xử lý tự động:
+
+```bash
+sudo apt install ./pmd_1.0.1_amd64.deb
 pmd --version
 ```
+
+Lệnh này cài binary `pmd` cho toàn hệ thống, sẵn sàng dùng trên máy làm
+việc hoặc VPS.
 
 ### Tarball Linux
 
-```sh
-tar -xzf pmd-1.0.1-linux-x86_64.tar.gz   # hoặc pmd-1.0.1-linux-aarch64.tar.gz
+Tarball phát hành có cho `x86_64` và `AArch64`
+(`pmd-1.0.1-linux-x86_64.tar.gz`, `pmd-1.0.1-linux-aarch64.tar.gz`), kèm
+`SHA256SUMS` để kiểm tra. Archive giải nén thành thư mục con
+`pmd-1.0.1-linux-x86_64/` chứa binary `pmd`, các file giấy phép và script
+cài đặt:
+
+```bash
+tar -xzf pmd-1.0.1-linux-x86_64.tar.gz
 cd pmd-1.0.1-linux-x86_64
-./install.sh                            # mặc định cài vào ~/.local
+./install.sh            # mặc định cài vào ~/.local
 pmd --version
 ```
 
+### Script cài đặt
+
+Script cài đặt trong repo này cài từ tarball local, từ bản build local,
+hoặc tải archive phát hành phù hợp từ GitHub Releases:
+
+```bash
+./install.sh                          # từ thư mục này / tarball
+PMD_DOWNLOAD=1 ./install.sh           # tải Pmd 1.0.1 từ GitHub
+PMD_VERSION=1.0.1 PMD_DOWNLOAD=1 ./install.sh ~/.local
+```
+
+Script nằm ở [`install.sh`](./install.sh) trong repo; hãy đọc trước khi
+chạy, như với mọi trình cài đặt.
+
 ### Từ mã nguồn (Cargo)
 
-```sh
+Bạn cần toolchain Rust (`rustc` + `cargo`). Sau đó build từ bản checkout
+local:
+
+```bash
 git clone https://github.com/PMD-Lang/pmd.git
 cd pmd
 cargo build --release
 ./target/release/pmd --version
+# pmd 1.0.1
 ```
 
-## Chạy thử
+Build chính Pmd chỉ cần Cargo — không có crate ngoài nào. Cài binary vào
+bất cứ đâu trên `PATH`, ví dụ:
 
-```sh
-pmd new myapp
-pmd run examples/functions.pds
+```bash
+sudo install -m 0755 target/release/pmd /usr/local/bin/
+```
+
+## Bắt đầu nhanh
+
+Tạo, kiểm chứng và chạy dự án Pmd đầu tiên của bạn:
+
+```bash
+pmd new my-ai-pipeline
+cd my-ai-pipeline
+pmd check src/main.pds    # kiểm chứng tĩnh một lượt
+pmd run src/main.pds      # kiểm chứng và chạy
+pmd build src/main.pds --target x86_64 -o my-ai-pipeline
+./my-ai-pipeline          # binary native độc lập
+```
+
+Ví dụ có sẵn [`examples/hello.pds`](./examples/hello.pds) tính tổng bình
+phương các giá trị arena lớn hơn `100.0`:
+
+```text
+# Tổng bình phương các giá trị arena lớn hơn 100.
+cap stdio
+arena a0 f64 4096 gen seq_mod 200
+%data = load_arena a0
+%limit = const_f64 100.0
+%mask = cmp_gt %data %limit
+%sq = mul_f %data %data
+%kept = select_zero %mask %sq
+%total = reduce_sum %kept
+%ok = assert_finite %total
+%out = print_f %ok
+```
+
+```bash
 pmd check examples/hello.pds
-pmd build examples/functions.pds --target x86_64 -o functions
-./functions
+pmd run examples/hello.pds        # in ra 46167000
+pmd build examples/hello.pds --target x86_64 -o hello && ./hello
+pmd build examples/hello.pds --target aarch64 -o hello_arm
+pmd trace examples/hello.pds      # từng frame, khi nó chạy
 ```
 
-Chương trình đầu tiên (`examples/hello.pds`) tính tổng bình phương các giá
-trị arena lớn hơn 100 và in kết quả — cùng một chương trình chạy giống hệt
-nhau dưới interpreter và dưới dạng file thực thi native trên cả hai kiến
-trúc.
+Cùng một chương trình chạy giống hệt nhau dưới interpreter và dưới dạng
+file thực thi native trên cả hai kiến trúc. Thêm ví dụ nằm trong
+[`examples/`](./examples/): hàm và đệ quy, closure, chuỗi, mảng, JSON,
+file I/O, FFI, gói, web server và một hàm Lambda.
 
-### Chạy thử web (Pmd Web)
+### Bắt đầu nhanh với web (Pmd Web)
 
-```sh
-pmd new --web myweb
-pmd serve myweb              # http://127.0.0.1:8080/
+Tạo và chạy một website hoàn chỉnh với framework Pmd Web tích hợp sẵn.
+`pmd new --web <dir>` tạo `src/main.pds` (handler xử lý yêu cầu, viết bằng
+Pmd), `public/index.html`, `public/style.css`, `public/app.js`,
+`public/404.html`, `pmd.toml` và một README:
+
+```bash
+pmd new --web my-site
+cd my-site
+pmd serve            # http://127.0.0.1:8080/  (Ctrl+C để dừng)
+# pmd dev            # bí danh của pmd serve
 ```
 
-## Pmd Web: máy chủ và framework
+Mở <http://127.0.0.1:8080/> trong trình duyệt, hoặc kiểm tra các endpoint
+JSON bằng `curl -i http://127.0.0.1:8080/health` và
+`curl -i http://127.0.0.1:8080/api/hello`.
 
-`pmd new --web` tạo dự án mà handler xử lý yêu cầu được viết bằng chính
-Pmd, bên cạnh thư mục trang tĩnh. Máy chủ nói HTTP/1.1 với kết nối
-keep-alive, body yêu cầu và phản hồi dạng chunked, header handler tùy chỉnh
-và nén gzip. Route khớp chính xác hoặc theo tiền tố; file tĩnh được phục vụ
-với kiểu nội dung đúng; tấn công duyệt thư mục, file ẩn và thoát qua symlink
-đều bị chặn. Endpoint kiểm tra sức khỏe và số liệu có sẵn. Để dùng TLS, đặt
-một reverse proxy phía trước — mẫu cấu hình cho Nginx, Caddy và LiteSpeed
-có trong `examples/tls-proxy/`.
+## Pmd Web: Web server và framework
+
+**Pmd Web** là framework web tích hợp sẵn: một máy chủ HTTP/1.1 mà logic
+định tuyến và handler viết bằng Pmd (`.pds`), được tạo sẵn bằng
+`pmd new --web <dir>` và chạy bằng `pmd serve` (bí danh `pmd dev`). Runtime
+chủ sở hữu socket, phân tích yêu cầu và file tĩnh; chương trình handler sở
+hữu các route. Một ví dụ tối thiểu có sẵn nằm trong
+[`examples/web_server/`](./examples/web_server/).
+
+| Route | Kết quả |
+| :--- | :--- |
+| `GET /` | `200 OK`, `public/index.html` (trang chỉ mục thư mục) |
+| `GET /<file>` | `200 OK`, file từ `public/` với `Content-Type` đúng |
+| `GET /health` | `200 OK`, trạng thái sức khỏe JSON kèm thời gian hoạt động |
+| `GET /metrics` | `200 OK`, chỉ số Prometheus (`pmd_http_requests_total`, `pmd_up 1`, …) |
+| `GET /api/hello` | `200 OK`, JSON từ handler Pmd |
+
+```bash
+pmd new --web my-site
+cd my-site
+pmd serve --port 8080
+curl -i http://127.0.0.1:8080/
+curl -i http://127.0.0.1:8080/health
+curl -i http://127.0.0.1:8080/api/hello
+```
+
+Hợp đồng handler là một hàm duy nhất —
+`fn handle(str, str, str, str, str) -> str` nhận method, path, query, body
+và headers, và trả về `"<status>\n<content-type>\n<body>"`. Trả status `0`
+nghĩa là chuyển tiếp yêu cầu sang file tĩnh, rồi 404. Handler đặt được
+header phản hồi tùy chỉnh, yêu cầu phản hồi chunked, và khớp route chính
+xác hoặc theo tiền tố. Máy chủ nói HTTP/1.1 với kết nối keep-alive, body
+yêu cầu và phản hồi chunked, nén gzip, và đồng thời theo từng kết nối.
+File tĩnh được phục vụ từ thư mục gốc tài liệu (`public/` mặc định, đổi
+bằng `--docroot <path>`) với `Content-Type` đúng theo đuôi file; đường dẫn
+không tồn tại trả `404.html` đã tạo sẵn (JSON dưới `/api/`), `HEAD` trả
+header không body, method không hỗ trợ trả `405`, và các nỗ lực vượt thư
+mục, dotfile, thoát qua symlink đều bị chặn.
+
+**Triển khai trên VPS:** sao chép dự án lên máy chủ, cài Pmd (gói `.deb`
+hoặc tarball ở trên), và chạy `pmd serve` dưới systemd, thường đứng sau
+Nginx, Caddy hoặc LiteSpeed làm reverse proxy — TLS kết thúc ở proxy, với
+mẫu sẵn trong [`examples/tls-proxy/`](./examples/tls-proxy/). Mặc định máy
+chủ chỉ bind loopback (`127.0.0.1:8080`); truyền `--host 0.0.0.0` để mở ra
+trực tiếp. [`Dockerfile`](./Dockerfile) và
+[`docker-compose.yml`](./docker-compose.yml) đi kèm cho triển khai
+container.
 
 ## Giao diện dòng lệnh
 
-| Lệnh | Mục đích |
-| --- | --- |
-| `pmd new <dir>` | Tạo dự án (biến thể `--web` và `--lambda`) |
-| `pmd check <file>` | Kiểm chứng chương trình `.pds` hoặc `.pd` |
-| `pmd run <file>` | Kiểm chứng và chạy |
-| `pmd build <file> --target pd\|x86_64\|aarch64` | Biên dịch bytecode hoặc file thực thi native |
-| `pmd serve [dir]` / `pmd dev [dir]` | Chạy máy chủ HTTP Pmd Web |
-| `pmd install [--locked]` | Giải quyết dependency, ghi `pmd.lock` |
-| `pmd publish --registry <dir>` | Phát hành phiên bản gói bất biến |
-| `pmd fmt [--check]` | Định dạng mã nguồn `.pds` |
-| `pmd debug <file>` / `pmd trace <file>` | Debugger và trace theo frame |
-| `pmd mcp` / `pmd lsp` | Máy chủ MCP và LSP qua stdio |
-| `pmd inspect <file>` / `pmd decompile <file.pd>` | Xem thông tin và liệt kê chương trình |
+Toolchain là một binary duy nhất, `pmd`:
+
+| Lệnh | Mô tả |
+| :--- | :--- |
+| `pmd new <dir>` | Tạo dự án Pmd mới (`pmd.toml`, `src/main.pds`) |
+| `pmd new --web <dir>` | Tạo dự án Pmd Web (handler, file tĩnh `public/`, `pmd.toml`) |
+| `pmd new --lambda <dir>` | Tạo dự án AWS Lambda custom runtime (`bootstrap`, handler, `event.json`) |
+| `pmd check <file>` | Chạy bộ kiểm chứng tĩnh một lượt trên chương trình `.pds` hoặc `.pd` |
+| `pmd run <file>` | Kiểm chứng và chạy một chương trình |
+| `pmd build <file> [-o out] [--target pd\|x86_64\|aarch64]` | Build bytecode `.pd` (mặc định) hoặc file thực thi Linux native |
+| `pmd serve [dir] [--port N] [--host IP] [--docroot DIR]` | Chạy máy chủ HTTP Pmd Web (mặc định `127.0.0.1:8080`) |
+| `pmd dev [dir] [...]` | Bí danh của `pmd serve` |
+| `pmd install [dir] [--locked]` | Giải quyết phụ thuộc path/registry/git, ghi `pmd.lock` |
+| `pmd publish [dir] --registry <dir>` | Xuất bản một phiên bản gói bất biến vào thư mục registry |
+| `pmd fmt [file...] [--check]` | Định dạng mã nguồn `.pds` |
+| `pmd debug <file>` | Debugger tương tác theo từng frame |
+| `pmd trace <file>` | Chạy và in từng frame khi nó thực thi |
+| `pmd inspect <file>` | Tóm tắt module: header, capability, hàm, frame |
+| `pmd decompile <file.pd>` | Hiện bản liệt kê `.pds` dễ đọc của module nhị phân `.pd` |
+| `pmd mcp` | Máy chủ Model Context Protocol qua stdio (tools, resources, prompts) |
+| `pmd lsp` | Máy chủ Language Server Protocol qua stdio |
+| `pmd lambda-run [handler.pds]` | Vòng lặp AWS Lambda Runtime API |
 | `pmd --version` | In phiên bản toolchain |
 
 ## Kiến trúc
 
 ### Định dạng nhị phân
 
-File `.pd` gồm phần đầu, bể hằng số, mô tả arena và dãy frame 16 byte. Mỗi
-frame nêu opcode, toán hạng và lane kết quả. Định dạng v1.2 là bản hiện tại;
-file v1.0 và v1.1 vẫn đọc và chạy được. Bố cục đầy đủ được đặc tả trong
-[SPEC.md](SPEC.md).
+File `.pd` bắt đầu bằng header 64 byte (magic `PMDC`, phiên bản định dạng
+1.2, số lượng frame/hằng/arena, mặt nạ capability, checksum FNV-1a của
+body, các trường bảng hàm và giới hạn gọi), tiếp theo là bể hằng, mô tả
+arena, bể chuỗi, bảng hàm, bảng biến toàn cục, và chính dòng lệnh: các
+frame cố định 16 byte trên **112 opcode**. Mỗi frame nêu một opcode, một
+làn kiểu kết quả (`f64`, `i64`, `bool`, `vec<f64>`, `str`, `bytes`, mảng,
+`json`, `closure`, `result_i64`, …), cờ, hai chỉ số frame nguồn, và một
+giá trị tức thời. Ô đích của một frame là chính chỉ số của nó — chương
+trình ở dạng SSA. Định dạng văn bản `.pds` là hình ảnh dễ đọc, không mất
+thông tin của cùng chương trình: lắp ráp nó bằng toolchain, hoặc dịch
+ngược bất kỳ `.pd` nào về `.pds` để xem xét. Bộ giải mã chấp nhận định
+dạng 1.0, 1.1 và 1.2; không có thay đổi phá vỡ với chương trình cũ hơn.
+Bố cục đầy đủ được đặc tả trong [`SPEC.md`](./SPEC.md).
 
-### Verifier
+### Bộ kiểm chứng
 
-Kiểm chứng là một lượt duyệt tiến duy nhất. Nó chứng minh thứ tự SSA, giới
-hạn toán hạng, tính nhất quán của lane kiểu, chữ ký hàm, giới hạn độ sâu và
-ngân sách gọi hàm, cấu trúc vòng lặp, và mọi hiệu ứng đều được một
-capability đã khai báo bao phủ. Chương trình không qua kiểm chứng sẽ không
-bao giờ được thực thi.
+Kiểm chứng là một lượt duyệt xuôi duy nhất. Nó kiểm tra thứ tự SSA (toán
+hạng tham chiếu frame trước đó của cùng đoạn), giới hạn toán hạng, tính
+nhất quán của làn kiểu và phát tán vô hướng, chữ ký hàm và làn đối số,
+capture của closure, biến toàn cục, giới hạn độ sâu và ngân sách gọi, cấu
+trúc vòng lặp, và rằng mọi hiệu ứng — file, mạng, đồng hồ, ngẫu nhiên, FFI,
+console — đều được bao phủ bởi một capability khai báo trong header.
+Chương trình không qua kiểm chứng thì không bao giờ chạy: `pmd run` luôn
+kiểm chứng trước, và trình biên dịch AOT chỉ biên dịch frame đã kiểm
+chứng.
 
 ### Thực thi và backend AOT
 
-Interpreter là ngữ nghĩa tham chiếu. Trình biên dịch AOT dịch cùng các frame
-đã kiểm chứng thành file thực thi Linux tĩnh cho x86_64 và AArch64, phủ đủ
-112 opcode, gồm chuỗi, JSON, truy cập file và mạng, và handler web. Thao tác
-vector được biên dịch thành lệnh SSE2 hoặc NEON.
+Interpreter là ngữ nghĩa tham chiếu. Trình biên dịch AOT dịch cùng các
+frame đã kiểm chứng thẳng thành mã native qua **hai backend không dùng
+LLVM**:
+
+| Đích | Đầu ra | Ghi chú |
+| :--- | :--- | :--- |
+| Linux `x86_64` | File thực thi `ELF64` tĩnh | Mã vector SSE2, syscall trực tiếp, không libc |
+| Linux `AArch64` | File thực thi `ELF64` tĩnh | Mã vector NEON, syscall trực tiếp, không libc |
+
+Cả 112 opcode đều biên dịch được trên cả hai đích, ở mọi làn, gồm chữ ký
+hàm với tham số và giá trị trả về `str`/`bytes`/`json`. Sáu mươi opcode
+dùng sinh mã nội tuyến; 52 opcode còn lại gọi một runtime native nhúng
+(chuỗi, JSON, file/thời gian/ngẫu nhiên, FFI) chỉ được đưa vào khi chương
+trình cần, nên binary số học thuần chỉ vài kilobyte. Chương trình dùng
+FFI thì là ELF động, giải quyết `dlopen`/`dlsym` khi chạy. Ngữ nghĩa khớp
+với interpreter: số học nguyên có kiểm tra, lỗi runtime xác định kèm thông
+báo và mã thoát 1, ngẫu nhiên có hạt giống giống hệt interpreter từng
+bit, và định dạng `f64` chính xác dạng thập phân ngắn nhất quay vòng được.
 
 ### Thư viện chuẩn
 
-Chương trình dùng các thao tác tích hợp cho chuỗi, mảng, JSON, file, thời
-gian, số ngẫu nhiên và mạng, cùng các dự án mẫu trong `examples/` — máy chủ
-web, Lambda, gói, registry, FFI và nhiều mẫu khác.
+Các phép toán tích hợp sẵn bao phủ bề mặt hằng ngày, mỗi phép chạm ra thế
+giới bên ngoài đều đứng sau quyền capability của nó:
 
-### Máy chủ MCP
+| Lĩnh vực | Nội dung |
+| :--- | :--- |
+| Chuỗi và bytes | Độ dài, nối, so sánh, cắt, tìm kiếm, chuyển đổi UTF-8, định dạng/phân tích số |
+| Mảng | `arr_i64` / `arr_f64` copy-on-write với truy cập kiểm tra giới hạn |
+| JSON | Phân tích và chuỗi hóa object, array, string, number, boolean, null; giữ nguyên thứ tự khóa |
+| File I/O | Đọc, ghi, nối thêm, tồn tại (`fs_read` / `fs_write`) |
+| Thời gian và ngẫu nhiên | Mili giây kỷ nguyên Unix (`clock`); PRNG SplitMix64 có hạt giống (`random`) |
+| Mạng | Runtime máy chủ TCP sau `net` (Pmd Web) |
+| FFI | Gọi C-ABI theo capability (`ffi`) vào thư viện dùng chung |
 
-`pmd mcp` mở toolchain cho AI agent qua Model Context Protocol: các tool để
-kiểm chứng, chạy, xem thông tin và định dạng chương trình, cùng resources và
-prompts mô tả ngôn ngữ. `pmd lsp` phục vụ trình soạn thảo với chẩn đoán,
-định dạng, gợi ý, hover và nhảy tới định nghĩa.
+Các dự án ví dụ trong [`examples/`](./examples/) luyện từng lĩnh vực:
+hello, hàm, closure, chuỗi, mảng, JSON, file I/O, FFI, gói, registry, web
+server, mẫu TLS proxy và một hàm Lambda.
+
+### Máy chủ MCP (`pmd mcp`)
+
+`pmd mcp` là máy chủ Model Context Protocol JSON-RPC 2.0 qua stdio, cho AI
+agent dùng toàn bộ toolchain một cách native. Nó mở **tools** để kiểm tra,
+chạy, xem xét và định dạng chương trình; **resources** giúp agent nắm nền
+trước khi viết mã (`pmd://spec`, `pmd://readme`, `pmd://opcodes` với cả
+112 opcode và capability yêu cầu của chúng, cùng các ví dụ đi kèm); và
+**prompts** để viết, rà soát, giải thích và sửa chương trình. Trỏ MCP
+client của bạn vào lệnh `pmd mcp`; nó chờ trên stdin, nên đừng chạy trần
+trong terminal. `pmd lsp` phục vụ trình soạn thảo với chẩn đoán, định
+dạng, hoàn thành, hover và nhảy tới định nghĩa.
 
 ## Tài liệu và ngôn ngữ
 
-Đặc tả đầy đủ là [SPEC.md](SPEC.md) (tiếng Anh). Bản tóm tắt có đủ mười hai
-ngôn ngữ trong `docs/i18n/`:
-[English](docs/i18n/en.md) · [Tiếng Việt](docs/i18n/vi.md) ·
-[中文](docs/i18n/zh.md) · [日本語](docs/i18n/ja.md) ·
-[한국어](docs/i18n/ko.md) · [Русский](docs/i18n/ru.md) ·
-[Deutsch](docs/i18n/de.md) · [Français](docs/i18n/fr.md) ·
-[Español](docs/i18n/es.md) · [Português](docs/i18n/pt.md) ·
-[Italiano](docs/i18n/it.md) · [Nederlands](docs/i18n/nl.md).
-Trang web của dự án là [pmdlang.com](https://pmdlang.com).
+- [Đặc tả](./SPEC.md) — bố cục nhị phân, tập lệnh 112 opcode, quy tắc kiểm
+  chứng, hợp đồng HTTP/Lambda và bảo đảm tương thích.
+- [Nhật ký thay đổi](./CHANGELOG.md) và [lộ trình](./ROADMAP.md) — đã phát
+  hành gì và dự định gì.
+- [Hướng dẫn cài Ubuntu](./INSTALL_UBUNTU.vi.md) — `.deb`, tarball, script
+  cài đặt và build từ mã nguồn, bằng 12 ngôn ngữ.
+- [Ví dụ](./examples/) — chương trình chạy được cho mọi phần của ngôn ngữ,
+  gồm [`examples/web_server/`](./examples/web_server/) và
+  [`examples/lambda/`](./examples/lambda/).
+- Website: <https://pmdlang.com> — đặc tả, ISA, CLI, MCP, thư viện chuẩn,
+  hướng dẫn cài đặt, benchmark, cloud và nhật ký thay đổi bằng đủ
+  12 ngôn ngữ.
+
+Tóm tắt tài liệu có bằng cùng 12 ngôn ngữ như README này, dưới
+[`docs/i18n/`](./docs/i18n/):
+[English](./docs/i18n/en.md), [Tiếng Việt](./docs/i18n/vi.md),
+[中文](./docs/i18n/zh.md), [日本語](./docs/i18n/ja.md),
+[한국어](./docs/i18n/ko.md), [Русский](./docs/i18n/ru.md),
+[Deutsch](./docs/i18n/de.md), [Français](./docs/i18n/fr.md),
+[Español](./docs/i18n/es.md), [Português](./docs/i18n/pt.md),
+[Italiano](./docs/i18n/it.md), [Nederlands](./docs/i18n/nl.md). Khi bản
+dịch và văn bản tiếng Anh không thống nhất, văn bản tiếng Anh là chuẩn.
 
 ## Pmd Cloud
 
-`pmd new --lambda` tạo dự án runtime tùy chỉnh cho AWS Lambda: một bootstrap
-nói chuyện với Lambda Runtime API và một handler viết bằng Pmd nhận sự kiện
-dạng JSON. Cùng các binary native chạy trên Graviton (AArch64) và x86_64, và
-Pmd Web phục vụ trực tiếp sau reverse proxy cho triển khai container và máy
-ảo. Xem [pmdlang.com/cloud](https://pmdlang.com/cloud/).
+Pmd đi kèm các mảnh cần thiết để chạy phần mềm do AI sinh ra trên cloud:
+
+- **Runtime AWS Lambda** — `pmd new --lambda my-fn` tạo sẵn một hàm Lambda
+  (bootstrap + handler viết bằng Pmd) nói chuyện với Lambda Runtime API,
+  với event và context được giao dưới dạng JSON; xem
+  [`examples/lambda/`](./examples/lambda/).
+- **Graviton / ARM64** — chương trình biên dịch chéo sang AArch64 với độ
+  phủ đủ 112 opcode, và tarball toolchain `aarch64` Linux được xuất bản
+  cùng các gói `x86_64`, sẵn sàng cho instance Graviton và hàm Lambda ARM.
+- **Container** — [`Dockerfile`](./Dockerfile) đa giai đoạn và
+  [`docker-compose.yml`](./docker-compose.yml) chạy web server Pmd dưới
+  dạng container non-root với healthcheck `/health`, sẵn sàng cho ECS
+  Fargate hoặc App Runner.
+- **Quan sát** — framework web phục vụ `GET /health` và `GET /metrics`
+  Prometheus ngay từ đầu.
+- **Hồ sơ chương trình** — bản thảo hồ sơ AWS Activate và NVIDIA Inception
+  nằm trong [`AWS_ACTIVATE.vi.md`](./AWS_ACTIVATE.vi.md) và
+  [`NVIDIA_INCEPTION.vi.md`](./NVIDIA_INCEPTION.vi.md) (kèm bản tiếng Anh).
+
+Hướng dẫn cloud nằm trên website tại <https://pmdlang.com/cloud/>.
 
 ## Trạng thái dự án và lộ trình
 
-Pmd 1.0.1 là bản phát hành ổn định hiện tại: ngôn ngữ, verifier, trình biên
-dịch native, máy chủ web, trình quản lý gói và công cụ phát triển đã hoàn
-chỉnh và được kiểm thử (127 test, CI chạy mỗi lần push). Các giới hạn đã
-biết được ghi trung thực trong [SPEC.md](SPEC.md).
+Pmd 1.0.1 là bản phát hành ổn định hiện tại: ngôn ngữ, bộ kiểm chứng,
+trình biên dịch native, framework web, runtime Lambda, quản lý gói, máy
+chủ MCP/LSP, trình định dạng và debugger đều hoàn chỉnh và đã kiểm tra —
+127 test, với CI chạy định dạng, clippy, toàn bộ bộ test và kiểm tra build
+AArch64 ở mỗi lần push. Gói phát hành (`.deb`, tarball `x86_64` và
+`AArch64`, `SHA256SUMS`) được xuất bản trên GitHub Releases, và website
+chính thức <https://pmdlang.com> đang hoạt động. Các giới hạn đã biết được
+ghi trung thực trong [`SPEC.md`](./SPEC.md).
 
-Lộ trình:
+Các bước tiếp theo dự định, theo thứ tự rộng:
 
-- Chữ ký closure và result tổng quát
-- Điều phối AVX2 và bộ cấp phát AOT có giải phóng bộ nhớ
-- Registry gói dạng dịch vụ hosted và khoảng phiên bản
-- TLS tích hợp, HTTP/2 và WebSocket
-- LSP đổi tên, tìm tham chiếu và đồng bộ tăng dần
+1. **Xuất bản và đóng gói** — kho APT riêng (`apt.pmdlang.com`), và cuối
+   cùng là nộp vào kho Ubuntu chính thức.
+2. **Hoàn thiện ngôn ngữ** — chữ ký closure và result tổng quát, kiểu FFI
+   rộng hơn.
+3. **Hiệu năng** — dispatch AVX2 và bộ cấp phát AOT có giải phóng.
+4. **Hệ sinh thái** — khoảng phiên bản gói, registry hosted, transport MCP
+   HTTP, LSP rename/references/incremental sync.
+5. **Chiều sâu cloud** — payload streaming/binary của Lambda kiểm chứng
+   trên AWS thật, TLS tích hợp, HTTP/2 và WebSocket.
+
+Xem [`ROADMAP.md`](./ROADMAP.md) để đọc lộ trình kỹ thuật chi tiết.
 
 ## Đóng góp
 
-Mọi issue và pull request đều được chào đón. Vui lòng chạy
-`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` và
-`cargo test` trước khi gửi; CI chạy cùng các kiểm tra này trên Ubuntu, kèm
-kiểm tra biên dịch AArch64.
+Mọi đóng góp đều được chào đón. Hãy đọc
+[`CONTRIBUTING.md`](./CONTRIBUTING.md) và
+[`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md) trước. Vấn đề bảo mật nên theo
+[`SECURITY.md`](./SECURITY.md); hỗ trợ chung được mô tả trong
+[`SUPPORT.md`](./SUPPORT.md). Trước khi nộp, hãy chạy cùng các kiểm tra CI
+chạy:
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
 
 ## Giấy phép và liên hệ
 
-MIT. Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com>.
-Xem [LICENSE-MIT](LICENSE-MIT) và [NOTICE](NOTICE).
-Trang web: [pmdlang.com](https://pmdlang.com).
+Pmd được cấp phép kép theo [Giấy phép MIT](./LICENSE-MIT) hoặc
+[Giấy phép Apache, Phiên bản 2.0](./LICENSE-APACHE), tùy bạn chọn. Việc
+phân phối lại phải giữ thông báo ghi công trong [`NOTICE`](./NOTICE). Tên
+và logo "Pmd" được quản lý bởi [`TRADEMARK.md`](./TRADEMARK.md); siêu dữ
+liệu trích dẫn nằm trong [`CITATION.cff`](./CITATION.cff).
+
+- Website: <https://pmdlang.com>
+- Mã nguồn: <https://github.com/PMD-Lang/pmd>
+- Email: <thuong@pmdlang.com>

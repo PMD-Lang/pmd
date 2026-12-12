@@ -1,0 +1,67 @@
+name: Bug report
+description: Report a bug in Pmd (compiler, verifier, runtime, web server, or tooling)
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please include a minimal reproduction — for
+        language bugs, the smallest `.pds` program that shows the problem is
+        the most helpful thing you can attach.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: The smallest `.pds` program and/or the exact `pmd` commands that trigger the bug.
+      render: text
+      placeholder: |
+        pmd run repro.pds
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Actual output / error message
+      description: Paste the full output, including any error codes.
+      render: shell
+  - type: input
+    id: version
+    attributes:
+      label: Pmd version
+      description: Output of `pmd --version` (for example `pmd 1.0.1`).
+      placeholder: "pmd 1.0.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: install-method
+    attributes:
+      label: How did you install Pmd?
+      options:
+        - .deb package
+        - Release tarball (x86_64)
+        - Release tarball (aarch64)
+        - install.sh
+        - Built from source with Cargo
+        - Docker
+        - Other
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, distribution and architecture (output of `uname -a` is ideal).
+      placeholder: "Ubuntu 24.04, x86_64"
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Extra context, workarounds you tried, links, etc.
