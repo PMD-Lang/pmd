@@ -1208,7 +1208,7 @@ pub fn compile_aot(prog: &Program, target: AotTarget) -> Result<Vec<u8>, String>
             }
             if !unsupported.is_empty() {
                 return Err(format!(
-                    "target {} supports the core opcode subset only in 1.0.11;                      unsupported host-operation opcode(s): {}",
+                    "target {} supports the core opcode subset only in 1.0.12;                      unsupported host-operation opcode(s): {}",
                     target.name(),
                     unsupported.join(", ")
                 ));
@@ -1775,7 +1775,7 @@ fn build_macho(code: &mut Code, data_label: u32, import_labels: &[u32; 3]) -> Ve
 //
 // Register conventions (all helpers preserve callee-saved registers):
 //   rbx = frame base (slots / validity / loop state)
-//   r12 = executed-step counter, r13 = call depth, r14 = call count
+//   r12 = remaining step budget, r13 = call depth, r14 = call count
 //   r15 = heap bump pointer; heap end lives in the data page
 //   return value in rax:rdx; argument-list pointer in rdi
 
@@ -1860,6 +1860,12 @@ mod x86 {
         /// [VirtualAlloc, GetStdHandle, WriteFile, ExitProcess].
         windows: bool,
         imports: [u32; 4],
+        /// Frame whose word0 is in rax at the end of the previous
+        /// emitted frame (1.0.12): the next frame's first operand
+        /// load can skip the slot load. Cleared on any control-flow
+        /// merge (jump target / loop body entry / segment entry)
+        /// and after the first operand load of a frame.
+        rax_cache: Option<usize>,
     }
 
     impl<'a> Cx<'a> {
@@ -1907,6 +1913,7 @@ mod x86 {
                 rt,
                 windows,
                 imports,
+                rax_cache: None,
             }
         }
 
@@ -2402,7 +2409,7 @@ mod x86 {
         /// space; kernel32 preserves rbx/r12-r15 (all AOT state).
         fn emit_start_windows(&mut self) {
             self.and_imm(RSP, -16);
-            self.xor_rr(12, 12);
+            self.mov_imm64(12, MAX_STEPS);
             self.xor_rr(13, 13);
             self.xor_rr(14, 14);
             self.emit_avx2_detect();
@@ -2445,8 +2452,9 @@ mod x86 {
                 self.emit_start_windows();
                 return;
             }
-            // r12 = steps, r13 = depth, r14 = calls := 0
-            self.xor_rr(12, 12);
+            // r12 = remaining step budget (countdown, 1.0.12),
+            // r13 = depth, r14 = calls := 0
+            self.mov_imm64(12, MAX_STEPS);
             self.xor_rr(13, 13);
             self.xor_rr(14, 14);
             self.emit_avx2_detect();
@@ -2764,8 +2772,29 @@ mod x86 {
         }
         fn load_operand(&mut self, reg: u8, seg: usize, cur: usize, operand: i32) {
             self.check_valid(seg, cur, operand);
+            if self.rax_cache == Some(operand as usize) && operand as usize + 1 == cur {
+                self.rax_cache = None;
+                if reg != RAX {
+                    self.mov_rr(reg, RAX);
+                }
+                return;
+            }
+            self.rax_cache = None;
             let off = self.seg(seg).slot_off(operand as usize);
             self.load_off(reg, off);
+        }
+        /// Constant i64 value of an operand frame, if it is a
+        /// const_i64 that fits an imm32 (1.0.12 immediate folding).
+        fn const_i64_imm(&self, operand: i32) -> Option<i32> {
+            if operand < 0 {
+                return None;
+            }
+            let f = self.prog.frames[operand as usize];
+            if f.op != Op::ConstI64 {
+                return None;
+            }
+            let v = self.prog.consts[f.imm as usize] as i64;
+            i32::try_from(v).ok()
         }
         fn load_operand_len(&mut self, reg: u8, seg: usize, operand: i32) {
             // Validity already checked by load_operand / check_valid.
@@ -2773,21 +2802,27 @@ mod x86 {
             self.load_off(reg, off);
         }
         fn store_result(&mut self, seg: usize, pc: usize, reg: u8) {
+            // Scalar result: the len word is unspecified and never
+            // read for scalar lanes (1.0.12); Return zeroes rdx.
             let off = self.seg(seg).slot_off(pc);
             self.store_off(reg, off);
-            self.store_imm_off(off + 8, 0);
             self.set_valid(seg, pc);
+            if reg == RAX {
+                self.rax_cache = Some(pc);
+            }
         }
         fn store_result2(&mut self, seg: usize, pc: usize, reg0: u8, reg1: u8) {
             let off = self.seg(seg).slot_off(pc);
             self.store_off(reg0, off);
             self.store_off(reg1, off + 8);
             self.set_valid(seg, pc);
+            if reg0 == RAX {
+                self.rax_cache = Some(pc);
+            }
         }
         fn store_f_result(&mut self, seg: usize, pc: usize, xmm: u8) {
             let off = self.seg(seg).slot_off(pc);
             self.movsd_store_off(xmm, off);
-            self.store_imm_off(off + 8, 0);
             self.set_valid(seg, pc);
         }
         fn copy_operand(&mut self, seg: usize, cur: usize, operand: i32) {
@@ -2890,22 +2925,31 @@ mod x86 {
         }
 
         fn emit_frame(&mut self, seg: usize, pc: usize, epilogue: u32) {
+            // Control-flow merges invalidate the rax cache: a jump
+            // target or loop-body entry may arrive from a path
+            // where rax holds something else.
+            let merge = pc == self.seg(seg).start
+                || self.plan.jumps[seg].iter().any(|&(_, t)| t == pc)
+                || self.plan.loops[seg].iter().any(|&(st, _)| st + 1 == pc);
+            if merge {
+                self.rax_cache = None;
+            }
             self.code.place(self.frame_labels[pc]);
-            // Step limit, matching the interpreter.
-            self.inc_reg(12);
-            self.cmp_imm(12, MAX_STEPS as i32);
+            // Step limit, matching the interpreter: r12 counts
+            // down from MAX_STEPS; going negative is the error.
+            // One dec + sign branch per frame, no imm32 compare.
+            self.dec_reg(12);
             let stub = self.fail("pmd runtime error: step limit exceeded\n".into());
-            self.jcc(CC_A, stub);
+            self.jcc(CC_S, stub);
 
             let f = self.prog.frames[pc];
             let lane = self.plan.lanes[pc];
             if let Some(chain) = self.plan.fused.get(&pc).copied() {
                 // Count the four skipped frames against the step
                 // limit exactly as unfused emission would.
-                self.add_imm(12, 4);
-                self.cmp_imm(12, MAX_STEPS as i32);
+                self.sub_imm(12, 4);
                 let stub = self.fail("pmd runtime error: step limit exceeded\n".into());
-                self.jcc(CC_A, stub);
+                self.jcc(CC_S, stub);
                 self.emit_fused_chain(seg, pc, chain);
                 return;
             }
@@ -2921,9 +2965,14 @@ mod x86 {
                 }
                 Op::Param => {
                     self.load_off(RAX, 0); // argument list pointer
-                    self.load_base_disp(RCX, RAX, f.imm * 16);
-                    self.load_base_disp(RDX, RAX, f.imm * 16 + 8);
-                    self.store_result2(seg, pc, RCX, RDX);
+                    if matches!(lane, Lane::I64 | Lane::F64 | Lane::Bool) {
+                        self.load_base_disp(RAX, RAX, f.imm * 16);
+                        self.store_result(seg, pc, RAX);
+                    } else {
+                        self.load_base_disp(RCX, RAX, f.imm * 16);
+                        self.load_base_disp(RDX, RAX, f.imm * 16 + 8);
+                        self.store_result2(seg, pc, RCX, RDX);
+                    }
                 }
                 Op::Arg => {
                     self.check_valid(seg, pc, f.a);
@@ -2941,6 +2990,7 @@ mod x86 {
                     self.load_off(RDX, aoff + 8);
                     self.store_base_disp(RCX, RAX, 0);
                     self.store_base_disp(RDX, RAX, 8);
+                    self.rax_cache = Some(pc); // rax = arg list ptr
                 }
                 Op::ArgPush => {
                     self.check_valid(seg, pc, f.a);
@@ -3018,11 +3068,19 @@ mod x86 {
                     let target = self.seg_entry_labels[f.imm as usize];
                     self.call(target);
                     self.dec_reg(13);
-                    self.store_result2(seg, pc, RAX, RDX);
+                    if matches!(lane, Lane::I64 | Lane::F64 | Lane::Bool) {
+                        self.store_result(seg, pc, RAX);
+                    } else {
+                        self.store_result2(seg, pc, RAX, RDX);
+                    }
                 }
                 Op::Return => {
                     self.load_operand(RAX, seg, pc, f.a);
-                    self.load_operand_len(RDX, seg, f.a);
+                    if matches!(lane, Lane::I64 | Lane::F64 | Lane::Bool) {
+                        self.xor_rr(RDX, RDX);
+                    } else {
+                        self.load_operand_len(RDX, seg, f.a);
+                    }
                     self.jmp(epilogue);
                 }
                 // Phase 7 inline ops (x86_64).
@@ -3281,11 +3339,26 @@ mod x86 {
                 }
                 Op::AddI | Op::SubI | Op::MulI => {
                     self.load_operand(RAX, seg, pc, f.a);
-                    self.load_operand(RCX, seg, pc, f.b);
-                    match f.op {
-                        Op::AddI => self.add_rr(RAX, RCX),
-                        Op::SubI => self.sub_rr(RAX, RCX),
-                        _ => self.imul_rr(RAX, RCX),
+                    if let Some(imm) = self.const_i64_imm(f.b) {
+                        // Immediate folding (1.0.12): no slot load.
+                        self.check_valid(seg, pc, f.b);
+                        match f.op {
+                            Op::AddI => self.add_imm(RAX, imm),
+                            Op::SubI => self.sub_imm(RAX, imm),
+                            _ => {
+                                self.rex(true, false, false, false);
+                                self.code.emit(&[0x69]);
+                                self.modrm(3, RAX, RAX);
+                                self.code.emit(&imm.to_le_bytes());
+                            }
+                        }
+                    } else {
+                        self.load_operand(RCX, seg, pc, f.b);
+                        match f.op {
+                            Op::AddI => self.add_rr(RAX, RCX),
+                            Op::SubI => self.sub_rr(RAX, RCX),
+                            _ => self.imul_rr(RAX, RCX),
+                        }
                     }
                     let stub = self.frame_fail(pc, "integer overflow");
                     self.jcc(CC_O, stub);
@@ -3325,8 +3398,13 @@ mod x86 {
                 }
                 Op::CmpGtI | Op::CmpLtI | Op::CmpEqI => {
                     self.load_operand(RAX, seg, pc, f.a);
-                    self.load_operand(RCX, seg, pc, f.b);
-                    self.cmp_rr(RAX, RCX);
+                    if let Some(imm) = self.const_i64_imm(f.b) {
+                        self.check_valid(seg, pc, f.b);
+                        self.cmp_imm(RAX, imm);
+                    } else {
+                        self.load_operand(RCX, seg, pc, f.b);
+                        self.cmp_rr(RAX, RCX);
+                    }
                     let cc = match f.op {
                         Op::CmpGtI => CC_G,
                         Op::CmpLtI => CC_L,
@@ -3507,6 +3585,241 @@ mod x86 {
                     }
                     self.store_result(seg, pc, RAX);
                 }
+                // Inline host ops (1.0.12, x86_64 Linux): the common
+                // string/JSON accessors no longer pay the runtime
+                // context setup + call. Error paths fall back to
+                // the embedded runtime so messages stay identical.
+                // Windows rejects these opcodes before codegen.
+                Op::ConstStr | Op::ConstBytes if !self.windows => {
+                    let bytes = self.prog.strings[f.imm as usize].clone();
+                    let label = self.pool.blob(&mut self.code, &bytes);
+                    self.lea_label(RAX, label);
+                    self.mov_imm64(RDX, bytes.len() as u64);
+                    self.store_result2(seg, pc, RAX, RDX);
+                }
+                Op::StrLen | Op::BytesLen if !self.windows => {
+                    self.check_valid(seg, pc, f.a);
+                    self.load_operand_len(RAX, seg, f.a);
+                    self.store_result(seg, pc, RAX);
+                }
+                Op::StrSlice | Op::BytesSlice if !self.windows => {
+                    self.check_valid(seg, pc, f.a);
+                    self.check_valid(seg, pc, f.b);
+                    self.check_valid(seg, pc, f.imm);
+                    let aoff = self.seg(seg).slot_off(f.a as usize);
+                    self.load_off(RAX, aoff); // ptr
+                    self.load_off(RCX, aoff + 8); // len
+                    self.load_operand(RDX, seg, pc, f.b); // lo
+                    self.load_operand(8, seg, pc, f.imm); // hi
+                    let rt_l = self.code.label();
+                    let done_l = self.code.label();
+                    self.test_rr(RDX, RDX);
+                    self.jcc(CC_S, rt_l);
+                    self.cmp_rr(8, RDX);
+                    self.jcc(CC_L, rt_l);
+                    self.cmp_rr(8, RCX);
+                    self.jcc(CC_G, rt_l);
+                    if f.op == Op::StrSlice {
+                        // Char-boundary checks (byte & 0xc0 != 0x80).
+                        for idx in [RDX, 8] {
+                            let ok_l = self.code.label();
+                            self.cmp_rr(idx, RCX);
+                            self.jcc(CC_E, ok_l);
+                            // movzx r9d, byte [rax + idx]
+                            self.rex(false, true, idx >= 8, false); // REX.R for r9
+                            self.code.emit(&[0x0f, 0xb6]);
+                            self.modrm(0, 9, RSP);
+                            self.code.emit(&[((idx & 7) << 3) | RAX]);
+                            self.and_imm(9, 0xc0);
+                            self.cmp_imm(9, 0x80);
+                            self.jcc(CC_E, rt_l);
+                            self.code.place(ok_l);
+                        }
+                    }
+                    self.add_rr(RAX, RDX);
+                    self.mov_rr(RDX, 8);
+                    let boff = self.seg(seg).slot_off(f.b as usize);
+                    self.load_off(RCX, boff);
+                    self.sub_rr(RDX, RCX);
+                    self.store_result2(seg, pc, RAX, RDX);
+                    self.jmp(done_l);
+                    self.code.place(rt_l);
+                    self.emit_rt_call(seg, pc);
+                    self.code.place(done_l);
+                    self.rax_cache = None;
+                }
+                Op::StrConcat | Op::BytesConcat if !self.windows => {
+                    self.check_valid(seg, pc, f.a);
+                    self.check_valid(seg, pc, f.b);
+                    let aoff = self.seg(seg).slot_off(f.a as usize);
+                    let boff = self.seg(seg).slot_off(f.b as usize);
+                    self.load_off(8, aoff + 8);
+                    self.load_off(9, boff + 8);
+                    self.mov_rr(10, 8);
+                    self.add_rr(10, 9); // total
+                    let rt_l = self.code.label();
+                    let done_l = self.code.label();
+                    self.cmp_imm(10, crate::MAX_STRING_BYTES as i32);
+                    self.jcc(CC_A, rt_l);
+                    self.mov_rr(RDI, 10);
+                    self.call(self.alloc); // rax = dst, clobbers rax/rdi
+                    self.mov_rr(11, RAX);
+                    self.mov_rr(RDI, RAX);
+                    self.load_off(RSI, aoff);
+                    self.mov_rr(RCX, 8);
+                    self.code.emit(&[0xf3, 0xa4]); // rep movsb
+                    self.load_off(RSI, boff);
+                    self.mov_rr(RCX, 9);
+                    self.code.emit(&[0xf3, 0xa4]); // rep movsb
+                    self.mov_rr(RAX, 11);
+                    self.mov_rr(RDX, 10);
+                    self.store_result2(seg, pc, RAX, RDX);
+                    self.jmp(done_l);
+                    self.code.place(rt_l);
+                    self.emit_rt_call(seg, pc);
+                    self.code.place(done_l);
+                    self.rax_cache = None;
+                }
+                Op::StrIndexOf if !self.windows => {
+                    self.check_valid(seg, pc, f.a);
+                    self.check_valid(seg, pc, f.b);
+                    let aoff = self.seg(seg).slot_off(f.a as usize);
+                    let boff = self.seg(seg).slot_off(f.b as usize);
+                    self.load_off(RAX, aoff); // hay ptr
+                    self.load_off(RCX, aoff + 8); // hay len
+                    self.load_off(RDX, boff); // needle ptr
+                    self.load_off(8, boff + 8); // needle len
+                                                // r9 = i, result in rax at the end via r9 / -1.
+                    self.xor_rr(9, 9);
+                    let found_l = self.code.label();
+                    let notfound_l = self.code.label();
+                    let done_l = self.code.label();
+                    self.test_rr(8, 8);
+                    self.jcc(CC_E, found_l); // empty needle at 0
+                    self.cmp_rr(8, RCX);
+                    self.jcc(CC_G, notfound_l);
+                    let outer_l = self.code.label();
+                    self.code.place(outer_l);
+                    // if i + needle_len > hay_len: not found
+                    self.mov_rr(10, 9);
+                    self.add_rr(10, 8);
+                    self.cmp_rr(10, RCX);
+                    self.jcc(CC_G, notfound_l);
+                    // compare needle at hay + i (repe cmpsb)
+                    self.mov_rr(RSI, RDX);
+                    self.mov_rr(RDI, RAX);
+                    self.add_rr(RDI, 9);
+                    self.mov_rr(11, RCX);
+                    self.mov_rr(RCX, 8);
+                    self.code.emit(&[0xf3, 0xa6]); // repe cmpsb
+                    self.mov_rr(RCX, 11);
+                    self.jcc(CC_E, found_l);
+                    self.inc_reg(9);
+                    self.jmp(outer_l);
+                    self.code.place(notfound_l);
+                    self.mov_imm64(RAX, u64::MAX); // -1
+                    self.jmp(done_l);
+                    self.code.place(found_l);
+                    self.mov_rr(RAX, 9);
+                    self.code.place(done_l);
+                    self.store_result(seg, pc, RAX);
+                }
+                Op::JsonLen if !self.windows => {
+                    self.load_operand(RAX, seg, pc, f.a);
+                    self.load_base_disp(RCX, RAX, 0); // tag
+                    let rt_l = self.code.label();
+                    let done_l = self.code.label();
+                    self.cmp_imm(RCX, 3);
+                    self.jcc(CC_B, rt_l);
+                    self.cmp_imm(RCX, 5);
+                    self.jcc(CC_A, rt_l);
+                    self.load_base_disp(RAX, RAX, 16);
+                    self.store_result(seg, pc, RAX);
+                    self.jmp(done_l);
+                    self.code.place(rt_l);
+                    self.emit_rt_call(seg, pc);
+                    self.code.place(done_l);
+                    self.rax_cache = None;
+                }
+                Op::JsonAt if !self.windows => {
+                    self.load_operand(RAX, seg, pc, f.a);
+                    self.load_operand(RCX, seg, pc, f.b); // idx
+                    let rt_l = self.code.label();
+                    let done_l = self.code.label();
+                    self.load_base_disp(RDX, RAX, 0);
+                    self.cmp_imm(RDX, 4); // ARR
+                    self.jcc(CC_NE, rt_l);
+                    self.test_rr(RCX, RCX);
+                    self.jcc(CC_S, rt_l);
+                    self.load_base_disp(RDX, RAX, 16); // len
+                    self.cmp_rr(RCX, RDX);
+                    self.jcc(CC_AE, rt_l);
+                    self.load_base_disp(RAX, RAX, 8); // items
+                    self.load_indexed(RAX, RAX, RCX, 3);
+                    self.store_result(seg, pc, RAX);
+                    self.jmp(done_l);
+                    self.code.place(rt_l);
+                    self.emit_rt_call(seg, pc);
+                    self.code.place(done_l);
+                    self.rax_cache = None;
+                }
+                Op::JsonGet if !self.windows => {
+                    self.load_operand(RAX, seg, pc, f.a); // node
+                    let rt_l = self.code.label();
+                    let done_l = self.code.label();
+                    self.load_base_disp(RCX, RAX, 0);
+                    self.cmp_imm(RCX, 5); // OBJ
+                    self.jcc(CC_NE, rt_l);
+                    // r8 = entries, r9 = count, r10 = i
+                    self.load_base_disp(8, RAX, 8);
+                    self.load_base_disp(9, RAX, 16);
+                    self.xor_rr(10, 10);
+                    let loop_l = self.code.label();
+                    let found_l = self.code.label();
+                    let missing_l = self.code.label();
+                    self.code.place(loop_l);
+                    self.cmp_rr(10, 9);
+                    self.jcc(CC_AE, missing_l);
+                    // r11 = entries + i*24
+                    self.mov_rr(11, 10);
+                    self.add_rr(11, 10);
+                    self.add_rr(11, 10);
+                    self.shl_imm(11, 3);
+                    self.add_rr(11, 8);
+                    let boff = self.seg(seg).slot_off(f.b as usize);
+                    self.load_off(RCX, boff + 8); // key len
+                    self.load_base_disp(RDX, 11, 8); // entry key len
+                    let next_l = self.code.label();
+                    self.cmp_rr(RCX, RDX);
+                    self.jcc(CC_NE, next_l);
+                    self.load_base_disp(RSI, 11, 0);
+                    self.load_off(RDI, boff);
+                    self.code.emit(&[0xf3, 0xa6]); // repe cmpsb
+                    self.jcc(CC_E, found_l);
+                    self.code.place(next_l);
+                    self.inc_reg(10);
+                    self.jmp(loop_l);
+                    self.code.place(found_l);
+                    self.load_base_disp(RAX, 11, 16);
+                    self.store_result(seg, pc, RAX);
+                    self.jmp(done_l);
+                    self.code.place(missing_l);
+                    // Allocate a null node (tag 0, depth 1).
+                    self.mov_imm64(RDI, 32);
+                    self.call(self.alloc);
+                    self.xor_rr(RCX, RCX);
+                    self.store_base_disp(RCX, RAX, 0);
+                    self.store_base_disp(RCX, RAX, 8);
+                    self.store_base_disp(RCX, RAX, 16);
+                    self.mov_imm64(RCX, 1);
+                    self.store_base_disp(RCX, RAX, 24);
+                    self.store_result(seg, pc, RAX);
+                    self.jmp(done_l);
+                    self.code.place(rt_l);
+                    self.emit_rt_call(seg, pc);
+                    self.code.place(done_l);
+                    self.rax_cache = None;
+                }
                 op if aot_rt_op(op) => self.emit_rt_call(seg, pc),
                 _ => unreachable!("every opcode is inline or runtime"),
             }
@@ -3570,11 +3883,9 @@ mod x86 {
                 self.store_base_disp(RCX, RAX, 72);
                 self.mov_imm64(RCX, bytes.len() as u64);
                 self.store_base_disp(RCX, RAX, 80);
-            } else {
-                self.xor_rr(RCX, RCX);
-                self.store_base_disp(RCX, RAX, 72);
-                self.store_base_disp(RCX, RAX, 80);
             }
+            // Otherwise ctx[9..11] are stale but unread: the
+            // runtime only reads them for const/FFI ops (1.0.12).
             // ctx[11..14] = dlopen/dlsym/dlerror from the GOT (FFI
             // dynamic binaries only; zero in static binaries).
             if matches!(
@@ -3594,12 +3905,8 @@ mod x86 {
                     self.load_base_disp(RCX, RAX, got_off);
                     self.store_base_disp(RCX, RAX, ctx_off);
                 }
-            } else {
-                self.xor_rr(RCX, RCX);
-                self.store_base_disp(RCX, RAX, 88);
-                self.store_base_disp(RCX, RAX, 96);
-                self.store_base_disp(RCX, RAX, 104);
             }
+            // Otherwise ctx[11..14] are stale but unread (1.0.12).
             // pmd_rt(ctx). The runtime is compiled code expecting
             // SysV stack alignment; segment frames keep rsp at
             // 8 (mod 16), so adjust around the call. It preserves
@@ -4606,11 +4913,34 @@ mod x86 {
             self.load_operand(RCX, seg, pc, f.a);
             self.store_off(RCX, off + 8);
             self.set_valid(seg, pc);
-            // Fill with rep stosq: rdi = ptr, rcx = len, rax = fill.
+            // Fill: rdi = ptr, rcx = len, rax = fill value.
             self.mov_rr(RDI, RAX);
             let boff = self.seg(seg).slot_off(f.b as usize);
             self.load_off(RAX, boff);
-            self.code.emit(&[0xf3, 0x48, 0xab]); // rep stosq
+            if self.plan.array_off.contains_key(&pc) {
+                // Scratch arrays (len <= 16, 128-byte area): fill
+                // all 16 slots with 8 SSE stores instead of rep
+                // stosq startup cost (1.0.12). Writing past len is
+                // inside the scratch area and never observed
+                // (bounds checks use the recorded length).
+                let heap_fill = self.code.label();
+                let done_fill = self.code.label();
+                self.cmp_imm(RCX, 16);
+                self.jcc(CC_A, heap_fill);
+                self.code.emit(&[0x66, 0x48, 0x0f, 0x6e, 0xc0]); // movq xmm0, rax
+                self.code.emit(&[0x66, 0x0f, 0x6c, 0xc0]); // punpcklqdq xmm0, xmm0
+                for i in 0..8i8 {
+                    // movdqu [rdi + i*16], xmm0
+                    self.code.emit(&[0xf3, 0x0f, 0x7f, 0x47, (i * 16) as u8]);
+                }
+                self.jmp(done_fill);
+                self.code.place(heap_fill);
+                self.code.emit(&[0xf3, 0x48, 0xab]); // rep stosq
+                self.code.place(done_fill);
+            } else {
+                self.code.emit(&[0xf3, 0x48, 0xab]); // rep stosq
+            }
+            self.rax_cache = None;
         }
 
         fn array_set(&mut self, seg: usize, pc: usize) {

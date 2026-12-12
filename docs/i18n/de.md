@@ -52,11 +52,11 @@ cargo build --release
 
 **Pmd 1.0.7 — Windows/macOS-Backends, SQLite, WebSocket und TLS:** `pmd build --target windows-x86_64` erzeugt eine PE32+-Konsolenanwendung (kernel32-Importe: VirtualAlloc, GetStdHandle, WriteFile, ExitProcess), `--target macos-arm64` eine Mach-O-arm64-Datei (libSystem `_mmap`/`_write`/`_exit`, Ad-hoc-Signatur). Beide decken in 1.0.7 nur die Inline-Kernmenge von 59 Opcodes ab; Host-Operations-Opcodes (Strings, JSON, Datei-I/O, FFI, SQLite, `print_str`/`print_f`) werden namentlich abgelehnt — das ist noch keine vollständige Windows/macOS-Parität; Linux x86_64/AArch64 bleiben die Ziele mit allen 116 Opcodes. Vier neue SQLite-Opcodes (`sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close`, 0xd3–0xd6, Capability `db`) nutzen die System-`libsqlite3` per dlopen im Interpreter und in nativen Linux-Binaries; Abfrageergebnisse sind JSON-Arrays von Objekten (Limit 100.000 Zeilen). Pmd Web erhält einen RFC-6455-WebSocket-Echo-Endpunkt `/ws` (Text-/Binär-Echo, Ping→Pong, Close-Handshake; kein programmierbarer Pub/Sub-Bus) und eingebaute TLS-Terminierung über das System-OpenSSL (`pmd serve --tls-cert PEM --tls-key PEM`; fehlendes libssl ist ein Startfehler, niemals ein stiller Klartext-Fallback). GitHub Actions führt jetzt eine macOS/Windows/Ubuntu-Matrix (x86_64 + ARM64) aus, die PE/Mach-O/ELF-Ausgaben nativ ausführt. Das `.pd`-Binärformat Version 1.2 bleibt unverändert; die ISA wächst auf 116 Opcodes, MCP bleibt bei 16 Tools.
 
-**Pmd 1.0.11 — plattformübergreifende Testfixes:** Der FFI-Fehlertest aus Phase 7 lädt jetzt die Systembibliothek der jeweiligen Plattform (`libSystem.B.dylib` unter macOS, `msvcrt.dll` unter Windows, `libc.so.6` unter Linux) statt des fest verdrahteten Linux-Namens, und generierter `.pds`-Quelltext escaped jetzt Windows-Hostpfade (`C:\Users\...`), damit Backslashes nicht als String-Escapes (`\U`) gelesen werden. Kein Backend- oder Plattformtest wird übersprungen; das `.pd`-Binärformat Version 1.2, die 116 Opcodes und die 16 MCP-Tools bleiben unverändert.
+**Pmd 1.0.12 — native Leistung:** Die x86_64-Codegenerierung zählt das Schrittbudget herunter, cached das vorherige Frame-Ergebnis in rax, faltet const_i64 zu Immediates, füllt kleine Scratch-Arrays per SSE und inlinet const_str/str_len/str_slice/str_concat/str_index_of/json_get/json_at/json_len (Fehlerpfade weiter über die eingebettete Runtime). Gleiche Sitzung, best-of-9 inkl. Start: fib(27) 5,14→3,57 ms, Strings x200k 10,41→6,32 ms, JSON x200k 130,03→74,24 ms, kleine Arrays x200k 7,34→1,75 ms (geteilte VM, Rauschen). Binärformat 1.2, 116 Opcodes, 16 MCP-Tools unverändert.
 
 ## Status
 
-Version 1.0.11 (Phase 9). Die vollständige Spezifikation ist SPEC.md (Englisch); diese Seite ist eine Zusammenfassung.
+Version 1.0.12 (Phase 9). Die vollständige Spezifikation ist SPEC.md (Englisch); diese Seite ist eine Zusammenfassung.
 
 ## Bekannte Grenzen
 
@@ -66,6 +66,6 @@ Vollständige Dokumentation: SPEC.md und README.md im Repository-Root.
 
 Hinweis: maschinell übersetzte Zusammenfassung, noch ohne muttersprachliches Review.
 
-## Positionierung (1.0.11)
+## Positionierung (1.0.12)
 
 Pmd zielt auf das Segment AI-native Secure Execution Runtime: Menschen setzen Anforderungen und Grenzen, Agenten erzeugen Programme, der Verifier prüft vor der Ausführung, Capabilities begrenzen Effekte. Ehrlicher Vergleich mit WebAssembly/eBPF/LLVM IR/PCC und Verifier-Grenzen in `docs/POSITIONING.md`. Agenten- und Fair-Benchmark-Harnesses: `benchmarks/agent_harness.py` und `benchmarks/fair_vector.py`; Ergebnisse des simulierten Agenten prüfen nur die Pipeline, keine Modelle.

@@ -7,6 +7,31 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 for the toolchain. The `.pd` binary format is versioned separately; see
 `SPEC.md`.
 
+## [1.0.12] - 2026-12-12
+
+### Performance
+
+- **x86_64 native codegen**: the step budget counts down (one
+  dec+branch per frame instead of inc+imm32 compare), the previous
+  frame's result is cached in rax for the next frame's first operand
+  load, const_i64 operands fold into immediates for add/sub/mul/cmp,
+  scalar param/call/return skip the unused len word, and small
+  scratch arrays fill with SSE stores instead of `rep stosq`.
+- **Inline host ops (x86_64 Linux)**: const_str/const_bytes,
+  str_len/bytes_len, str_slice/bytes_slice, str_concat/bytes_concat,
+  str_index_of, json_get, json_at, and json_len are emitted inline;
+  error paths fall back to the embedded runtime so error messages
+  are unchanged. Windows/macOS core-subset rejection is unchanged.
+- **Embedded runtime**: JSON containers reserve capacity up front,
+  string scanning tracks non-ASCII in one pass, integer stringify
+  uses a fast decimal formatter, and runtime-call context fields
+  that are unread for an opcode are no longer zeroed.
+- Same-session best-of-9 including startup on a shared (noisy) VM,
+  before -> after: fib(27) 5.14 -> 3.57 ms, strings x200k
+  10.41 -> 6.32 ms, JSON x200k 130.03 -> 74.24 ms, small arrays
+  x200k 7.34 -> 1.75 ms. See `benchmarks/RESULTS.md`; absolute
+  numbers are not comparable across hosts/sessions.
+
 ## [1.0.11] - 2026-12-12
 
 ### Added

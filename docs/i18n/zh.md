@@ -29,7 +29,7 @@ cargo build --release
 ./target/release/pmd new --lambda myfn  # AWS Lambda custom runtime scaffold
 ```
 
-**基准测试与 AI 支持（1.0.6）：**相同工作负载在 11 种语言中测量（Pmd 解释器/原生、Rust、Go、C、C++、Java、Zig、Node、Deno、Bun、Python；5 次取最佳含启动，启动行 20 次取最佳，输出已交叉核对一致；完整方法、表格与限制见 `benchmarks/RESULTS.md`，可用 `python3 benchmarks/bench.py` 复现）。本次运行在另一台更繁忙的共享主机（AMD EPYC 9D64）上，绝对数字不能与 1.0.11 记录直接比较；`benchmarks/RESULTS.md` 还记录了同一会话内的优化前后测量。小于 ~20% 的差异视为平局。Pmd 原生在 vector（7.5 ms）、启动（0.6 ms）和数组扫描（1.3 ms）最快，文件写入+读取与 Zig 平局（93.6 对 94.0 ms）；fib（8.0 ms）输给 C/C++/Zig/Rust/Go，胜 Bun/Java/Node/Deno/Python；字符串（18.8 ms）输给 Go/C/Zig/Bun，胜 Rust/C++/Java/Node/Deno/Python；JSON（201.5 ms）胜 Go/Zig/Java/Node/Deno/Python，输给 Bun 和手写的 Rust/C/C++ 解析器（不可比——见 RESULTS.md）；arrays（7.1 ms）输给 Rust/Go/C/Zig。单条 keep-alive 连接 HTTP：Pmd `/api/hello` 4964 req/s 对 Go `net/http` 4893（`/health` 5790 对 4996，`/` 3713 对 4649）。验证器在 171.4 ms 内检查了 100k 帧程序。MCP 服务器提供 **16 个工具** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`)，带结构化诊断（稳定错误码、帧/行位置、修复提示），以及 `llms.txt`、`llms-full.txt`、`AGENTS.md` 和可运行的 `examples/agent/` 程序，供 AI 代理使用。
+**基准测试与 AI 支持（1.0.6）：**相同工作负载在 11 种语言中测量（Pmd 解释器/原生、Rust、Go、C、C++、Java、Zig、Node、Deno、Bun、Python；5 次取最佳含启动，启动行 20 次取最佳，输出已交叉核对一致；完整方法、表格与限制见 `benchmarks/RESULTS.md`，可用 `python3 benchmarks/bench.py` 复现）。本次运行在另一台更繁忙的共享主机（AMD EPYC 9D64）上，绝对数字不能与 1.0.5 记录直接比较；`benchmarks/RESULTS.md` 还记录了同一会话内的优化前后测量。小于 ~20% 的差异视为平局。Pmd 原生在 vector（7.5 ms）、启动（0.6 ms）和数组扫描（1.3 ms）最快，文件写入+读取与 Zig 平局（93.6 对 94.0 ms）；fib（8.0 ms）输给 C/C++/Zig/Rust/Go，胜 Bun/Java/Node/Deno/Python；字符串（18.8 ms）输给 Go/C/Zig/Bun，胜 Rust/C++/Java/Node/Deno/Python；JSON（201.5 ms）胜 Go/Zig/Java/Node/Deno/Python，输给 Bun 和手写的 Rust/C/C++ 解析器（不可比——见 RESULTS.md）；arrays（7.1 ms）输给 Rust/Go/C/Zig。单条 keep-alive 连接 HTTP：Pmd `/api/hello` 4964 req/s 对 Go `net/http` 4893（`/health` 5790 对 4996，`/` 3713 对 4649）。验证器在 171.4 ms 内检查了 100k 帧程序。MCP 服务器提供 **16 个工具** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`)，带结构化诊断（稳定错误码、帧/行位置、修复提示），以及 `llms.txt`、`llms-full.txt`、`AGENTS.md` 和可运行的 `examples/agent/` 程序，供 AI 代理使用。
 
 | Workload | Pmd interp | Pmd native | Rust -O | Go | C -O2 | C++ -O2 | Java | Zig | Node | Deno | Bun | Python |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -52,11 +52,11 @@ cargo build --release
 
 **Pmd 1.0.7 — Windows/macOS 后端、SQLite、WebSocket 与 TLS：** `pmd build --target windows-x86_64` 生成 PE32+ 控制台可执行文件（kernel32 导入：VirtualAlloc、GetStdHandle、WriteFile、ExitProcess），`--target macos-arm64` 生成 Mach-O arm64 可执行文件（libSystem `_mmap`/`_write`/`_exit`，ad-hoc 代码签名）。两者在 1.0.7 中仅覆盖 59 个内联核心 opcode；宿主操作 opcode（字符串、JSON、文件 I/O、FFI、SQLite、`print_str`/`print_f`）会被按名称拒绝，因此这还不是完整的 Windows/macOS 对等支持——Linux x86_64/AArch64 仍是完整的 116 opcode 目标。四个新的 SQLite opcode（`sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close`，0xd3–0xd6，capability `db`）在解释器和 Linux 原生二进制中通过 dlopen 使用系统 `libsqlite3`；查询结果为对象组成的 JSON 数组（上限 100,000 行）。Pmd Web 新增 RFC 6455 WebSocket echo 端点 `/ws`（文本/二进制回显、ping→pong、关闭握手；不是可编程 pub/sub 总线），并通过系统 OpenSSL 提供内置 TLS 终止（`pmd serve --tls-cert PEM --tls-key PEM`；缺少 libssl 是启动错误，绝不静默回退明文）。GitHub Actions 现在运行 macOS/Windows/Ubuntu（x86_64 + ARM64）矩阵，原生执行 PE/Mach-O/ELF 输出。`.pd` 二进制格式版本 1.2 不变；ISA 增至 116 个 opcode，MCP 仍为 16 个工具。
 
-**Pmd 1.0.11 — 跨平台测试修复：** phase-7 FFI 错误测试现在加载各平台的系统库（macOS 上为 `libSystem.B.dylib`，Windows 上为 `msvcrt.dll`，Linux 上为 `libc.so.6`），不再硬编码 Linux 名称；生成的 `.pds` 源码现在会转义 Windows 主机路径（`C:\Users\...`），反斜杠不会再被读作字符串转义（`\U`）。不跳过任何后端或平台测试；`.pd` 二进制格式版本 1.2、116 个 opcode 和 16 个 MCP 工具不变。
+**Pmd 1.0.12 — 原生性能：** x86_64 代码生成改为步数预算倒计数、在 rax 缓存上一帧结果、将 const_i64 操作数折叠为立即数、用 SSE 填充小 scratch 数组，并内联 const_str/str_len/str_slice/str_concat/str_index_of/json_get/json_at/json_len（错误路径仍走嵌入运行时，消息不变）。同会话 best-of-9 含启动：fib(27) 5.14→3.57 ms、strings x200k 10.41→6.32 ms、JSON x200k 130.03→74.24 ms、小数组 x200k 7.34→1.75 ms（共享 VM，有噪声；见 benchmarks/RESULTS.md）。二进制格式 1.2、116 opcode、16 MCP 工具不变。
 
 ## 状态
 
-版本 1.0.11（第 9 阶段）。完整规范见 SPEC.md（英文）；本页为摘要。
+版本 1.0.12（第 9 阶段）。完整规范见 SPEC.md（英文）；本页为摘要。
 
 ## 已知限制
 
@@ -66,6 +66,6 @@ cargo build --release
 
 注：本文为机器翻译摘要，尚未经母语者审校。
 
-## 定位 (1.0.11)
+## 定位 (1.0.12)
 
 Pmd 面向 AI 原生安全执行运行时：人设定需求与限制，智能体生成程序，验证器在执行前检查，能力限定副作用。诚实的 WebAssembly/eBPF/LLVM IR/PCC 对比与验证器限制见 `docs/POSITIONING.md`。智能体与公平基准工具位于 `benchmarks/agent_harness.py` 与 `benchmarks/fair_vector.py`；模拟智能体结果仅验证流水线，不是模型证据。

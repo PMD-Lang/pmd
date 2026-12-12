@@ -406,6 +406,25 @@ impl<'a> Buf<'a> {
         }
         self.len += 8;
     }
+    fn push_i64(&mut self, v: i64) {
+        // Fast decimal formatting (1.0.12): no fmt machinery.
+        let mut tmp = [0u8; 20];
+        let mut n = v.unsigned_abs();
+        let mut i = tmp.len();
+        loop {
+            i -= 1;
+            tmp[i] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
+        }
+        if v < 0 {
+            i -= 1;
+            tmp[i] = b'-';
+        }
+        self.push(&tmp[i..]);
+    }
     fn as_slice(&self) -> &'static [u8] {
         if self.ptr.is_null() {
             &[]
@@ -1128,6 +1147,7 @@ impl<'a> JsonParser<'a> {
                     usize::MAX / 2,
                     "json parse error: input exceeds size limit",
                 );
+                items.reserve(64); // 8 items, one allocation (1.0.12)
                 self.skip_ws();
                 if self.peek() == Some(b']') {
                     self.pos += 1;
@@ -1160,6 +1180,7 @@ impl<'a> JsonParser<'a> {
                     usize::MAX / 2,
                     "json parse error: input exceeds size limit",
                 );
+                entries.reserve(192); // 8 entries, one allocation (1.0.12)
                 self.skip_ws();
                 if self.peek() == Some(b'}') {
                     self.pos += 1;
@@ -1232,20 +1253,22 @@ impl<'a> JsonParser<'a> {
         // straight into the input text (immutable), no copy or
         // allocation. UTF-8 validity is checked once per chunk.
         let mut i = start;
+        let mut non_ascii = false;
         while i < self.bytes.len() {
             match self.bytes[i] {
                 b'"' => {
                     let chunk = &self.bytes[start..i];
-                    if chunk.iter().any(|&b| b >= 0x80)
-                        && core::str::from_utf8(chunk).is_err()
-                    {
+                    if non_ascii && core::str::from_utf8(chunk).is_err() {
                         return Err(self.err("invalid UTF-8"));
                     }
                     self.pos = i + 1;
                     return Ok((chunk.as_ptr(), chunk.len()));
                 }
                 b'\\' | 0x00..=0x1f => break,
-                _ => i += 1,
+                b => {
+                    non_ascii |= b >= 0x80;
+                    i += 1;
+                }
             }
         }
         // Escape path: copy plain chunks, decode escapes.
@@ -1440,7 +1463,7 @@ fn write_json(rt: &Rt, node: *const u64, out: &mut Buf) {
                     rt.fail(format_args!("json stringify error: non-finite number"));
                 }
                 if x.abs() < 1e15 && x == (x as i64) as f64 {
-                    let _ = write!(out, "{}", x as i64);
+                    out.push_i64(x as i64);
                 } else {
                     let _ = write!(out, "{x}");
                 }

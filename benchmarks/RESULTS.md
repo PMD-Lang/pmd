@@ -254,3 +254,22 @@ template agent (not an LLM): 50/50 success, 20 repair rounds,
 6,422 token-proxy (chars/4, not provider tokens), 0.242 s total.
 This validates the check/repair/run pipeline only. Real model
 claims require a real model under fixed tasks and budgets.
+
+## Native performance round (1.0.12, recorded 2026-12-12)
+
+Same session, shared VM (noisy; medians varied widely between
+repeats), best-of-9 including process startup, native x86_64 only,
+workloads from `benchmarks/bench.py`, outputs checked:
+
+| Workload | Before (1.0.11) | After (1.0.12) |
+|---|---:|---:|
+| fib(27) recursion | 5.14 ms | 3.57 ms |
+| strings slice/concat/len/index x200k | 10.41 ms | 6.32 ms |
+| json parse/get/stringify x200k | 130.03 ms | 74.24 ms |
+| arrays create/set/get x200k (size 16) | 7.34 ms | 1.75 ms |
+
+Before numbers are a single best-of-9 run at the start of the
+session; after numbers are the best of three best-of-9 runs at the
+end. The host was busy (JSON medians ranged 76-180 ms across
+repeats), so treat the ratios as indicative, not exact, and do not
+compare absolute values with earlier records on other hosts.

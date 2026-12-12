@@ -22,11 +22,11 @@ linker.
 - Website: <https://pmdlang.com>
 - Source repository: <https://github.com/PMD-Lang/pmd>
 - Contact: <thuong@pmdlang.com>
-- Current release: **Pmd 1.0.11**
+- Current release: **Pmd 1.0.12**
 - License: **MIT OR Apache-2.0**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.11](https://img.shields.io/badge/Version-1.0.11-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.12](https://img.shields.io/badge/Version-1.0.12-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -285,7 +285,7 @@ toolchain binary is 3,131,864 B; a clean toolchain build takes
 
 ## Installation
 
-> **Status:** Pmd 1.0.11 is the current stable release. Pmd is **not yet in
+> **Status:** Pmd 1.0.12 is the current stable release. Pmd is **not yet in
 > the official Ubuntu package archive** — `sudo apt install pmd` does not
 > work today. The supported routes are the `.deb` package, the release
 > tarball, the install script, or building from source with Cargo. A
@@ -296,12 +296,12 @@ toolchain binary is 3,131,864 B; a clean toolchain build takes
 
 ### Ubuntu / Debian (`.deb` package)
 
-Download `pmd_1.0.11_amd64.deb` from the release page at
+Download `pmd_1.0.12_amd64.deb` from the release page at
 <https://github.com/PMD-Lang/pmd/releases> (or from <https://pmdlang.com>),
 then install it with APT so dependencies are resolved automatically:
 
 ```bash
-sudo apt install ./pmd_1.0.11_amd64.deb
+sudo apt install ./pmd_1.0.12_amd64.deb
 pmd --version
 ```
 
@@ -311,14 +311,14 @@ or a VPS.
 ### Linux tarball
 
 Release tarballs are published for `x86_64` and `AArch64`
-(`pmd-1.0.11-linux-x86_64.tar.gz`, `pmd-1.0.11-linux-aarch64.tar.gz`),
+(`pmd-1.0.12-linux-x86_64.tar.gz`, `pmd-1.0.12-linux-aarch64.tar.gz`),
 together with `SHA256SUMS` for verification. The archive extracts into a
-`pmd-1.0.11-linux-x86_64/` subdirectory containing the `pmd` binary, the
+`pmd-1.0.12-linux-x86_64/` subdirectory containing the `pmd` binary, the
 license files, and an install script:
 
 ```bash
-tar -xzf pmd-1.0.11-linux-x86_64.tar.gz
-cd pmd-1.0.11-linux-x86_64
+tar -xzf pmd-1.0.12-linux-x86_64.tar.gz
+cd pmd-1.0.12-linux-x86_64
 ./install.sh            # installs to ~/.local by default
 pmd --version
 ```
@@ -331,8 +331,8 @@ Releases:
 
 ```bash
 ./install.sh                          # from this directory / tarball
-PMD_DOWNLOAD=1 ./install.sh           # download Pmd 1.0.11 from GitHub
-PMD_VERSION=1.0.11 PMD_DOWNLOAD=1 ./install.sh ~/.local
+PMD_DOWNLOAD=1 ./install.sh           # download Pmd 1.0.12 from GitHub
+PMD_VERSION=1.0.12 PMD_DOWNLOAD=1 ./install.sh ~/.local
 ```
 
 The script is [`install.sh`](./install.sh) in this repository; read it
@@ -348,7 +348,7 @@ git clone https://github.com/PMD-Lang/pmd.git
 cd pmd
 cargo build --release
 ./target/release/pmd --version
-# pmd 1.0.11
+# pmd 1.0.12
 ```
 
 Building Pmd itself needs only Cargo — there are no external crates.
@@ -658,7 +658,7 @@ The cloud guide is on the website at <https://pmdlang.com/cloud/>.
 
 ## Project Status and Roadmap
 
-Pmd 1.0.11 is the current stable release: the language, verifier, native
+Pmd 1.0.12 is the current stable release: the language, verifier, native
 compiler, web framework, Lambda runtime, package manager, MCP/LSP servers,
 formatter, and debugger are complete and tested — 169 tests, with CI
 running format, clippy, the full test suite, and an AArch64 build check on
@@ -711,4 +711,4 @@ Redistributions must preserve the attribution notice in
 
 **Pmd 1.0.7 — Windows/macOS backends, SQLite, WebSocket and TLS:** `pmd build --target windows-x86_64` emits a PE32+ console executable (kernel32 imports: VirtualAlloc, GetStdHandle, WriteFile, ExitProcess) and `--target macos-arm64` emits a Mach-O arm64 executable (libSystem `_mmap`/`_write`/`_exit`, ad-hoc code signature). Both cover the 59-opcode inline core subset only in 1.0.7; host-operation opcodes (strings, JSON, file I/O, FFI, SQLite, `print_str`/`print_f`) are rejected by name, so this is not yet full Windows/macOS parity — Linux x86_64/AArch64 remain the full 116-opcode targets. Four new SQLite opcodes (`sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close`, 0xd3–0xd6, capability `db`) use the system `libsqlite3` via dlopen in the interpreter and Linux native binaries; query results are JSON arrays of objects (100,000-row cap). Pmd Web gains an RFC 6455 WebSocket echo endpoint at `/ws` (text/binary echo, ping→pong, close handshake; not a programmable pub/sub bus) and built-in TLS termination via the system OpenSSL (`pmd serve --tls-cert PEM --tls-key PEM`; missing libssl is a startup error, never a silent plaintext fallback). GitHub Actions now runs a macOS/Windows/Ubuntu (x86_64 + ARM64) matrix that executes the PE/Mach-O/ELF outputs natively. The `.pd` binary format version 1.2 is unchanged; the ISA grows to 116 opcodes and MCP stays at 16 tools.
 
-**Pmd 1.0.11 — cross-platform test fixes:** the phase-7 FFI error test now loads the per-platform system library (`libSystem.B.dylib` on macOS, `msvcrt.dll` on Windows, `libc.so.6` on Linux) instead of hardcoding the Linux name, and generated `.pds` source now escapes Windows host paths (`C:\Users\...`) so backslashes are not read as string escapes (`\U`). No backend or platform test is skipped; the `.pd` binary format version 1.2, the 116 opcodes and the 16 MCP tools are unchanged.
+**Pmd 1.0.12 — native performance:** x86_64 codegen now counts the step budget down (one dec+branch per frame), caches the previous frame result in rax, folds const_i64 operands into immediates, fills small scratch arrays with SSE stores, and inlines const_str/str_len/str_slice/str_concat/str_index_of/json_get/json_at/json_len (error paths still use the embedded runtime, so messages are unchanged). Same-session best-of-9 including startup: fib(27) 5.14→3.57 ms, strings x200k 10.41→6.32 ms, JSON x200k 130.03→74.24 ms, small arrays x200k 7.34→1.75 ms (shared VM, noisy; see benchmarks/RESULTS.md). Binary format 1.2, 116 opcodes, 16 MCP tools unchanged.

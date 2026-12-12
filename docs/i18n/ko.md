@@ -52,11 +52,11 @@ cargo build --release
 
 **Pmd 1.0.7 — Windows/macOS 백엔드, SQLite, WebSocket, TLS:** `pmd build --target windows-x86_64`는 PE32+ 콘솔 실행 파일(kernel32 임포트: VirtualAlloc, GetStdHandle, WriteFile, ExitProcess)을, `--target macos-arm64`는 Mach-O arm64 실행 파일(libSystem `_mmap`/`_write`/`_exit`, ad-hoc 코드 서명)을 만듭니다. 둘 다 1.0.7에서는 59개 인라인 코어 opcode 부분집합만 지원하며, 호스트 연산 opcode(문자열, JSON, 파일 I/O, FFI, SQLite, `print_str`/`print_f`)는 이름과 함께 거부됩니다. 즉 아직 완전한 Windows/macOS 동등성은 아니고, Linux x86_64/AArch64가 여전히 전체 116 opcode 대상입니다. 새 SQLite opcode 4개(`sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close`, 0xd3–0xd6, capability `db`)는 인터프리터와 Linux 네이티브 바이너리에서 dlopen으로 시스템 `libsqlite3`를 사용합니다. 쿼리 결과는 객체들의 JSON 배열입니다(최대 100,000행). Pmd Web에는 RFC 6455 WebSocket echo 엔드포인트 `/ws`(텍스트/바이너리 에코, ping→pong, 종료 핸드셰이크; 프로그래밍 가능한 pub/sub 버스는 아님)와 시스템 OpenSSL 기반 내장 TLS 종료(`pmd serve --tls-cert PEM --tls-key PEM`; libssl이 없으면 시작 오류이며 조용히 평문으로 대체하지 않음)가 추가됐습니다. GitHub Actions는 이제 macOS/Windows/Ubuntu(x86_64 + ARM64) 매트릭스에서 PE/Mach-O/ELF 출력을 네이티브로 실행합니다. `.pd` 바이너리 형식 버전 1.2는 그대로이고, ISA는 116 opcode, MCP는 16개 도구입니다.
 
-**Pmd 1.0.11 — 크로스 플랫폼 테스트 수정:** phase-7 FFI 오류 테스트가 Linux 이름을 하드코딩하지 않고 플랫폼별 시스템 라이브러리(macOS에서는 `libSystem.B.dylib`, Windows에서는 `msvcrt.dll`, Linux에서는 `libc.so.6`)를 로드합니다. 생성되는 `.pds` 소스는 이제 Windows 호스트 경로(`C:\Users\...`)를 이스케이프하여 백슬래시가 문자열 이스케이프(`\U`)로 읽히지 않습니다. 백엔드/플랫폼 테스트를 건너뛰지 않으며, `.pd` 바이너리 형식 버전 1.2, 116개 opcode, 16개 MCP 도구는 그대로입니다.
+**Pmd 1.0.12 — 네이티브 성능:** x86_64 코드젠이 스텝 예산을 카운트다운하고, 이전 프레임 결과를 rax에 캐시하고, const_i64를 즉시값으로 접고, 작은 scratch 배열을 SSE로 채우며, const_str/str_len/str_slice/str_concat/str_index_of/json_get/json_at/json_len을 인라인합니다(오류 경로는 임베디드 런타임 유지). 같은 세션 best-of-9(시작 포함): fib(27) 5.14→3.57 ms, strings x200k 10.41→6.32 ms, JSON x200k 130.03→74.24 ms, 작은 배열 x200k 7.34→1.75 ms(공유 VM, 노이즈 있음). 바이너리 형식 1.2, 116 opcode, 16 MCP 도구 그대로입니다.
 
 ## 상태
 
-버전 1.0.11(9단계). 전체 사양은 SPEC.md(영어)이며, 이 페이지는 요약입니다.
+버전 1.0.12(9단계). 전체 사양은 SPEC.md(영어)이며, 이 페이지는 요약입니다.
 
 ## 알려진 제한
 
@@ -66,6 +66,6 @@ cargo build --release
 
 참고: 이 페이지는 기계 번역 요약이며 원어민 검토를 거치지 않았습니다.
 
-## 포지셔닝 (1.0.11)
+## 포지셔닝 (1.0.12)
 
 Pmd는 AI 네이티브 보안 실행 런타임을 지향합니다. 사람이 요구사항과 한계를 정하고, 에이전트가 프로그램을 만들며, 검증기가 실행 전에 확인하고, 케이퍼빌리티가 부작용을 제한합니다. WebAssembly/eBPF/LLVM IR/PCC와의 정직한 비교와 검증기 한계는 `docs/POSITIONING.md`를 보세요. 에이전트와 공정 벤치마크 하니스는 `benchmarks/agent_harness.py`와 `benchmarks/fair_vector.py`에 있으며, 시뮬레이션 에이전트 결과는 파이프라인 확인일 뿐 모델 증거가 아닙니다.
