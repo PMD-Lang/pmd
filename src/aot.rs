@@ -214,7 +214,7 @@ fn build_plan(prog: &Program, target: AotTarget) -> Result<Plan, String> {
     for (pc, frame) in prog.frames.iter().enumerate() {
         if !aot_supported_op(frame.op) {
             return Err(format!(
-                "AOT target {}: frame {pc}: opcode {} is not supported by AOT yet (strings/bytes/JSON/file/time/random are interpreter-only in Phase 3); run it with the interpreter (pmd run)",
+                "AOT target {}: frame {pc}: opcode {} is not supported by AOT yet (strings/bytes/JSON/file/time/random/HTTP are interpreter-only; web serving runs on the host runtime); run it with the interpreter (pmd run)",
                 target.name(),
                 frame.op.name()
             ));

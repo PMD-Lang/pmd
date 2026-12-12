@@ -1,0 +1,8 @@
+body {
+  font-family: system-ui, sans-serif;
+  margin: 2rem auto;
+  max-width: 42rem;
+  padding: 0 1rem;
+  line-height: 1.5;
+}
+code { background: #f0f0f0; padding: 0.1em 0.3em; border-radius: 0.25em; }

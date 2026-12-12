@@ -625,7 +625,7 @@ fn inspect_reports_phase2_metadata() {
 
 #[test]
 fn opcode_table_is_complete_and_unique() {
-    assert_eq!(Op::ALL.len(), 94);
+    assert_eq!(Op::ALL.len(), 98); // 94 through Phase 3 + 4 routing helpers in Phase 4
     let mut codes: Vec<u8> = Op::ALL.iter().map(|op| op.code()).collect();
     codes.sort_unstable();
     codes.dedup();

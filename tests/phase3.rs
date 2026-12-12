@@ -111,7 +111,7 @@ fn check_elf(bytes: &[u8], machine: u16) {
 fn aot_supports_48_core_opcodes() {
     let supported = Op::ALL.iter().filter(|op| aot_supported_op(**op)).count();
     assert_eq!(supported, 48);
-    assert_eq!(Op::ALL.len(), 94);
+    assert_eq!(Op::ALL.len(), 98);
 }
 
 #[test]

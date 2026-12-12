@@ -10,9 +10,12 @@
 //! Phase 2 adds functions with parameters/returns and bounded recursion,
 //! strings/bytes, bounded arrays, and a core stdlib (JSON, time, seeded
 //! random, capability-gated file I/O). Phase 3 adds AOT native code
-//! generation for Linux x86_64 and AArch64 (see `aot`). See SPEC.md.
+//! generation for Linux x86_64 and AArch64 (see `aot`). Phase 4 adds an
+//! HTTP/1.1 server runtime (see `http`) whose routing/handler logic is a
+//! `handle` function written in Pmd itself. See SPEC.md.
 
 pub mod aot;
+pub mod http;
 
 pub use aot::{aot_supported_op, compile_aot, AotTarget};
 
@@ -265,6 +268,11 @@ pub enum Op {
     FileWriteStr,
     FileAppendStr,
     FileExists,
+    // Phase 4: routing helpers (used by HTTP handlers written in Pmd)
+    StrStartsWith,
+    StrEndsWith,
+    StrIndexOf,
+    JsonValid,
 }
 
 impl Op {
@@ -291,7 +299,8 @@ impl Op {
         Op::JsonFromStr, Op::JsonFromBool, Op::JsonPush, Op::JsonSet,
         Op::TimeNowMs, Op::RandomSeed, Op::RandomNextI64, Op::RandomRange,
         Op::RandomF64, Op::FileReadStr, Op::FileWriteStr,
-        Op::FileAppendStr, Op::FileExists,
+        Op::FileAppendStr, Op::FileExists, Op::StrStartsWith,
+        Op::StrEndsWith, Op::StrIndexOf, Op::JsonValid,
     ];
 
     pub fn code(self) -> u8 {
@@ -390,6 +399,10 @@ impl Op {
             Op::FileWriteStr => 0xbe,
             Op::FileAppendStr => 0xbf,
             Op::FileExists => 0xc0,
+            Op::StrStartsWith => 0xc1,
+            Op::StrEndsWith => 0xc2,
+            Op::StrIndexOf => 0xc3,
+            Op::JsonValid => 0xc4,
         }
     }
     pub fn from_code(c: u8) -> Option<Op> {
@@ -491,6 +504,10 @@ impl Op {
             Op::FileWriteStr => "file_write_str",
             Op::FileAppendStr => "file_append_str",
             Op::FileExists => "file_exists",
+            Op::StrStartsWith => "str_starts_with",
+            Op::StrEndsWith => "str_ends_with",
+            Op::StrIndexOf => "str_index_of",
+            Op::JsonValid => "json_valid",
         }
     }
     pub fn from_name(s: &str) -> Option<Op> {
@@ -1464,6 +1481,21 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
                 expect(f.a, "path", Lane::Str)?;
                 Lane::Bool
             }
+            // Phase 4 routing helpers
+            Op::StrStartsWith | Op::StrEndsWith => {
+                expect(f.a, "src_a", Lane::Str)?;
+                expect(f.b, "src_b", Lane::Str)?;
+                Lane::Bool
+            }
+            Op::StrIndexOf => {
+                expect(f.a, "src_a", Lane::Str)?;
+                expect(f.b, "needle", Lane::Str)?;
+                Lane::I64
+            }
+            Op::JsonValid => {
+                expect(f.a, "src_a", Lane::Str)?;
+                Lane::Bool
+            }
         };
         lanes.push(lane);
         arg_types.push(this_arg_types);
@@ -2418,7 +2450,8 @@ pub fn assemble(source: &str) -> Result<Program, String> {
             | Op::JsonLen | Op::JsonAsI64 | Op::JsonAsF64 | Op::JsonAsStr
             | Op::JsonAsBool | Op::JsonFromI64 | Op::JsonFromF64
             | Op::JsonFromStr | Op::JsonFromBool | Op::RandomSeed
-            | Op::RandomRange | Op::FileReadStr | Op::FileExists => {
+            | Op::RandomRange | Op::FileReadStr | Op::FileExists
+            | Op::JsonValid => {
                 need(1)?;
                 Frame::new(op, r(args[0])?, -1, -1)
             }
@@ -2558,7 +2591,8 @@ pub fn decompile(prog: &Program) -> String {
             | Op::JsonLen | Op::JsonAsI64 | Op::JsonAsF64 | Op::JsonAsStr
             | Op::JsonAsBool | Op::JsonFromI64 | Op::JsonFromF64
             | Op::JsonFromStr | Op::JsonFromBool | Op::RandomSeed
-            | Op::RandomRange | Op::FileReadStr | Op::FileExists => {
+            | Op::RandomRange | Op::FileReadStr | Op::FileExists
+            | Op::JsonValid => {
                 format!("%{}", f.a)
             }
             _ => format!("%{} %{}", f.a, f.b),
@@ -3542,6 +3576,27 @@ impl<'a> Executor<'a> {
                     let path = as_str(get(&slots, start, f.a, pc)?, pc)?;
                     Value::Bool(std::path::Path::new(&path).exists())
                 }
+                // Phase 4 routing helpers. str_index_of returns the byte
+                // index of the first occurrence, or -1 when absent.
+                Op::StrStartsWith => {
+                    let a = as_str(get(&slots, start, f.a, pc)?, pc)?;
+                    let b = as_str(get(&slots, start, f.b, pc)?, pc)?;
+                    Value::Bool(a.starts_with(&b))
+                }
+                Op::StrEndsWith => {
+                    let a = as_str(get(&slots, start, f.a, pc)?, pc)?;
+                    let b = as_str(get(&slots, start, f.b, pc)?, pc)?;
+                    Value::Bool(a.ends_with(&b))
+                }
+                Op::StrIndexOf => {
+                    let a = as_str(get(&slots, start, f.a, pc)?, pc)?;
+                    let b = as_str(get(&slots, start, f.b, pc)?, pc)?;
+                    Value::I64(a.find(&b).map(|i| i as i64).unwrap_or(-1))
+                }
+                Op::JsonValid => {
+                    let s = as_str(get(&slots, start, f.a, pc)?, pc)?;
+                    Value::Bool(parse_json(&s).is_ok())
+                }
             };
             self.out.last = Some(value.clone());
             slots[pc - start] = Some(value);
@@ -3574,6 +3629,70 @@ pub fn run(prog: &Program) -> Result<RunOutput, String> {
                 };
                 exec.exec_segment(prog.main_entry, prog.frames.len(), &[], 0)?;
                 Ok(exec.out)
+            })
+            .map_err(|e| format!("cannot spawn interpreter thread: {e}"))?;
+        handle
+            .join()
+            .map_err(|_| "interpreter thread panicked".to_string())?
+    })
+}
+
+/// Call a named function in a verified program with host-supplied
+/// arguments. This is how the HTTP runtime (see `http`) invokes the
+/// `handle` function a web program defines in Pmd: routing and handler
+/// logic live in the .pds program, the host only supplies the request
+/// and reads back the return value.
+///
+/// Verifies the program first, checks argument lanes against the
+/// function signature, and runs with the program's declared call
+/// depth/budget and the interpreter step limit, on a large-stack
+/// thread like `run`. Returns the return value plus any lines the
+/// function printed (print ops still need the `stdio` capability).
+/// Each call gets a fresh executor, so the random generator restarts
+/// from its default seed per call.
+pub fn call_function(
+    prog: &Program,
+    name: &str,
+    args: &[Value],
+) -> Result<(Value, Vec<String>), String> {
+    verify(prog)?;
+    let func = prog
+        .functions
+        .iter()
+        .find(|f| prog.function_name(f) == name)
+        .ok_or_else(|| format!("program has no function named {name}"))?;
+    if args.len() != func.params.len() {
+        return Err(format!(
+            "function {name} takes {} argument(s), got {}",
+            func.params.len(),
+            args.len()
+        ));
+    }
+    for (i, (arg, want)) in args.iter().zip(func.params.iter()).enumerate() {
+        if arg.lane() != *want {
+            return Err(format!(
+                "function {name} argument {i} must be {want}, got {}",
+                arg.lane()
+            ));
+        }
+    }
+    let (entry, len) = (func.entry as usize, func.len as usize);
+    std::thread::scope(|scope| {
+        let handle = std::thread::Builder::new()
+            .name("pmd-call".to_string())
+            .stack_size(256 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                let mut exec = Executor {
+                    prog,
+                    out: RunOutput::default(),
+                    steps: 0,
+                    calls: 0,
+                    rng_state: 0,
+                };
+                let value = exec
+                    .exec_segment(entry, entry + len, args, 0)?
+                    .ok_or_else(|| format!("function {name} ended without a return"))?;
+                Ok((value, exec.out.lines))
             })
             .map_err(|e| format!("cannot spawn interpreter thread: {e}"))?;
         handle

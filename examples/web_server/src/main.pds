@@ -1,0 +1,103 @@
+# Pmd Web handler. The host runtime owns sockets, static files, and
+# the reserved /health + /metrics endpoints; routing and handler logic
+# live here, in Pmd.
+#
+# Contract: fn handle(method, path, query, body, headers) -> str
+#   method  "GET" / "POST" / ... (HEAD arrives as GET; body suppressed)
+#   path    percent-decoded, query removed, e.g. "/api/hello"
+#   query   raw query string, not decoded ("" when absent)
+#   body    request body as UTF-8 text ("" when absent)
+#   headers "name: value" lines, names lower-cased
+# Return "<status>\n<content-type>\n<body>". Status 0 means "pass":
+# fall through to static files in the docroot, then 404.
+cap net,stdio,clock
+
+fn hello_body() -> str {
+  %empty = json_null
+  %k1 = const_str "message"
+  %v1s = const_str "hello from Pmd"
+  %v1 = json_from_str %v1s
+  %o1 = json_set %empty %k1 %v1
+  %k2 = const_str "service"
+  %v2s = const_str "pmd-web"
+  %v2 = json_from_str %v2s
+  %o2 = json_set %o1 %k2 %v2
+  %out_s = json_stringify %o2
+  %out = return %out_s
+}
+
+fn handle(str, str, str, str, str) -> str {
+  %method = param 0
+  %path = param 1
+  %query = param 2
+  %body = param 3
+  %headers = param 4
+  %get = const_str "GET"
+  %is_get = str_eq %method %get
+  %post = const_str "POST"
+  %is_post = str_eq %method %post
+  %json_head = const_str "200\napplication/json; charset=utf-8\n"
+
+  # GET /api/hello -> JSON greeting built with the JSON stdlib.
+  %hello_path = const_str "/api/hello"
+  %is_hello = str_eq %path %hello_path
+  %hello_get = and_bool %is_hello %is_get
+  %j_hello = jump_if_false %hello_get check_hello_method
+  %hello = call hello_body
+  %hello_resp = str_concat %json_head %hello
+  %out_hello = return %hello_resp
+  label check_hello_method:
+  %j_hello_m = jump_if_false %is_hello check_echo
+  %hello_405 = const_str "405\napplication/json; charset=utf-8\n{\"error\":\"method not allowed\",\"allow\":\"GET\"}"
+  %out_hello_405 = return %hello_405
+
+  # POST /api/echo -> validate the JSON body, then echo it back.
+  label check_echo:
+  %echo_path = const_str "/api/echo"
+  %is_echo = str_eq %path %echo_path
+  %echo_post = and_bool %is_echo %is_post
+  %j_echo = jump_if_false %echo_post check_echo_method
+  %valid = json_valid %body
+  %j_valid = jump_if_false %valid echo_bad_json
+  %echo_resp = str_concat %json_head %body
+  %out_echo = return %echo_resp
+  label echo_bad_json:
+  %echo_400 = const_str "400\napplication/json; charset=utf-8\n{\"error\":\"request body is not valid JSON\"}"
+  %out_echo_400 = return %echo_400
+  label check_echo_method:
+  %j_echo_m = jump_if_false %is_echo check_time
+  %echo_405 = const_str "405\napplication/json; charset=utf-8\n{\"error\":\"method not allowed\",\"allow\":\"POST\"}"
+  %out_echo_405 = return %echo_405
+
+  # GET /api/time -> current Unix time in milliseconds (cap clock).
+  label check_time:
+  %time_path = const_str "/api/time"
+  %is_time = str_eq %path %time_path
+  %time_get = and_bool %is_time %is_get
+  %j_time = jump_if_false %time_get check_api_prefix
+  %now = time_now_ms
+  %now_s = i64_to_str %now
+  %time_open = const_str "200\napplication/json; charset=utf-8\n{\"now_ms\":"
+  %time_mid = str_concat %time_open %now_s
+  %time_close = const_str "}"
+  %time_resp = str_concat %time_mid %time_close
+  %out_time = return %time_resp
+
+  # Any other /api/* route is a JSON 404, decided here in Pmd.
+  label check_api_prefix:
+  %api_prefix = const_str "/api/"
+  %is_api = str_starts_with %path %api_prefix
+  %j_api = jump_if_false %is_api pass
+  %api_404 = const_str "404\napplication/json; charset=utf-8\n{\"error\":\"not found\"}"
+  %out_api_404 = return %api_404
+
+  # Everything else: static files / 404 page from the docroot.
+  label pass:
+  %pass_resp = const_str "0\ntext/plain; charset=utf-8\n"
+  %out_pass = return %pass_resp
+}
+
+# Main runs only under `pmd run`; `pmd serve` calls handle() per request
+# and does not execute main.
+%hint = const_str "Pmd Web handler. Start the server with: pmd serve ."
+%printed = print_str %hint

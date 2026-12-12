@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>web_server — Pmd Web</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+<h1>web_server</h1>
+<p>Served by Pmd Web: static files from <code>public/</code>, routing and
+the JSON API in <code>src/main.pds</code>.</p>
+<p>API says: <code id="api">loading…</code></p>
+<ul>
+<li><a href="/api/hello">/api/hello</a> — JSON from the Pmd handler</li>
+<li><a href="/api/time">/api/time</a> — Unix time from the Pmd handler</li>
+<li><a href="/health">/health</a> — host health endpoint</li>
+<li><a href="/metrics">/metrics</a> — Prometheus metrics</li>
+</ul>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

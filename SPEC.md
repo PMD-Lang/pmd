@@ -1,4 +1,4 @@
-# Pmd Clean-Room Specification — Phase 3
+# Pmd Clean-Room Specification — Phase 4
 
 This is an original design created for the Pmd clean-room rewrite.
 The binary layout, opcode numbering, assembler syntax, and implementation
@@ -79,7 +79,7 @@ vec<f64> in arithmetic and comparisons.
 
 ### Capabilities
 
-`stdio=1<<0`, `fs_read=1<<1`, `fs_write=1<<2`, `net=1<<3` (reserved),
+`stdio=1<<0`, `fs_read=1<<1`, `fs_write=1<<2`, `net=1<<3` (required of HTTP handler programs, §10),
 `clock=1<<4`, `random=1<<5`. A frame that needs a capability not granted
 in the header is rejected by the verifier, and `run` always verifies
 first, so ungranted effects never execute. Capabilities gate access;
@@ -151,7 +151,7 @@ Calls build an argument list with `arg` (first argument) and `arg_push`
   `fs_write` and return the number of bytes written. Reads are capped
   at 16 MiB and must be valid UTF-8.
 
-## 6. Opcodes (94 total)
+## 6. Opcodes (98 total)
 
 Phase 1 (29): `const_f64` 0x01, `const_i64` 0x02, `load_arena` 0x03,
 `add_f`/`sub_f`/`mul_f`/`div_f` 0x10–0x13, `neg_f` 0x14,
@@ -193,6 +193,11 @@ Phase 2 stdlib (9): `time_now_ms` 0xb8, `random_seed` 0xb9,
 `random_next_i64` 0xba, `random_range` 0xbb, `random_f64` 0xbc,
 `file_read_str` 0xbd, `file_write_str` 0xbe, `file_append_str` 0xbf,
 `file_exists` 0xc0.
+
+Phase 4 routing helpers (4): `str_starts_with` 0xc1, `str_ends_with`
+0xc2, `str_index_of` 0xc3 (byte index of first occurrence, -1 when
+absent), `json_valid` 0xc4 (bool; lets a handler reject a malformed
+JSON body with 400 instead of failing).
 
 Three-operand ops (`select`, `str_slice`, `bytes_slice`,
 `array_i64_set`, `array_f64_set`, `json_set`) store the third operand's
@@ -261,7 +266,7 @@ It has two `PT_LOAD` segments (R+X code, R+W data) and no `PT_INTERP`.
 Aliases `amd64` / `arm64` are accepted for the target names. Without
 `-o`, the native output name is the input file stem.
 
-### Supported subset (48 of 94 opcodes)
+### Supported subset (48 of 98 opcodes)
 
 Constants (`const_f64`, `const_i64`, `const_bool`), `load_arena`,
 functions (`param`, `arg`, `arg_push`, `call`, `return`), f64/i64
@@ -276,9 +281,9 @@ comparisons (`cmp_gt/lt/eq_f`, `cmp_gt/lt/eq_i`), `select`,
 Scalar, `vec<f64>`, `vec<bool>`, `arr_i64`, and `arr_f64` lanes are
 supported, including scalar broadcast in vector arithmetic.
 
-Everything else — strings/bytes, `print_str`, JSON, and the
-file/time/random stdlib, plus any function signature using those
-lanes — is rejected at compile time with an error naming the frame
+Everything else — strings/bytes, `print_str`, JSON, the Phase 4
+routing helpers, HTTP serving, and the file/time/random stdlib, plus
+any function signature using those lanes — is rejected at compile time with an error naming the frame
 and opcode. AOT never silently emits a wrong binary; such programs
 still run with the interpreter (`pmd run`).
 
@@ -309,15 +314,124 @@ its ELF structure is validated in tests and its instruction stream
 was checked with a disassembler during development, but it has not
 yet been executed on ARM hardware or an emulator in this environment.
 
-## 10. Roadmap
+## 10. HTTP server and Pmd Web (Phase 4)
 
-- Phase 4: HTTP server stdlib and the Pmd Web framework on this core.
+The HTTP runtime (`src/http.rs`) is written from scratch on `std::net`;
+there are no external dependencies. Design split: the host runtime
+owns sockets, request parsing, static files, and the reserved
+`/health` + `/metrics` endpoints, while **routing and handler logic
+live in the Pmd program**. This keeps the framework programmable in
+Pmd without forcing socket-level opcodes into a language that has no
+closures or unbounded loops; the `net` capability gates it instead.
+
+### Handler contract
+
+A web program declares `cap net` and defines:
+
+```text
+fn handle(str, str, str, str, str) -> str
+  params: method, path, query, body, headers
+  return: "<status>\n<content-type>\n<body>"
+```
+
+- `method`: `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`OPTIONS`. `HEAD` is
+  dispatched as `GET` and the response body is suppressed on the wire
+  (Content-Length keeps the GET value), so handlers only write `GET`.
+  Any other method token is answered `405` by the host before the
+  handler runs.
+- `path`: percent-decoded, query removed, always starting with `/`.
+  Exact routes use `str_eq`; prefix routes use `str_starts_with`.
+- `query`: raw query string, not percent-decoded (`""` when absent).
+- `body`: request body as UTF-8 text (`""` when absent). A non-UTF-8
+  body is rejected `400` before the handler runs.
+- `headers`: `"name: value"` lines, names lower-cased.
+- Return status `0` means **pass**: fall through to static files, then
+  404. Any other status must be 100..=599; a malformed return value
+  or a handler runtime error becomes `500` (details logged by
+  `pmd serve`, not leaked to the client). The handler cannot set
+  extra response headers (no `Location`/`Set-Cookie`) in this phase.
+- Each request calls `handle` through `call_function` with a fresh
+  executor: the program's declared call depth/budget and the
+  interpreter step limit apply per request, and the random generator
+  restarts from its default seed. There is no wall-clock handler
+  timeout beyond those bounds. `pmd serve` verifies the program and
+  the handler signature at startup and does **not** execute `main`
+  (main is for `pmd run` smoke checks). Handler print output needs
+  `cap stdio` and is logged to the server's stderr.
+
+### Host endpoints and static files
+
+- `GET /health` → `{"status":"ok","uptime_seconds":N}` JSON.
+  `GET /metrics` → Prometheus text: `pmd_http_requests_total`,
+  `pmd_http_responses_total{class="2xx"|"3xx"|"4xx"|"5xx"}`,
+  `pmd_http_active_connections`, `pmd_http_uptime_seconds`, `pmd_up 1`.
+  Both are reserved: answered before the handler, other methods `405`.
+- Static files are served from the docroot for any path the handler
+  passes on, plus a `/static/<rest>` prefix route onto the docroot
+  root. A directory serves its `index.html`. Content-Type by
+  extension: html/css/js/json/svg/png/jpg/gif/webp/ico/txt/md/xml/
+  wasm/pdf/woff/woff2, else `application/octet-stream`.
+- Path safety: the path is percent-decoded first, then any segment
+  starting with `.` (dotfiles, `.`, `..` — including `.well-known`)
+  is `403`, backslash/control characters are `400`, and the
+  canonicalized file must stay inside the canonicalized docroot, so
+  symlink escapes are `403` too. Static files are capped at 16 MiB.
+- `404`: `public/404.html` when present (except under `/api/`, which
+  gets a JSON error), else a plain-text/JSON error body. A static
+  file hit with a non-GET/HEAD method is `405` with `Allow: GET, HEAD`;
+  `OPTIONS` on a static file is `204` with `Allow`.
+
+### Protocol behavior and limits
+
+HTTP/1.0 and 1.1 request lines, headers, and `Content-Length` bodies
+(including `Expect: 100-continue`). One request per connection;
+responses carry `Server`, `Date`, `Content-Type`, `Content-Length`,
+`Connection: close`, and `Cache-Control: no-cache`. Defaults, all
+configurable in `ServerConfig`: header block ≤ 16 KiB (`431`), body
+≤ 1 MiB (`413`), read/write timeouts 5 s (`408` on a stalled
+request), at most 128 concurrent connections (excess `503`),
+thread-per-connection so a disconnected or slow client never blocks
+others. Conflicting/duplicate `Content-Length` is `400`; chunked
+request bodies are `501` (send `Content-Length`).
+
+Not in this phase: TLS, keep-alive, HTTP/2, WebSockets, chunked
+request or response bodies, range requests, compression, directory
+listings, binary request/response bodies for the handler, custom
+response headers from the handler, and AOT-compiled web serving —
+**the web server runs on the interpreter/host runtime**; AOT still
+rejects string/JSON/HTTP programs with a clear error.
+
+### CLI and project layout
+
+```sh
+pmd new --web myapp        # scaffold (also: pmd new myapp --web)
+pmd serve myapp            # 127.0.0.1:8080 by default (loopback only)
+pmd serve myapp --port 3000 --host 0.0.0.0 --docroot public
+pmd dev myapp              # alias for pmd serve
+pmd serve src/main.pds     # serve a handler file directly
+```
+
+The scaffold is `src/main.pds` (handler with `GET /api/hello`,
+`POST /api/echo` with JSON validation, `GET /api/time`, JSON 404 for
+unknown `/api/*`, pass-through otherwise), `public/` (`index.html`,
+`style.css`, `app.js`, `404.html`), `pmd.toml`, and `README.md`.
+`pmd.toml` is a flat subset (`name`, `port`, `host`, `docroot`,
+`entry` as `key = value` lines); CLI flags override it. Serving a
+directory uses `src/main.pds` or `main.pds` as the handler and
+`public/` as the docroot when present; a directory with no handler
+program is served static-only. `examples/web_server/` is the same
+project, checked into the repo and exercised by the test suite over
+real TCP on an ephemeral port.
+
+## 11. Roadmap
+
 - Phase 5: MCP server, package manager, formatter/LSP, Lambda runtime.
 
-Phase 3 is a language + core-stdlib + AOT milestone. It is
+Phase 4 is a language + core-stdlib + AOT + web milestone. It is
 intentionally **not** equivalent to a full-featured language yet: AOT
 covers the numeric core subset only (strings/JSON/file/time/random
-are interpreter-only), and there is no HTTP, no FFI, no
+and HTTP serving are interpreter/host-runtime only), HTTP has no
+TLS/keep-alive/HTTP/2/chunked bodies, and there is no FFI, no
 closures/globals, no mutable aliasing (arrays and JSON values are
 copy-on-write), and file access is capability-gated but not sandboxed
 to a directory.
