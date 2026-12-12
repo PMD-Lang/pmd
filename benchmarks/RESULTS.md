@@ -239,3 +239,18 @@ Best of 3:
 | Node runtime binary (no per-program binary) | - | 126,879,696 B |
 | Python runtime binary (no per-program binary) | - | 8,020,928 B |
 | Clean toolchain build (`cargo build --release`, temp copy, no target/) | 40.8 s | - |
+
+## Fair vector + agent harness (1.0.11, recorded 2026-12-12)
+
+`benchmarks/fair_vector.py`: same algorithm/data/output, 1M f64,
+10 passes, single thread, no ZoneMap/block skipping, SIMD for every
+entry (Pmd AVX2 fused; C `-O2 -march=native`; Rust `-O
+target-cpu=native`), best-of-5 including startup, shared VM:
+Pmd native 7.7 ms, Rust 9.2 ms, C 17.5 ms. One run on a noisy host;
+treat small gaps as ties and re-run before quoting.
+
+`benchmarks/agent_harness.py`: 50 deterministic tasks, simulated
+template agent (not an LLM): 50/50 success, 20 repair rounds,
+6,422 token-proxy (chars/4, not provider tokens), 0.242 s total.
+This validates the check/repair/run pipeline only. Real model
+claims require a real model under fixed tasks and budgets.

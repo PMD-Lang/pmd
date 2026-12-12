@@ -1,10 +1,10 @@
-# Installer Pmd 1.0.10 sur Ubuntu
+# Installer Pmd 1.0.11 sur Ubuntu
 
 [en](INSTALL_UBUNTU.md) · [vi](INSTALL_UBUNTU.vi.md) · [zh](INSTALL_UBUNTU.zh.md) · [ja](INSTALL_UBUNTU.ja.md) · [ko](INSTALL_UBUNTU.ko.md) · [ru](INSTALL_UBUNTU.ru.md) · [de](INSTALL_UBUNTU.de.md) · **fr** · [es](INSTALL_UBUNTU.es.md) · [pt](INSTALL_UBUNTU.pt.md) · [it](INSTALL_UBUNTU.it.md) · [nl](INSTALL_UBUNTU.nl.md)
 
-Pmd 1.0.10 est distribué sous forme d'un unique binaire `pmd`. Ce guide présente quatre façons de l'installer sur Ubuntu (et les autres distributions basées sur Debian) : le paquet `.deb`, une archive tarball de la version, le script `install.sh` fourni et la compilation depuis les sources avec Cargo.
+Pmd 1.0.11 est distribué sous forme d'un unique binaire `pmd`. Ce guide présente quatre façons de l'installer sur Ubuntu (et les autres distributions basées sur Debian) : le paquet `.deb`, une archive tarball de la version, le script `install.sh` fourni et la compilation depuis les sources avec Cargo.
 
-> **Note :** Pmd n'est **pas encore disponible dans les dépôts apt officiels d'Ubuntu/Debian**, donc `apt install pmd` ne fonctionnera pas. Téléchargez les paquets ci-dessous depuis la version GitHub : <https://github.com/PMD-Lang/pmd/releases/tag/v1.0.10>.
+> **Note :** Pmd n'est **pas encore disponible dans les dépôts apt officiels d'Ubuntu/Debian**, donc `apt install pmd` ne fonctionnera pas. Téléchargez les paquets ci-dessous depuis la version GitHub : <https://github.com/PMD-Lang/pmd/releases/tag/v1.0.11>.
 
 ## Prérequis
 
@@ -14,20 +14,20 @@ Pmd 1.0.10 est distribué sous forme d'un unique binaire `pmd`. Ce guide présen
 
 ## Option 1 — Paquet .deb (x86_64, recommandé)
 
-Téléchargez `pmd_1.0.10_amd64.deb` depuis la version v1.0.10, puis installez-le avec apt pour résoudre les dépendances automatiquement :
+Téléchargez `pmd_1.0.11_amd64.deb` depuis la version v1.0.11, puis installez-le avec apt pour résoudre les dépendances automatiquement :
 
 ```bash
-sudo apt install ./pmd_1.0.10_amd64.deb
+sudo apt install ./pmd_1.0.11_amd64.deb
 ```
 
-(Équivalent : `sudo dpkg -i pmd_1.0.10_amd64.deb`.) Le binaire est installé sous `/usr/bin/pmd`. Le `.deb` n'est actuellement publié que pour amd64 ; sur arm64, utilisez la tarball ou `install.sh` ci-dessous.
+(Équivalent : `sudo dpkg -i pmd_1.0.11_amd64.deb`.) Le binaire est installé sous `/usr/bin/pmd`. Le `.deb` n'est actuellement publié que pour amd64 ; sur arm64, utilisez la tarball ou `install.sh` ci-dessous.
 
 ## Option 2 — Tarball de la version (x86_64 ou AArch64)
 
-Téléchargez la tarball correspondant à votre architecture — `pmd-1.0.10-linux-x86_64.tar.gz` ou `pmd-1.0.10-linux-aarch64.tar.gz` — puis extrayez-la et installez le binaire :
+Téléchargez la tarball correspondant à votre architecture — `pmd-1.0.11-linux-x86_64.tar.gz` ou `pmd-1.0.11-linux-aarch64.tar.gz` — puis extrayez-la et installez le binaire :
 
 ```bash
-tar -xzf pmd-1.0.10-linux-x86_64.tar.gz   # ou ...-aarch64.tar.gz
+tar -xzf pmd-1.0.11-linux-x86_64.tar.gz   # ou ...-aarch64.tar.gz
 sudo install -m 755 pmd /usr/local/bin/pmd
 ```
 
@@ -42,7 +42,7 @@ install -m 755 pmd ~/.local/bin/pmd
 
 La version inclut un script `install.sh`. Par défaut, il installe dans `$HOME/.local` (binaire sous `$HOME/.local/bin/pmd`) ; passez un préfixe pour changer cela, par ex. `./install.sh /usr/local`.
 
-Télécharger et installer la version épinglée (1.0.10) depuis GitHub Releases :
+Télécharger et installer la version épinglée (1.0.11) depuis GitHub Releases :
 
 ```bash
 PMD_DOWNLOAD=1 ./install.sh
@@ -51,7 +51,7 @@ PMD_DOWNLOAD=1 ./install.sh
 Ou installer depuis une tarball déjà téléchargée :
 
 ```bash
-PMD_TARBALL=./pmd-1.0.10-linux-x86_64.tar.gz ./install.sh
+PMD_TARBALL=./pmd-1.0.11-linux-x86_64.tar.gz ./install.sh
 ```
 
 Définissez `PMD_VERSION` pour épingler une autre version. Le script détecte automatiquement x86_64 et AArch64 et avertit si le répertoire d'installation n'est pas dans votre `PATH`.
@@ -71,7 +71,7 @@ La compilation ne nécessite que Cargo — Pmd n'a aucune dépendance de crate e
 
 ```bash
 pmd --version
-# pmd 1.0.10
+# pmd 1.0.11
 ```
 
 En option, testez rapidement le serveur web intégré (il sert le répertoire courant ainsi que `/health` et `/metrics`) :

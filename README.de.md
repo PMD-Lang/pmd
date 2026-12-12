@@ -13,7 +13,7 @@
 **Pmd ist eine binäre Programmiersprache, die dafür entworfen wurde, dass KI-Agenten in ihr Software schreiben, verifizieren und ausführen.** Programme sind Graphen aus festen 16-Byte-Befehlsrahmen. Ein statischer Verifizierer prüft vor jeder Ausführung Struktur, Grenzen, Typen, Aufruflimits und Fähigkeitsrechte, und die symbolische Assemblerform (`.pds`) hält Programme für Menschen und Agenten gleichermaßen lesbar.
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.10](https://img.shields.io/badge/Version-1.0.10-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.11](https://img.shields.io/badge/Version-1.0.11-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -49,11 +49,11 @@
 
 **Pmd 1.0.7 — Windows/macOS-Backends, SQLite, WebSocket und TLS:** `pmd build --target windows-x86_64` erzeugt eine PE32+-Konsolenanwendung (kernel32-Importe: VirtualAlloc, GetStdHandle, WriteFile, ExitProcess), `--target macos-arm64` eine Mach-O-arm64-Datei (libSystem `_mmap`/`_write`/`_exit`, Ad-hoc-Signatur). Beide decken in 1.0.7 nur die Inline-Kernmenge von 59 Opcodes ab; Host-Operations-Opcodes (Strings, JSON, Datei-I/O, FFI, SQLite, `print_str`/`print_f`) werden namentlich abgelehnt — das ist noch keine vollständige Windows/macOS-Parität; Linux x86_64/AArch64 bleiben die Ziele mit allen 116 Opcodes. Vier neue SQLite-Opcodes (`sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close`, 0xd3–0xd6, Capability `db`) nutzen die System-`libsqlite3` per dlopen im Interpreter und in nativen Linux-Binaries; Abfrageergebnisse sind JSON-Arrays von Objekten (Limit 100.000 Zeilen). Pmd Web erhält einen RFC-6455-WebSocket-Echo-Endpunkt `/ws` (Text-/Binär-Echo, Ping→Pong, Close-Handshake; kein programmierbarer Pub/Sub-Bus) und eingebaute TLS-Terminierung über das System-OpenSSL (`pmd serve --tls-cert PEM --tls-key PEM`; fehlendes libssl ist ein Startfehler, niemals ein stiller Klartext-Fallback). GitHub Actions führt jetzt eine macOS/Windows/Ubuntu-Matrix (x86_64 + ARM64) aus, die PE/Mach-O/ELF-Ausgaben nativ ausführt. Das `.pd`-Binärformat Version 1.2 bleibt unverändert; die ISA wächst auf 116 Opcodes, MCP bleibt bei 16 Tools.
 
-**Pmd 1.0.10 — plattformübergreifende Testfixes:** Der FFI-Fehlertest aus Phase 7 lädt jetzt die Systembibliothek der jeweiligen Plattform (`libSystem.B.dylib` unter macOS, `msvcrt.dll` unter Windows, `libc.so.6` unter Linux) statt des fest verdrahteten Linux-Namens, und generierter `.pds`-Quelltext escaped jetzt Windows-Hostpfade (`C:\Users\...`), damit Backslashes nicht als String-Escapes (`\U`) gelesen werden. Kein Backend- oder Plattformtest wird übersprungen; das `.pd`-Binärformat Version 1.2, die 116 Opcodes und die 16 MCP-Tools bleiben unverändert.
+**Pmd 1.0.11 — plattformübergreifende Testfixes:** Der FFI-Fehlertest aus Phase 7 lädt jetzt die Systembibliothek der jeweiligen Plattform (`libSystem.B.dylib` unter macOS, `msvcrt.dll` unter Windows, `libc.so.6` unter Linux) statt des fest verdrahteten Linux-Namens, und generierter `.pds`-Quelltext escaped jetzt Windows-Hostpfade (`C:\Users\...`), damit Backslashes nicht als String-Escapes (`\U`) gelesen werden. Kein Backend- oder Plattformtest wird übersprungen; das `.pd`-Binärformat Version 1.2, die 116 Opcodes und die 16 MCP-Tools bleiben unverändert.
 
 ## Installation
 
-Laden Sie Pmd 1.0.10 von den [GitHub Releases](https://github.com/PMD-Lang/pmd/releases) herunter: Tarballs für Linux x86_64 und AArch64 oder das Debian-Paket, prüfbar über `SHA256SUMS`.
+Laden Sie Pmd 1.0.11 von den [GitHub Releases](https://github.com/PMD-Lang/pmd/releases) herunter: Tarballs für Linux x86_64 und AArch64 oder das Debian-Paket, prüfbar über `SHA256SUMS`.
 
 ```sh
 ./install.sh
@@ -63,6 +63,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-Die aktuelle stabile Version ist 1.0.10. Die vollständige Spezifikation steht in [SPEC.md](SPEC.md) (Englisch); diese Seite ist eine Zusammenfassung.
+Die aktuelle stabile Version ist 1.0.11. Die vollständige Spezifikation steht in [SPEC.md](SPEC.md) (Englisch); diese Seite ist eine Zusammenfassung.
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

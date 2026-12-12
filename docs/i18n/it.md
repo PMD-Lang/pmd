@@ -52,11 +52,11 @@ cargo build --release
 
 **Pmd 1.0.7 — backend Windows/macOS, SQLite, WebSocket e TLS:** `pmd build --target windows-x86_64` produce un eseguibile console PE32+ (import kernel32: VirtualAlloc, GetStdHandle, WriteFile, ExitProcess) e `--target macos-arm64` un eseguibile Mach-O arm64 (libSystem `_mmap`/`_write`/`_exit`, firma ad hoc). Entrambi in 1.0.7 coprono solo il sottoinsieme inline di 59 opcode; gli opcode di operazioni host (stringhe, JSON, file, FFI, SQLite, `print_str`/`print_f`) sono rifiutati per nome — non è ancora parità completa Windows/macOS; Linux x86_64/AArch64 restano i target completi da 116 opcode. Quattro nuovi opcode SQLite (`sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close`, 0xd3–0xd6, capability `db`) usano la `libsqlite3` di sistema via dlopen nell'interprete e nei binari nativi Linux; i risultati sono array JSON di oggetti (limite 100.000 righe). Pmd Web aggiunge un endpoint WebSocket echo RFC 6455 su `/ws` (echo testo/binario, ping→pong, handshake di chiusura; non un bus pub/sub programmabile) e terminazione TLS integrata tramite OpenSSL di sistema (`pmd serve --tls-cert PEM --tls-key PEM`; libssl assente = errore di avvio, mai fallback silenzioso in chiaro). GitHub Actions ora esegue una matrice macOS/Windows/Ubuntu (x86_64 + ARM64) che esegue nativamente gli output PE/Mach-O/ELF. Il formato binario `.pd` versione 1.2 è invariato; l'ISA sale a 116 opcode e MCP resta a 16 strumenti.
 
-**Pmd 1.0.10 — correzioni ai test multipiattaforma:** il test degli errori FFI della fase 7 ora carica la libreria di sistema di ciascuna piattaforma (`libSystem.B.dylib` su macOS, `msvcrt.dll` su Windows, `libc.so.6` su Linux) invece del nome Linux cablato, e il sorgente `.pds` generato ora esegue l'escape dei percorsi Windows (`C:\Users\...`) in modo che le barre rovesciate non siano lette come escape di stringa (`\U`). Nessun test backend o piattaforma viene saltato; il formato binario `.pd` versione 1.2, i 116 opcode e i 16 strumenti MCP restano invariati.
+**Pmd 1.0.11 — correzioni ai test multipiattaforma:** il test degli errori FFI della fase 7 ora carica la libreria di sistema di ciascuna piattaforma (`libSystem.B.dylib` su macOS, `msvcrt.dll` su Windows, `libc.so.6` su Linux) invece del nome Linux cablato, e il sorgente `.pds` generato ora esegue l'escape dei percorsi Windows (`C:\Users\...`) in modo che le barre rovesciate non siano lette come escape di stringa (`\U`). Nessun test backend o piattaforma viene saltato; il formato binario `.pd` versione 1.2, i 116 opcode e i 16 strumenti MCP restano invariati.
 
 ## Stato
 
-Versione 1.0.10 (fase 9). La specifica completa è SPEC.md (inglese); questa pagina è un riassunto.
+Versione 1.0.11 (fase 9). La specifica completa è SPEC.md (inglese); questa pagina è un riassunto.
 
 ## Limiti noti
 
@@ -65,3 +65,7 @@ Nessun TLS integrato (usare un reverse proxy), niente HTTP/2/WebSocket, closure 
 Documentazione completa: SPEC.md e README.md nella radice del repository.
 
 Nota: riassunto tradotto automaticamente, non ancora revisionato da madrelingua.
+
+## Posizionamento (1.0.11)
+
+Pmd punta al segmento AI-native secure execution runtime: le persone fissano requisiti e limiti, l'agente emette il programma, il verificatore controlla prima dell'esecuzione e le capability limitano gli effetti. Confronto onesto con WebAssembly/eBPF/LLVM IR/PCC e limiti del verificatore in `docs/POSITIONING.md`. Harness agente e benchmark equo: `benchmarks/agent_harness.py` e `benchmarks/fair_vector.py`; l'agente simulato valida solo la pipeline, non un modello.

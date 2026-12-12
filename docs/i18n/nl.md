@@ -52,11 +52,11 @@ cargo build --release
 
 **Pmd 1.0.7 — Windows/macOS-backends, SQLite, WebSocket en TLS:** `pmd build --target windows-x86_64` maakt een PE32+-consoleprogramma (kernel32-imports: VirtualAlloc, GetStdHandle, WriteFile, ExitProcess) en `--target macos-arm64` een Mach-O-arm64-programma (libSystem `_mmap`/`_write`/`_exit`, ad-hoc handtekening). Beide dekken in 1.0.7 alleen de inline kernset van 59 opcodes; host-operatie-opcodes (strings, JSON, bestanden, FFI, SQLite, `print_str`/`print_f`) worden bij naam geweigerd — nog geen volledige Windows/macOS-pariteit dus; Linux x86_64/AArch64 blijven de volledige 116-opcode-doelen. Vier nieuwe SQLite-opcodes (`sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close`, 0xd3–0xd6, capability `db`) gebruiken de systeem-`libsqlite3` via dlopen in de interpreter en Linux-native binaries; resultaten zijn JSON-arrays van objecten (limiet 100.000 rijen). Pmd Web krijgt een RFC 6455 WebSocket-echo-endpoint op `/ws` (tekst/binaire echo, ping→pong, close-handshake; geen programmeerbare pub/sub-bus) en ingebouwde TLS-terminatie via systeem-OpenSSL (`pmd serve --tls-cert PEM --tls-key PEM`; ontbrekende libssl is een startfout, nooit stille plaintext-fallback). GitHub Actions draait nu een macOS/Windows/Ubuntu-matrix (x86_64 + ARM64) die PE/Mach-O/ELF-uitvoer native uitvoert. Het `.pd`-binaire formaat versie 1.2 blijft ongewijzigd; de ISA groeit naar 116 opcodes en MCP blijft 16 tools.
 
-**Pmd 1.0.10 — platformoverschrijdende testfixes:** de FFI-fouttest uit fase 7 laadt nu de systeembibliotheek van elk platform (`libSystem.B.dylib` op macOS, `msvcrt.dll` op Windows, `libc.so.6` op Linux) in plaats van de vastgelegde Linux-naam, en gegenereerde `.pds`-broncode escaped nu Windows-hostpaden (`C:\Users\...`) zodat backslashes niet als string-escapes (`\U`) worden gelezen. Geen enkele backend- of platformtest wordt overgeslagen; het `.pd`-binaire formaat versie 1.2, de 116 opcodes en de 16 MCP-tools blijven ongewijzigd.
+**Pmd 1.0.11 — platformoverschrijdende testfixes:** de FFI-fouttest uit fase 7 laadt nu de systeembibliotheek van elk platform (`libSystem.B.dylib` op macOS, `msvcrt.dll` op Windows, `libc.so.6` op Linux) in plaats van de vastgelegde Linux-naam, en gegenereerde `.pds`-broncode escaped nu Windows-hostpaden (`C:\Users\...`) zodat backslashes niet als string-escapes (`\U`) worden gelezen. Geen enkele backend- of platformtest wordt overgeslagen; het `.pd`-binaire formaat versie 1.2, de 116 opcodes en de 16 MCP-tools blijven ongewijzigd.
 
 ## Status
 
-Versie 1.0.10 (fase 9). De volledige specificatie is SPEC.md (Engels); deze pagina is een samenvatting.
+Versie 1.0.11 (fase 9). De volledige specificatie is SPEC.md (Engels); deze pagina is een samenvatting.
 
 ## Bekende grenzen
 
@@ -65,3 +65,7 @@ Geen ingebouwde TLS (gebruik een reverse proxy), geen HTTP/2/WebSockets, closure
 Volledige documentatie: SPEC.md en README.md in de repository-root.
 
 Opmerking: machinaal vertaalde samenvatting, nog geen native review.
+
+## Positionering (1.0.11)
+
+Pmd richt zich op het segment AI-native secure execution runtime: mensen stellen eisen en grenzen, de agent levert het programma, de verifier controleert vóór uitvoering en capabilities begrenzen effecten. Eerlijke vergelijking met WebAssembly/eBPF/LLVM IR/PCC en verifiergrenzen in `docs/POSITIONING.md`. Agent- en eerlijke-benchmarkharnesses: `benchmarks/agent_harness.py` en `benchmarks/fair_vector.py`; de gesimuleerde agent valideert alleen de pipeline, geen model.

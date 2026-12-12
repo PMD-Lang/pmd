@@ -13,7 +13,7 @@
 **Pmd는 AI 에이전트가 작성하고, 검증하고, 실행하도록 설계된 바이너리 프로그래밍 언어입니다.** 프로그램은 고정 16바이트 명령 프레임의 그래프입니다. 정적 검증기가 실행 전에 구조, 경계, 타입, 호출 제한, 권한 부여를 검사하며, 기호 어셈블리 형식(`.pds`) 덕분에 사람과 에이전트 모두 읽기 쉽습니다.
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.10](https://img.shields.io/badge/Version-1.0.10-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.11](https://img.shields.io/badge/Version-1.0.11-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -49,11 +49,11 @@
 
 **Pmd 1.0.7 — Windows/macOS 백엔드, SQLite, WebSocket, TLS:** `pmd build --target windows-x86_64`는 PE32+ 콘솔 실행 파일(kernel32 임포트: VirtualAlloc, GetStdHandle, WriteFile, ExitProcess)을, `--target macos-arm64`는 Mach-O arm64 실행 파일(libSystem `_mmap`/`_write`/`_exit`, ad-hoc 코드 서명)을 만듭니다. 둘 다 1.0.7에서는 59개 인라인 코어 opcode 부분집합만 지원하며, 호스트 연산 opcode(문자열, JSON, 파일 I/O, FFI, SQLite, `print_str`/`print_f`)는 이름과 함께 거부됩니다. 즉 아직 완전한 Windows/macOS 동등성은 아니고, Linux x86_64/AArch64가 여전히 전체 116 opcode 대상입니다. 새 SQLite opcode 4개(`sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close`, 0xd3–0xd6, capability `db`)는 인터프리터와 Linux 네이티브 바이너리에서 dlopen으로 시스템 `libsqlite3`를 사용합니다. 쿼리 결과는 객체들의 JSON 배열입니다(최대 100,000행). Pmd Web에는 RFC 6455 WebSocket echo 엔드포인트 `/ws`(텍스트/바이너리 에코, ping→pong, 종료 핸드셰이크; 프로그래밍 가능한 pub/sub 버스는 아님)와 시스템 OpenSSL 기반 내장 TLS 종료(`pmd serve --tls-cert PEM --tls-key PEM`; libssl이 없으면 시작 오류이며 조용히 평문으로 대체하지 않음)가 추가됐습니다. GitHub Actions는 이제 macOS/Windows/Ubuntu(x86_64 + ARM64) 매트릭스에서 PE/Mach-O/ELF 출력을 네이티브로 실행합니다. `.pd` 바이너리 형식 버전 1.2는 그대로이고, ISA는 116 opcode, MCP는 16개 도구입니다.
 
-**Pmd 1.0.10 — 크로스 플랫폼 테스트 수정:** phase-7 FFI 오류 테스트가 Linux 이름을 하드코딩하지 않고 플랫폼별 시스템 라이브러리(macOS에서는 `libSystem.B.dylib`, Windows에서는 `msvcrt.dll`, Linux에서는 `libc.so.6`)를 로드합니다. 생성되는 `.pds` 소스는 이제 Windows 호스트 경로(`C:\Users\...`)를 이스케이프하여 백슬래시가 문자열 이스케이프(`\U`)로 읽히지 않습니다. 백엔드/플랫폼 테스트를 건너뛰지 않으며, `.pd` 바이너리 형식 버전 1.2, 116개 opcode, 16개 MCP 도구는 그대로입니다.
+**Pmd 1.0.11 — 크로스 플랫폼 테스트 수정:** phase-7 FFI 오류 테스트가 Linux 이름을 하드코딩하지 않고 플랫폼별 시스템 라이브러리(macOS에서는 `libSystem.B.dylib`, Windows에서는 `msvcrt.dll`, Linux에서는 `libc.so.6`)를 로드합니다. 생성되는 `.pds` 소스는 이제 Windows 호스트 경로(`C:\Users\...`)를 이스케이프하여 백슬래시가 문자열 이스케이프(`\U`)로 읽히지 않습니다. 백엔드/플랫폼 테스트를 건너뛰지 않으며, `.pd` 바이너리 형식 버전 1.2, 116개 opcode, 16개 MCP 도구는 그대로입니다.
 
 ## 설치
 
-[GitHub Releases](https://github.com/PMD-Lang/pmd/releases)에서 Pmd 1.0.10을 내려받으세요. Linux x86_64·AArch64 tarball과 Debian 패키지가 있으며 `SHA256SUMS`로 검증할 수 있습니다.
+[GitHub Releases](https://github.com/PMD-Lang/pmd/releases)에서 Pmd 1.0.11을 내려받으세요. Linux x86_64·AArch64 tarball과 Debian 패키지가 있으며 `SHA256SUMS`로 검증할 수 있습니다.
 
 ```sh
 ./install.sh
@@ -63,6 +63,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-현재 안정 버전은 1.0.10입니다. 전체 사양은 [SPEC.md](SPEC.md)(영어)를 참고하세요. 이 페이지는 요약입니다.
+현재 안정 버전은 1.0.11입니다. 전체 사양은 [SPEC.md](SPEC.md)(영어)를 참고하세요. 이 페이지는 요약입니다.
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

@@ -1,10 +1,10 @@
-# Ubuntu に Pmd 1.0.10 をインストールする
+# Ubuntu に Pmd 1.0.11 をインストールする
 
 [en](INSTALL_UBUNTU.md) · [vi](INSTALL_UBUNTU.vi.md) · [zh](INSTALL_UBUNTU.zh.md) · **ja** · [ko](INSTALL_UBUNTU.ko.md) · [ru](INSTALL_UBUNTU.ru.md) · [de](INSTALL_UBUNTU.de.md) · [fr](INSTALL_UBUNTU.fr.md) · [es](INSTALL_UBUNTU.es.md) · [pt](INSTALL_UBUNTU.pt.md) · [it](INSTALL_UBUNTU.it.md) · [nl](INSTALL_UBUNTU.nl.md)
 
-Pmd 1.0.10 は単一の `pmd` バイナリとして配布されます。このガイドでは、Ubuntu（および他の Debian 系ディストリビューション）への4つのインストール方法を説明します：`.deb` パッケージ、リリース tarball、同梱の `install.sh` スクリプト、Cargo によるソースビルドです。
+Pmd 1.0.11 は単一の `pmd` バイナリとして配布されます。このガイドでは、Ubuntu（および他の Debian 系ディストリビューション）への4つのインストール方法を説明します：`.deb` パッケージ、リリース tarball、同梱の `install.sh` スクリプト、Cargo によるソースビルドです。
 
-> **注意：** Pmd は**まだ Ubuntu/Debian の公式 apt リポジトリに含まれていない**ため、`apt install pmd` は使えません。以下のパッケージを GitHub リリースからダウンロードしてください：<https://github.com/PMD-Lang/pmd/releases/tag/v1.0.10>。
+> **注意：** Pmd は**まだ Ubuntu/Debian の公式 apt リポジトリに含まれていない**ため、`apt install pmd` は使えません。以下のパッケージを GitHub リリースからダウンロードしてください：<https://github.com/PMD-Lang/pmd/releases/tag/v1.0.11>。
 
 ## 要件
 
@@ -14,20 +14,20 @@ Pmd 1.0.10 は単一の `pmd` バイナリとして配布されます。この�
 
 ## 方法 1 — .deb パッケージ（x86_64、推奨）
 
-v1.0.10 リリースから `pmd_1.0.10_amd64.deb` をダウンロードし、依存関係が自動解決されるよう apt でインストールします：
+v1.0.11 リリースから `pmd_1.0.11_amd64.deb` をダウンロードし、依存関係が自動解決されるよう apt でインストールします：
 
 ```bash
-sudo apt install ./pmd_1.0.10_amd64.deb
+sudo apt install ./pmd_1.0.11_amd64.deb
 ```
 
-（同等：`sudo dpkg -i pmd_1.0.10_amd64.deb`。）バイナリは `/usr/bin/pmd` にインストールされます。`.deb` は現在 amd64 のみ公開されています。arm64 では以下の tarball か `install.sh` を使ってください。
+（同等：`sudo dpkg -i pmd_1.0.11_amd64.deb`。）バイナリは `/usr/bin/pmd` にインストールされます。`.deb` は現在 amd64 のみ公開されています。arm64 では以下の tarball か `install.sh` を使ってください。
 
 ## 方法 2 — リリース tarball（x86_64 または AArch64）
 
-アーキテクチャに合った tarball（`pmd-1.0.10-linux-x86_64.tar.gz` または `pmd-1.0.10-linux-aarch64.tar.gz`）をダウンロードし、展開してバイナリをインストールします：
+アーキテクチャに合った tarball（`pmd-1.0.11-linux-x86_64.tar.gz` または `pmd-1.0.11-linux-aarch64.tar.gz`）をダウンロードし、展開してバイナリをインストールします：
 
 ```bash
-tar -xzf pmd-1.0.10-linux-x86_64.tar.gz   # または ...-aarch64.tar.gz
+tar -xzf pmd-1.0.11-linux-x86_64.tar.gz   # または ...-aarch64.tar.gz
 sudo install -m 755 pmd /usr/local/bin/pmd
 ```
 
@@ -42,7 +42,7 @@ install -m 755 pmd ~/.local/bin/pmd
 
 リリースには `install.sh` スクリプトが同梱されています。デフォルトでは `$HOME/.local` にインストールされます（バイナリは `$HOME/.local/bin/pmd`）。プレフィックスを渡すと変更できます（例：`./install.sh /usr/local`）。
 
-GitHub Releases から固定リリース（1.0.10）をダウンロードしてインストール：
+GitHub Releases から固定リリース（1.0.11）をダウンロードしてインストール：
 
 ```bash
 PMD_DOWNLOAD=1 ./install.sh
@@ -51,7 +51,7 @@ PMD_DOWNLOAD=1 ./install.sh
 ダウンロード済みの tarball からインストール：
 
 ```bash
-PMD_TARBALL=./pmd-1.0.10-linux-x86_64.tar.gz ./install.sh
+PMD_TARBALL=./pmd-1.0.11-linux-x86_64.tar.gz ./install.sh
 ```
 
 `PMD_VERSION` を設定すると別のバージョンに固定できます。スクリプトは x86_64 と AArch64 を自動判定し、インストール先が `PATH` にない場合は警告します。
@@ -71,7 +71,7 @@ sudo install -m 755 target/release/pmd /usr/local/bin/pmd
 
 ```bash
 pmd --version
-# pmd 1.0.10
+# pmd 1.0.11
 ```
 
 任意で、内蔵 Web サーバー（カレントディレクトリと `/health`、`/metrics` を配信）を簡単にテストできます：

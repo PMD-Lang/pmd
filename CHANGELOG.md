@@ -7,6 +7,22 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 for the toolchain. The `.pd` binary format is versioned separately; see
 `SPEC.md`.
 
+## [1.0.11] - 2026-12-12
+
+### Added
+
+- **AI-agent benchmark harness** (`benchmarks/agent_harness.py`): 50
+  deterministic tasks measuring success, wall time, repair rounds,
+  and a token proxy, runnable offline with a simulated agent.
+  Simulated results validate the pipeline only, not any model.
+- **Fair vector benchmark** (`benchmarks/fair_vector.py`): same
+  algorithm/data/output, single thread, no ZoneMap, SIMD for Pmd,
+  C, and Rust, with conditions printed and outputs checked.
+- **Positioning document** (`docs/POSITIONING.md`): AI-native secure
+  execution runtime framing, honest WebAssembly/eBPF/LLVM IR/PCC
+  comparison, and explicit verifier guarantees and limits; summary
+  added to all 12 language docs.
+
 ## [1.0.10] - 2026-12-12
 
 ### Fixed

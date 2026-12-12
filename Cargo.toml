@@ -1,6 +1,6 @@
 [package]
 name = "pmd"
-version = "1.0.10"
+version = "1.0.11"
 edition = "2021"
 description = "Pmd clean-room: a fixed-frame binary language for AI agents (1.0.4 proof certificates and deterministic replay: certify/verify-cert, record/replay, 16 MCP tools; full 116-opcode AOT for x86_64/AArch64)"
 license = "MIT OR Apache-2.0"

@@ -29,7 +29,7 @@ cargo build --release
 ./target/release/pmd new --lambda myfn  # AWS Lambda custom runtime scaffold
 ```
 
-**ベンチマークと AI サポート（1.0.6）：**同じワークロードを 11 言語で測定（Pmd インタプリタ/ネイティブ、Rust、Go、C、C++、Java、Zig、Node、Deno、Bun、Python；起動込み best of 5、起動行は best of 20、出力は一致を相互確認；完全な手法・表・制限は `benchmarks/RESULTS.md`、`python3 benchmarks/bench.py` で再現可能）。今回は 1.0.10 の記録とは別の、より混雑した共有ホスト（AMD EPYC 9D64）で測定したため、絶対値はリリース間で直接比較できない；`benchmarks/RESULTS.md` には同一セッションでの最適化前後の測定も記録している。~20% 未満の差は同等とみなす。Pmd ネイティブは vector（7.5 ms）、起動（0.6 ms）、配列スキャン（1.3 ms）で最速、ファイル書き込み+読み取りは Zig と同等（93.6 対 94.0 ms）；fib（8.0 ms）は C/C++/Zig/Rust/Go に負け、Bun/Java/Node/Deno/Python に勝つ；文字列（18.8 ms）は Go/C/Zig/Bun に負け、Rust/C++/Java/Node/Deno/Python に勝つ；JSON（201.5 ms）は Go/Zig/Java/Node/Deno/Python に勝ち、Bun と手書き Rust/C/C++ パーサに負ける（同条件ではない——RESULTS.md 参照）；arrays（7.1 ms）は Rust/Go/C/Zig に負ける。単一 keep-alive 接続の HTTP：Pmd `/api/hello` 4964 req/s 対 Go `net/http` 4893（`/health` 5790 対 4996、`/` 3713 対 4649）。検証器は 100k フレームのプログラムを 171.4 ms で検査した。MCP サーバは **16 ツール** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`) を構造化診断（安定したエラーコード、フレーム/行位置、修正ヒント）とともに提供し、`llms.txt`、`llms-full.txt`、`AGENTS.md`、実行可能な `examples/agent/` プログラムも AI エージェント向けに備える。
+**ベンチマークと AI サポート（1.0.6）：**同じワークロードを 11 言語で測定（Pmd インタプリタ/ネイティブ、Rust、Go、C、C++、Java、Zig、Node、Deno、Bun、Python；起動込み best of 5、起動行は best of 20、出力は一致を相互確認；完全な手法・表・制限は `benchmarks/RESULTS.md`、`python3 benchmarks/bench.py` で再現可能）。今回は 1.0.11 の記録とは別の、より混雑した共有ホスト（AMD EPYC 9D64）で測定したため、絶対値はリリース間で直接比較できない；`benchmarks/RESULTS.md` には同一セッションでの最適化前後の測定も記録している。~20% 未満の差は同等とみなす。Pmd ネイティブは vector（7.5 ms）、起動（0.6 ms）、配列スキャン（1.3 ms）で最速、ファイル書き込み+読み取りは Zig と同等（93.6 対 94.0 ms）；fib（8.0 ms）は C/C++/Zig/Rust/Go に負け、Bun/Java/Node/Deno/Python に勝つ；文字列（18.8 ms）は Go/C/Zig/Bun に負け、Rust/C++/Java/Node/Deno/Python に勝つ；JSON（201.5 ms）は Go/Zig/Java/Node/Deno/Python に勝ち、Bun と手書き Rust/C/C++ パーサに負ける（同条件ではない——RESULTS.md 参照）；arrays（7.1 ms）は Rust/Go/C/Zig に負ける。単一 keep-alive 接続の HTTP：Pmd `/api/hello` 4964 req/s 対 Go `net/http` 4893（`/health` 5790 対 4996、`/` 3713 対 4649）。検証器は 100k フレームのプログラムを 171.4 ms で検査した。MCP サーバは **16 ツール** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`) を構造化診断（安定したエラーコード、フレーム/行位置、修正ヒント）とともに提供し、`llms.txt`、`llms-full.txt`、`AGENTS.md`、実行可能な `examples/agent/` プログラムも AI エージェント向けに備える。
 
 | Workload | Pmd interp | Pmd native | Rust -O | Go | C -O2 | C++ -O2 | Java | Zig | Node | Deno | Bun | Python |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -52,11 +52,11 @@ cargo build --release
 
 **Pmd 1.0.7 — Windows/macOS バックエンド、SQLite、WebSocket、TLS：** `pmd build --target windows-x86_64` は PE32+ コンソール実行ファイル（kernel32 インポート: VirtualAlloc、GetStdHandle、WriteFile、ExitProcess）を、`--target macos-arm64` は Mach-O arm64 実行ファイル（libSystem `_mmap`/`_write`/`_exit`、アドホック署名）を出力します。どちらも 1.0.7 では 59 opcode のインライン・コア部分集合のみで、ホスト操作 opcode（文字列、JSON、ファイル I/O、FFI、SQLite、`print_str`/`print_f`）は名前付きで拒否されます。つまり Windows/macOS の完全なパリティではなく、Linux x86_64/AArch64 が引き続き全 116 opcode のターゲットです。新しい SQLite opcode 4 つ（`sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close`、0xd3–0xd6、capability `db`）は、インタープリタと Linux ネイティブバイナリで dlopen 経由でシステム `libsqlite3` を使います。クエリ結果はオブジェクトの JSON 配列です（上限 100,000 行）。Pmd Web には RFC 6455 WebSocket echo エンドポイント `/ws`（テキスト/バイナリのエコー、ping→pong、クローズハンドシェイク。プログラマブルな pub/sub バスではありません）と、システム OpenSSL による組み込み TLS 終端（`pmd serve --tls-cert PEM --tls-key PEM`。libssl がなければ起動エラーで、黙って平文にフォールバックしません）が加わりました。GitHub Actions は macOS/Windows/Ubuntu（x86_64 + ARM64）マトリクスで PE/Mach-O/ELF 出力をネイティブ実行します。`.pd` バイナリ形式バージョン 1.2 は不変、ISA は 116 opcode、MCP は 16 ツールのままです。
 
-**Pmd 1.0.10 — クロスプラットフォームのテスト修正：** phase-7 の FFI エラーテストは Linux 名をハードコードせず、プラットフォームごとのシステムライブラリ（macOS では `libSystem.B.dylib`、Windows では `msvcrt.dll`、Linux では `libc.so.6`）を読み込むようになりました。生成される `.pds` ソースは Windows のホストパス（`C:\Users\...`）をエスケープし、バックスラッシュが文字列エスケープ（`\U`）として読まれなくなりました。バックエンド/プラットフォームのテストは省略されません。`.pd` バイナリ形式バージョン 1.2、116 opcode、16 MCP ツールは不変です。
+**Pmd 1.0.11 — クロスプラットフォームのテスト修正：** phase-7 の FFI エラーテストは Linux 名をハードコードせず、プラットフォームごとのシステムライブラリ（macOS では `libSystem.B.dylib`、Windows では `msvcrt.dll`、Linux では `libc.so.6`）を読み込むようになりました。生成される `.pds` ソースは Windows のホストパス（`C:\Users\...`）をエスケープし、バックスラッシュが文字列エスケープ（`\U`）として読まれなくなりました。バックエンド/プラットフォームのテストは省略されません。`.pd` バイナリ形式バージョン 1.2、116 opcode、16 MCP ツールは不変です。
 
 ## ステータス
 
-バージョン 1.0.10（フェーズ 9）。完全な仕様は SPEC.md（英語）です。本ページは要約です。
+バージョン 1.0.11（フェーズ 9）。完全な仕様は SPEC.md（英語）です。本ページは要約です。
 
 ## 既知の制限
 
@@ -65,3 +65,7 @@ TLS 内蔵なし（リバースプロキシを使用）、HTTP/2/WebSocket な�
 完全なドキュメント：リポジトリ直下の SPEC.md と README.md。
 
 注：本ページは機械翻訳の要約で、ネイティブレビューは未実施です。
+
+## ポジショニング (1.0.11)
+
+Pmd は AI ネイティブな安全実行ランタイムを目指します。人間が要件と制限を定め、エージェントがプログラムを生成し、検証器が実行前に確認し、ケイパビリティが副作用を制限します。WebAssembly/eBPF/LLVM IR/PCC との正直な比較と検証器の限界は `docs/POSITIONING.md` を参照。エージェントと公平ベンチマークは `benchmarks/agent_harness.py` と `benchmarks/fair_vector.py` にあります。模擬エージェント結果はパイプライン確認であり、モデルの証拠ではありません。

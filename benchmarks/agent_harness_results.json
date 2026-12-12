@@ -1,0 +1,461 @@
+{
+  "agent": "simulated template emitter (not an LLM)",
+  "tasks": 50,
+  "succeeded": 50,
+  "success_rate": 1.0,
+  "total_token_proxy": 6422,
+  "total_repair_rounds": 20,
+  "total_seconds": 0.242,
+  "results": [
+    {
+      "id": 0,
+      "success": true,
+      "output": "13",
+      "expected": "13",
+      "repair_rounds": 0,
+      "token_proxy": 51,
+      "seconds": 0.0089
+    },
+    {
+      "id": 1,
+      "success": true,
+      "output": "16",
+      "expected": "16",
+      "repair_rounds": 1,
+      "token_proxy": 263,
+      "seconds": 0.0075
+    },
+    {
+      "id": 2,
+      "success": true,
+      "output": "4",
+      "expected": "4",
+      "repair_rounds": 1,
+      "token_proxy": 231,
+      "seconds": 0.0088
+    },
+    {
+      "id": 3,
+      "success": true,
+      "output": "15",
+      "expected": "15",
+      "repair_rounds": 0,
+      "token_proxy": 58,
+      "seconds": 0.004
+    },
+    {
+      "id": 4,
+      "success": true,
+      "output": "task-4",
+      "expected": "task-4",
+      "repair_rounds": 0,
+      "token_proxy": 35,
+      "seconds": 0.0034
+    },
+    {
+      "id": 5,
+      "success": true,
+      "output": "38",
+      "expected": "38",
+      "repair_rounds": 0,
+      "token_proxy": 51,
+      "seconds": 0.0044
+    },
+    {
+      "id": 6,
+      "success": true,
+      "output": "81",
+      "expected": "81",
+      "repair_rounds": 1,
+      "token_proxy": 263,
+      "seconds": 0.0072
+    },
+    {
+      "id": 7,
+      "success": true,
+      "output": "9",
+      "expected": "9",
+      "repair_rounds": 1,
+      "token_proxy": 233,
+      "seconds": 0.0061
+    },
+    {
+      "id": 8,
+      "success": true,
+      "output": "55",
+      "expected": "55",
+      "repair_rounds": 0,
+      "token_proxy": 58,
+      "seconds": 0.0042
+    },
+    {
+      "id": 9,
+      "success": true,
+      "output": "task-9",
+      "expected": "task-9",
+      "repair_rounds": 0,
+      "token_proxy": 35,
+      "seconds": 0.0043
+    },
+    {
+      "id": 10,
+      "success": true,
+      "output": "63",
+      "expected": "63",
+      "repair_rounds": 0,
+      "token_proxy": 53,
+      "seconds": 0.0042
+    },
+    {
+      "id": 11,
+      "success": true,
+      "output": "196",
+      "expected": "196",
+      "repair_rounds": 1,
+      "token_proxy": 263,
+      "seconds": 0.005
+    },
+    {
+      "id": 12,
+      "success": true,
+      "output": "14",
+      "expected": "14",
+      "repair_rounds": 1,
+      "token_proxy": 233,
+      "seconds": 0.0059
+    },
+    {
+      "id": 13,
+      "success": true,
+      "output": "120",
+      "expected": "120",
+      "repair_rounds": 0,
+      "token_proxy": 58,
+      "seconds": 0.0036
+    },
+    {
+      "id": 14,
+      "success": true,
+      "output": "task-14",
+      "expected": "task-14",
+      "repair_rounds": 0,
+      "token_proxy": 36,
+      "seconds": 0.0034
+    },
+    {
+      "id": 15,
+      "success": true,
+      "output": "88",
+      "expected": "88",
+      "repair_rounds": 0,
+      "token_proxy": 53,
+      "seconds": 0.0032
+    },
+    {
+      "id": 16,
+      "success": true,
+      "output": "361",
+      "expected": "361",
+      "repair_rounds": 1,
+      "token_proxy": 263,
+      "seconds": 0.0057
+    },
+    {
+      "id": 17,
+      "success": true,
+      "output": "19",
+      "expected": "19",
+      "repair_rounds": 1,
+      "token_proxy": 233,
+      "seconds": 0.0077
+    },
+    {
+      "id": 18,
+      "success": true,
+      "output": "210",
+      "expected": "210",
+      "repair_rounds": 0,
+      "token_proxy": 58,
+      "seconds": 0.0041
+    },
+    {
+      "id": 19,
+      "success": true,
+      "output": "task-19",
+      "expected": "task-19",
+      "repair_rounds": 0,
+      "token_proxy": 36,
+      "seconds": 0.0036
+    },
+    {
+      "id": 20,
+      "success": true,
+      "output": "113",
+      "expected": "113",
+      "repair_rounds": 0,
+      "token_proxy": 53,
+      "seconds": 0.0034
+    },
+    {
+      "id": 21,
+      "success": true,
+      "output": "576",
+      "expected": "576",
+      "repair_rounds": 1,
+      "token_proxy": 263,
+      "seconds": 0.0053
+    },
+    {
+      "id": 22,
+      "success": true,
+      "output": "24",
+      "expected": "24",
+      "repair_rounds": 1,
+      "token_proxy": 233,
+      "seconds": 0.0066
+    },
+    {
+      "id": 23,
+      "success": true,
+      "output": "325",
+      "expected": "325",
+      "repair_rounds": 0,
+      "token_proxy": 58,
+      "seconds": 0.0037
+    },
+    {
+      "id": 24,
+      "success": true,
+      "output": "task-24",
+      "expected": "task-24",
+      "repair_rounds": 0,
+      "token_proxy": 36,
+      "seconds": 0.0037
+    },
+    {
+      "id": 25,
+      "success": true,
+      "output": "138",
+      "expected": "138",
+      "repair_rounds": 0,
+      "token_proxy": 53,
+      "seconds": 0.0037
+    },
+    {
+      "id": 26,
+      "success": true,
+      "output": "841",
+      "expected": "841",
+      "repair_rounds": 1,
+      "token_proxy": 263,
+      "seconds": 0.0081
+    },
+    {
+      "id": 27,
+      "success": true,
+      "output": "29",
+      "expected": "29",
+      "repair_rounds": 1,
+      "token_proxy": 233,
+      "seconds": 0.0073
+    },
+    {
+      "id": 28,
+      "success": true,
+      "output": "465",
+      "expected": "465",
+      "repair_rounds": 0,
+      "token_proxy": 58,
+      "seconds": 0.0037
+    },
+    {
+      "id": 29,
+      "success": true,
+      "output": "task-29",
+      "expected": "task-29",
+      "repair_rounds": 0,
+      "token_proxy": 36,
+      "seconds": 0.0038
+    },
+    {
+      "id": 30,
+      "success": true,
+      "output": "163",
+      "expected": "163",
+      "repair_rounds": 0,
+      "token_proxy": 53,
+      "seconds": 0.0034
+    },
+    {
+      "id": 31,
+      "success": true,
+      "output": "1156",
+      "expected": "1156",
+      "repair_rounds": 1,
+      "token_proxy": 263,
+      "seconds": 0.005
+    },
+    {
+      "id": 32,
+      "success": true,
+      "output": "34",
+      "expected": "34",
+      "repair_rounds": 1,
+      "token_proxy": 233,
+      "seconds": 0.0057
+    },
+    {
+      "id": 33,
+      "success": true,
+      "output": "630",
+      "expected": "630",
+      "repair_rounds": 0,
+      "token_proxy": 58,
+      "seconds": 0.0033
+    },
+    {
+      "id": 34,
+      "success": true,
+      "output": "task-34",
+      "expected": "task-34",
+      "repair_rounds": 0,
+      "token_proxy": 36,
+      "seconds": 0.0035
+    },
+    {
+      "id": 35,
+      "success": true,
+      "output": "188",
+      "expected": "188",
+      "repair_rounds": 0,
+      "token_proxy": 53,
+      "seconds": 0.0036
+    },
+    {
+      "id": 36,
+      "success": true,
+      "output": "1521",
+      "expected": "1521",
+      "repair_rounds": 1,
+      "token_proxy": 263,
+      "seconds": 0.005
+    },
+    {
+      "id": 37,
+      "success": true,
+      "output": "39",
+      "expected": "39",
+      "repair_rounds": 1,
+      "token_proxy": 233,
+      "seconds": 0.0058
+    },
+    {
+      "id": 38,
+      "success": true,
+      "output": "820",
+      "expected": "820",
+      "repair_rounds": 0,
+      "token_proxy": 58,
+      "seconds": 0.0032
+    },
+    {
+      "id": 39,
+      "success": true,
+      "output": "task-39",
+      "expected": "task-39",
+      "repair_rounds": 0,
+      "token_proxy": 36,
+      "seconds": 0.0034
+    },
+    {
+      "id": 40,
+      "success": true,
+      "output": "213",
+      "expected": "213",
+      "repair_rounds": 0,
+      "token_proxy": 53,
+      "seconds": 0.0036
+    },
+    {
+      "id": 41,
+      "success": true,
+      "output": "1936",
+      "expected": "1936",
+      "repair_rounds": 1,
+      "token_proxy": 263,
+      "seconds": 0.0053
+    },
+    {
+      "id": 42,
+      "success": true,
+      "output": "44",
+      "expected": "44",
+      "repair_rounds": 1,
+      "token_proxy": 233,
+      "seconds": 0.0059
+    },
+    {
+      "id": 43,
+      "success": true,
+      "output": "1035",
+      "expected": "1035",
+      "repair_rounds": 0,
+      "token_proxy": 58,
+      "seconds": 0.0033
+    },
+    {
+      "id": 44,
+      "success": true,
+      "output": "task-44",
+      "expected": "task-44",
+      "repair_rounds": 0,
+      "token_proxy": 36,
+      "seconds": 0.0035
+    },
+    {
+      "id": 45,
+      "success": true,
+      "output": "238",
+      "expected": "238",
+      "repair_rounds": 0,
+      "token_proxy": 53,
+      "seconds": 0.0035
+    },
+    {
+      "id": 46,
+      "success": true,
+      "output": "2401",
+      "expected": "2401",
+      "repair_rounds": 1,
+      "token_proxy": 263,
+      "seconds": 0.005
+    },
+    {
+      "id": 47,
+      "success": true,
+      "output": "49",
+      "expected": "49",
+      "repair_rounds": 1,
+      "token_proxy": 233,
+      "seconds": 0.0065
+    },
+    {
+      "id": 48,
+      "success": true,
+      "output": "1275",
+      "expected": "1275",
+      "repair_rounds": 0,
+      "token_proxy": 58,
+      "seconds": 0.0038
+    },
+    {
+      "id": 49,
+      "success": true,
+      "output": "task-49",
+      "expected": "task-49",
+      "repair_rounds": 0,
+      "token_proxy": 36,
+      "seconds": 0.0054
+    }
+  ]
+}

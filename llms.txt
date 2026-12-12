@@ -1,6 +1,6 @@
 # Pmd
 
-> Pmd (`.pd`) 1.0.10 is a general-purpose programming language designed
+> Pmd (`.pd`) 1.0.11 is a general-purpose programming language designed
 > for AI agents to write software in. Programs are fixed 16-byte
 > (128-bit) binary instruction frames in SSA form — 116 opcodes, typed
 > lanes, declared capabilities, bounded recursion — verified in a
@@ -14,7 +14,7 @@
 - Source: https://github.com/PMD-Lang/pmd
 - Contact: thuong@pmdlang.com
 - License: MIT OR Apache-2.0
-- Current release: Pmd 1.0.10
+- Current release: Pmd 1.0.11
 
 ## Performance (1.0.6 benchmarks)
 

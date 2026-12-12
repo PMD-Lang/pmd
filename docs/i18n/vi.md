@@ -52,14 +52,18 @@ cargo build --release
 
 **Pmd 1.0.7 — backend Windows/macOS, SQLite, WebSocket và TLS:** `pmd build --target windows-x86_64` xuất file thực thi console PE32+ (import kernel32: VirtualAlloc, GetStdHandle, WriteFile, ExitProcess) và `--target macos-arm64` xuất file Mach-O arm64 (libSystem `_mmap`/`_write`/`_exit`, chữ ký ad-hoc). Cả hai mới phủ tập con lõi inline 59 opcode trong 1.0.7; các opcode host-operation (chuỗi, JSON, file I/O, FFI, SQLite, `print_str`/`print_f`) bị từ chối theo tên, nên đây chưa phải parity đầy đủ cho Windows/macOS — Linux x86_64/AArch64 vẫn là đích đầy đủ 116 opcode. Bốn opcode SQLite mới (`sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close`, 0xd3–0xd6, capability `db`) dùng `libsqlite3` hệ thống qua dlopen trong interpreter và binary native Linux; kết quả truy vấn là mảng JSON các object (giới hạn 100.000 dòng). Pmd Web có endpoint WebSocket echo RFC 6455 tại `/ws` (echo text/binary, ping→pong, bắt tay đóng; chưa phải bus pub/sub lập trình được) và TLS tích hợp qua OpenSSL hệ thống (`pmd serve --tls-cert PEM --tls-key PEM`; thiếu libssl là lỗi khởi động, không bao giờ âm thầm quay về plaintext). GitHub Actions nay chạy matrix macOS/Windows/Ubuntu (x86_64 + ARM64) thực thi native các output PE/Mach-O/ELF. Định dạng nhị phân `.pd` phiên bản 1.2 không đổi; ISA tăng lên 116 opcode và MCP vẫn 16 tool.
 
-**Pmd 1.0.10 — sửa test đa nền tảng:** test lỗi FFI phase-7 nay nạp thư viện hệ thống đúng từng nền tảng (`libSystem.B.dylib` trên macOS, `msvcrt.dll` trên Windows, `libc.so.6` trên Linux) thay vì ghi cứng tên của Linux, và mã nguồn `.pds` được sinh ra nay escape đường dẫn Windows (`C:\Users\...`) để dấu gạch ngược không bị đọc thành escape chuỗi (`\U`). Không bỏ qua test backend/nền tảng nào; định dạng nhị phân `.pd` phiên bản 1.2, 116 opcode và 16 tool MCP không đổi.
+**Pmd 1.0.11 — sửa test đa nền tảng:** test lỗi FFI phase-7 nay nạp thư viện hệ thống đúng từng nền tảng (`libSystem.B.dylib` trên macOS, `msvcrt.dll` trên Windows, `libc.so.6` trên Linux) thay vì ghi cứng tên của Linux, và mã nguồn `.pds` được sinh ra nay escape đường dẫn Windows (`C:\Users\...`) để dấu gạch ngược không bị đọc thành escape chuỗi (`\U`). Không bỏ qua test backend/nền tảng nào; định dạng nhị phân `.pd` phiên bản 1.2, 116 opcode và 16 tool MCP không đổi.
 
 ## Trạng thái
 
-Phiên bản 1.0.10 (Giai đoạn 9). Đặc tả đầy đủ ở SPEC.md (tiếng Anh); trang này là bản tóm tắt.
+Phiên bản 1.0.11 (Giai đoạn 9). Đặc tả đầy đủ ở SPEC.md (tiếng Anh); trang này là bản tóm tắt.
 
 ## Giới hạn đã biết
 
 Chưa có TLS tích hợp (dùng reverse proxy), chưa HTTP/2/WebSocket, closure chữ ký cố định fn(i64) -> i64, package chỉ pin version chính xác, registry là thư mục (chưa có dịch vụ hosted).
 
 Tài liệu đầy đủ: SPEC.md và README.md ở thư mục gốc repo.
+
+## Định vị (1.0.11)
+
+Pmd hướng tới phân khúc AI-native secure execution runtime: con người đặt yêu cầu và giới hạn, agent sinh chương trình, verifier kiểm chứng trước khi chạy, capability giới hạn tác động. Xem `docs/POSITIONING.md` để biết so sánh trung thực với WebAssembly/eBPF/LLVM IR/PCC và giới hạn verifier. Harness agent và benchmark công bằng ở `benchmarks/agent_harness.py` và `benchmarks/fair_vector.py`; kết quả agent giả lập chỉ kiểm chứng pipeline, không phải bằng chứng về model.
