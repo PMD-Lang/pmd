@@ -1,0 +1,15 @@
+# base: tiny integer helpers. Library entries contain only
+# directives and fn definitions (no main code).
+
+fn inc(i64) -> i64 {
+  %x = param 0
+  %one = const_i64 1
+  %out = add_i %x %one
+  %r = return %out
+}
+
+fn double_i64(i64) -> i64 {
+  %x = param 0
+  %out = add_i %x %x
+  %r = return %out
+}

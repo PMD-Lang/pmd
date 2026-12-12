@@ -1,4 +1,4 @@
-# Pmd Clean-Room Specification — Phase 4
+# Pmd Clean-Room Specification — Phase 5
 
 This is an original design created for the Pmd clean-room rewrite.
 The binary layout, opcode numbering, assembler syntax, and implementation
@@ -217,7 +217,7 @@ from outside. A program that fails verification never runs.
 
 ```text
 # comment
-cap stdio,random
+cap stdio, random
 limit call_depth 64
 limit call_budget 10000
 fn fact(i64) -> i64 {
@@ -245,7 +245,9 @@ per function/main. String literals support `\n \r \t \\ \" \0 \xNN
 \u{HEX}` escapes; `#` inside a string is not a comment. Loops:
 `loop %count { ... }` with `%i = loop_index` inside. Labels:
 `label name:` plus `%d = jump_if_false %cond name` (forward only).
-`pmd decompile` output is re-assemblable.
+`pmd decompile` output is re-assemblable. A top-level `use <package>`
+line imports a local-path dependency (§12); it is expanded before
+assembly and is not part of the binary format.
 
 ## 9. AOT native compilation (Phase 3)
 
@@ -423,15 +425,190 @@ program is served static-only. `examples/web_server/` is the same
 project, checked into the repo and exercised by the test suite over
 real TCP on an ephemeral port.
 
-## 11. Roadmap
+## 11. MCP server (Phase 5)
 
-- Phase 5: MCP server, package manager, formatter/LSP, Lambda runtime.
+`pmd mcp` serves the Model Context Protocol over stdio: JSON-RPC 2.0,
+one message per line, no external dependencies. Methods:
+`initialize` (known protocol versions `2024-11-05`, `2025-03-26`,
+`2025-06-18` are echoed; anything else is answered with `2025-06-18`;
+the reply carries the `tools` capability and `serverInfo`
+`pmd` + toolchain version), `notifications/initialized` and other
+notifications (no response), `ping` (empty result), `tools/list`,
+and `tools/call`. Protocol failures are JSON-RPC errors with the
+standard codes (`-32700` parse error, `-32600` invalid request,
+`-32601` method not found, `-32602` unknown tool); tool failures are
+results with `isError: true`, per MCP convention. Batch arrays are
+handled element-wise.
 
-Phase 4 is a language + core-stdlib + AOT + web milestone. It is
-intentionally **not** equivalent to a full-featured language yet: AOT
-covers the numeric core subset only (strings/JSON/file/time/random
-and HTTP serving are interpreter/host-runtime only), HTTP has no
-TLS/keep-alive/HTTP/2/chunked bodies, and there is no FFI, no
-closures/globals, no mutable aliasing (arrays and JSON values are
-copy-on-write), and file access is capability-gated but not sandboxed
-to a directory.
+Tools — each takes exactly one of `source` (`.pds` text) or `path`
+(`.pds`/`.pd` file; package imports resolve against the nearest
+`pmd.toml`), and returns human-readable `content` text plus a
+`structuredContent` object:
+
+- `check` — assemble + verify; frame count, capabilities, function
+  signatures.
+- `run` — verify and execute in the interpreter; the printed lines.
+  Capabilities declared in the source gate file/time/random effects
+  exactly as with `pmd run`.
+- `inspect` — counts, call limits, capabilities, function table.
+- `fmt` — format `source` (§13); formatted text + whether it changed.
+
+Security note: a stdio MCP server runs with the user's privileges and
+the `run` tool executes the program it is given, including any file
+I/O its capability declarations allow. Connect only trusted local
+clients, as with any local MCP server. There is no HTTP/SSE transport,
+no resources/prompts, and no sampling in this phase.
+
+## 12. Package manager (Phase 5)
+
+Local-path dependencies only; there is no network registry in this
+phase. A project declares them in `pmd.toml` (the same manifest the
+web and Lambda tooling read; each tool reads its own keys/sections):
+
+```toml
+name = "app"
+version = "0.1.0"
+entry = "src/main.pds"
+
+[dependencies]
+mathlib = { path = "../mathlib" }
+# flat form: mathlib = "../mathlib"
+# exact version pin: mathlib = { path = "../mathlib", version = "0.2.0" }
+```
+
+- `pmd resolve [dir]` and `pmd install [dir]` walk the graph
+  (transitive path dependencies included), detect cycles and
+  same-name/different-path conflicts, check exact version pins, and
+  write `pmd.lock`: per package its name, version (from its own
+  manifest, `0.0.0` when undeclared), path relative to the project
+  root, `source = "path+..."`, and a `sha256:` checksum over its
+  files (every regular file, sorted by relative path, except `.git/`,
+  `target/`, symlinks, and `pmd.lock` itself; SHA-256 is implemented
+  in-tree). Local paths need no downloading, so install is
+  resolve + lock + verify.
+- `pmd install [dir] --locked` verifies the existing lockfile against
+  a fresh resolution and writes nothing: a missing dependency, a
+  version/path change, or a checksum mismatch is an error naming the
+  package. When `pmd.lock` exists, `pmd check`/`run`/`build`/`serve`
+  of a program with imports verify it the same way before assembling;
+  without a lockfile the graph resolves in memory.
+- Programs import with a top-level `use <package>` line. The
+  dependency's entry (manifest `entry`, else `src/lib.pds`, `lib.pds`,
+  `src/main.pds`, `main.pds`) is included textually above the
+  importing program, transitively, each package once. A library entry
+  may contain comments, `cap`/`limit`/`arena`/`use` directives, and
+  `fn` definitions — no main code (checked, with a clear error). A
+  package may only `use` packages it declares. Function names share
+  one namespace, so two packages defining the same function is the
+  assembler's duplicate-function error. Dependency names must be
+  import identifiers (`[A-Za-z_][A-Za-z0-9_]*`); the manifest key is
+  the import name and may alias a differently-named directory.
+- `examples/packages/` is a checked-in example (`app` → `mathlib` →
+  `base`, with its `pmd.lock` verified by the test suite).
+
+Not in this phase: a registry, version ranges (exact pins only),
+workspaces, publishing, or per-package namespacing of functions.
+
+## 13. Formatter and LSP (Phase 5)
+
+`pmd fmt [file...] [--check]` formats `.pds` source in place (stdin →
+stdout with no file). The formatter is purely lexical — string
+literals and comments survive byte-for-byte — with canonical rules:
+two-space indent per `fn`/`loop` block, one space between tokens, no
+space before `,`/`)`/`:` or after `(`, spaces around `=` and `->`,
+`fn name(lane, lane) -> lane {` and `cap stdio, random` shapes, two
+spaces before a trailing comment, blank-line runs collapsed to one,
+exactly one trailing newline. Formatting is idempotent, unbalanced
+braces are an error, and `--check` reports without writing (nonzero
+exit when anything is unformatted). Every checked-in example is
+fmt-clean and the test suite enforces it.
+
+`pmd lsp` is a minimal Language Server Protocol server over stdio
+(`Content-Length`-framed JSON-RPC): `initialize` (full document sync
++ document formatting capabilities), `textDocument/didOpen` /
+`didChange` / `didClose` with `publishDiagnostics` from
+assemble/verify (line taken from the assembler's `line N:` prefix
+when present), `textDocument/formatting` (one full-document edit),
+and the `shutdown`/`exit` lifecycle. Completion, hover,
+go-to-definition, rename, incremental sync, and workspace symbols
+are roadmap, not implemented; unknown requests get method-not-found.
+
+## 14. Lambda runtime (Phase 5)
+
+`pmd new --lambda <dir>` scaffolds an AWS Lambda custom-runtime
+project: an executable `bootstrap` script, `src/handler.pds`,
+`pmd.toml`, `event.json`, and a README with deploy instructions.
+`examples/lambda/` is the same project checked in. The handler
+contract:
+
+```text
+fn handle(str, str) -> str
+  params: event JSON text, context JSON text
+  return: response JSON text
+```
+
+The one-argument `fn handle(str) -> str` form is also accepted. The
+context object carries `request_id`, `deadline_ms`, `trace_id`,
+`function_name`, `function_version`, and `memory_limit_mb` when the
+platform provides them. The handler runs in the interpreter with the
+program's declared call limits; `use` imports resolve against the
+nearest `pmd.toml` (lockfile checksums verified when present);
+handler print output needs `cap stdio` and goes to stderr (Lambda
+logs). Main is not executed per invocation.
+
+`pmd lambda-run [handler.pds]` is the runtime loop, implemented from
+scratch against the public Lambda Runtime API: long-poll
+`GET $AWS_LAMBDA_RUNTIME_API/2018-06-01/runtime/invocation/next`
+(request id from the `Lambda-Runtime-Aws-Request-Id` header; no read
+timeout, since the platform freezes the process between invocations),
+then `POST .../invocation/{id}/response` with the handler's JSON, or
+`POST .../invocation/{id}/error` with
+`{errorMessage, errorType: "Pmd.HandlerError", stackTrace}` when the
+handler fails or returns non-JSON. Startup failures post to
+`.../runtime/init/error` (`Pmd.InitError`) before exiting nonzero.
+The trace id header is propagated to `_X_AMZN_TRACE_ID`. The
+deployment package contains `bootstrap`, the `pmd` binary for the
+Lambda architecture next to it (the script execs `./pmd lambda-run`,
+falling back to `pmd` on `PATH`), and `src/handler.pds`; copying the
+`pmd` binary itself to `bootstrap` also works — invoked under that
+name with no arguments it runs the runtime directly.
+`PMD_LAMBDA_MAX_INVOCATIONS=N` exits cleanly after N invocations, a
+local-testing aid for mock Runtime APIs.
+
+Limits: event and response payloads are capped at 6 MiB (Lambda's
+synchronous payload limit); JSON text only (no binary payloads, no
+streaming responses); one invocation at a time per process; no
+wall-clock handler timeout beyond the interpreter's step/call bounds
+and the platform deadline. The runtime is verified against a mock
+Runtime API in the test suite (and a Python mock during development);
+it has not been deployed to real AWS in this environment.
+
+## 15. Overall status and roadmap
+
+Phase 5 completes the planned ecosystem: language core (format v1.1,
+98 opcodes, verifier, assembler, interpreter), functions/recursion,
+strings/bytes/arrays, JSON/time/random/file stdlib, AOT native
+codegen for the numeric core subset on x86_64/AArch64, Pmd Web
+(HTTP/1.1, handler routing in Pmd), MCP server, local-path package
+manager with checksum lockfile, formatter + minimal LSP, and a Lambda
+custom runtime. Toolchain version 0.5.0; no external dependencies.
+
+Honest limits, unchanged or new: AOT covers 48 of 98 opcodes
+(strings/bytes/JSON/file/time/random/HTTP/MCP/packages/Lambda run on
+the interpreter/host runtime and fail AOT compilation with a clear
+error); the AArch64 backend is ELF-validated in tests but not yet
+executed on ARM hardware here; HTTP has no TLS/keep-alive/HTTP/2/
+chunked bodies and the handler cannot set custom response headers;
+packages are local-path only with exact version pins and one shared
+function namespace; MCP is stdio-only with tools (no
+resources/prompts); LSP is diagnostics + formatting only; Lambda is
+JSON-text, 6 MiB, mock-verified only. There is still no FFI, no
+closures/globals, no mutable aliasing (arrays/JSON are
+copy-on-write), and file access is capability-gated but not
+sandboxed to a directory. Pmd is a working language + toolchain core
+to build on, not yet a full replacement for a mature toolchain.
+
+Roadmap beyond Phase 5: AOT coverage for strings/JSON, a package
+registry with version ranges, LSP completion/hover/definition, MCP
+resources/prompts and HTTP transport, Lambda streaming/binary
+payloads and real-AWS verification, HTTP TLS/keep-alive.

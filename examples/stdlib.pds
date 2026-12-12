@@ -1,6 +1,6 @@
 # Stdlib: seeded deterministic random and wall-clock time.
 # Both are capability-gated (random, clock).
-cap stdio,random,clock
+cap stdio, random, clock
 
 %seed = const_i64 42
 %s = random_seed %seed

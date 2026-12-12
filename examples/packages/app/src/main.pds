@@ -1,0 +1,15 @@
+# app: imports mathlib, which transitively imports base.
+# Run `pmd install examples/packages/app` to (re)write pmd.lock,
+# then `pmd run examples/packages/app/src/main.pds`.
+use mathlib
+cap stdio
+
+%nine = const_i64 9
+%sq = call square %nine
+%p1 = print_i %sq
+%three = const_i64 3
+%sp1 = call square_plus_one %three
+%p2 = print_i %sp1
+%who = const_str "Pmd packages"
+%msg = call greet %who
+%p3 = print_str %msg

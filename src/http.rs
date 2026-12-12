@@ -73,8 +73,10 @@ impl Default for ServerConfig {
 }
 
 /// Parsed `pmd.toml` project file. The format is deliberately a flat
-/// subset: `key = "string"` / `key = 1234` lines, `#` comments, and
-/// `[section]` headers (ignored). Unknown keys are ignored so newer
+/// subset: `key = "string"` / `key = 1234` lines and `#` comments.
+/// Only top-level (or `[package]`) keys are read; other sections such
+/// as `[dependencies]` (package manager) and `[lambda]` belong to
+/// other tools and are skipped. Unknown keys are ignored so newer
 /// files stay readable.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProjectConfig {
@@ -87,9 +89,17 @@ pub struct ProjectConfig {
 
 pub fn parse_project_config(text: &str) -> Result<ProjectConfig, String> {
     let mut cfg = ProjectConfig::default();
+    let mut section = String::new();
     for (ln, raw) in text.lines().enumerate() {
         let line = raw.split('#').next().unwrap_or("").trim();
-        if line.is_empty() || (line.starts_with('[') && line.ends_with(']')) {
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line[1..line.len() - 1].trim().to_string();
+            continue;
+        }
+        if !section.is_empty() && section != "package" {
             continue;
         }
         let (key, value) = line

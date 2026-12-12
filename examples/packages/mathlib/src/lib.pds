@@ -1,0 +1,23 @@
+# mathlib: depends on base (see pmd.toml) and re-exports richer
+# helpers built on it.
+use base
+
+fn square(i64) -> i64 {
+  %x = param 0
+  %out = mul_i %x %x
+  %r = return %out
+}
+
+fn square_plus_one(i64) -> i64 {
+  %x = param 0
+  %sq = call square %x
+  %out = call inc %sq
+  %r = return %out
+}
+
+fn greet(str) -> str {
+  %name = param 0
+  %prefix = const_str "hello, "
+  %msg = str_concat %prefix %name
+  %r = return %msg
+}

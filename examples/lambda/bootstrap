@@ -1,0 +1,11 @@
+#!/bin/sh
+# Pmd Lambda custom runtime bootstrap.
+# The deployment package must contain this file, the `pmd` binary for
+# the Lambda architecture (next to this script), and src/handler.pds.
+set -eu
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ -x "$DIR/pmd" ]; then
+  exec "$DIR/pmd" lambda-run "$DIR/src/handler.pds"
+fi
+# Fall back to a pmd installed on PATH (local testing).
+exec pmd lambda-run "$DIR/src/handler.pds"

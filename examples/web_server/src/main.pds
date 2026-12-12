@@ -10,7 +10,7 @@
 #   headers "name: value" lines, names lower-cased
 # Return "<status>\n<content-type>\n<body>". Status 0 means "pass":
 # fall through to static files in the docroot, then 404.
-cap net,stdio,clock
+cap net, stdio, clock
 
 fn hello_body() -> str {
   %empty = json_null

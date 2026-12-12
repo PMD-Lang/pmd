@@ -1,0 +1,10 @@
+# Pmd Lambda project.
+name = "pmd-lambda-example"
+version = "0.1.0"
+entry = "src/handler.pds"
+
+[lambda]
+runtime = "provided.al2023"
+handler = "src/handler.pds"
+
+[dependencies]

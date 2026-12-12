@@ -1,6 +1,6 @@
 # Capability-gated file I/O. Writes pmd_phase2_example.txt in the
 # current directory, reads it back, and prints it.
-cap stdio,fs_read,fs_write
+cap stdio, fs_read, fs_write
 
 %path = const_str "pmd_phase2_example.txt"
 %content = const_str "hello from Pmd Phase 2\n"

@@ -12,10 +12,24 @@
 //! random, capability-gated file I/O). Phase 3 adds AOT native code
 //! generation for Linux x86_64 and AArch64 (see `aot`). Phase 4 adds an
 //! HTTP/1.1 server runtime (see `http`) whose routing/handler logic is a
-//! `handle` function written in Pmd itself. See SPEC.md.
+//! `handle` function written in Pmd itself. Phase 5 adds the ecosystem:
+//! an MCP server over stdio (see `mcp`), a local-path package manager
+//! with a checksum lockfile (see `pkg`), a `.pds` formatter and a
+//! minimal LSP server (see `formatter`, `lsp`), and an AWS Lambda custom
+//! runtime (see `lambda`). See SPEC.md.
 
 pub mod aot;
+#[path = "fmt.rs"]
+pub mod formatter;
 pub mod http;
+pub mod lambda;
+pub mod lsp;
+pub mod mcp;
+pub mod pkg;
+
+/// Toolchain version (the crate version), reported by `pmd --version`,
+/// the MCP server, and the LSP server.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub use aot::{aot_supported_op, compile_aot, AotTarget};
 
@@ -1526,6 +1540,19 @@ pub enum JsonValue {
 }
 
 impl JsonValue {
+    /// Object field lookup (`None` for non-objects and missing keys).
+    pub fn get(&self, key: &str) -> Option<&JsonValue> {
+        match self {
+            JsonValue::Obj(pairs) => pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            JsonValue::Str(s) => Some(s),
+            _ => None,
+        }
+    }
     pub fn type_name(&self) -> &'static str {
         match self {
             JsonValue::Null => "null",
@@ -2072,7 +2099,7 @@ fn parse_string_literal(tok: &str, line: usize) -> Result<Vec<u8>, String> {
 ///
 /// ```text
 /// # comment
-/// cap stdio,random
+/// cap stdio, random
 /// limit call_depth 64
 /// limit call_budget 10000
 /// arena a0 f64 4096 gen seq_mod 200
@@ -2531,7 +2558,7 @@ pub fn decompile(prog: &Program) -> String {
     let mut out = String::new();
     let caps = cap::names(prog.caps);
     if !caps.is_empty() {
-        out.push_str(&format!("cap {}\n", caps.join(",")));
+        out.push_str(&format!("cap {}\n", caps.join(", ")));
     }
     out.push_str(&format!("limit call_depth {}\n", prog.max_call_depth));
     out.push_str(&format!("limit call_budget {}\n", prog.call_budget));

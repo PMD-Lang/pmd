@@ -1,0 +1,73 @@
+# Pmd Lambda handler.
+#
+# Contract: fn handle(event, context) -> str
+#   event    invocation event as JSON text
+#   context  {"request_id": "...", "deadline_ms": ..., ...} JSON text
+#   return   response as JSON text
+# The one-argument form fn handle(str) -> str is also accepted.
+# Print output needs cap stdio and goes to the Lambda log (stderr).
+cap stdio
+
+fn handle(str, str) -> str {
+  %event = param 0
+  %context = param 1
+
+  # A malformed event is a normal JSON error response, not a crash.
+  %valid = json_valid %event
+  %j_valid = jump_if_false %valid bad_event
+  %parsed = json_parse %event
+
+  # name = event.name when it is a string, else "world". The select
+  # picks a safe fallback before json_as_str can fail; non-object
+  # events read as an empty object.
+  %event_type = json_type %parsed
+  %object_type = const_str "object"
+  %is_object = str_eq %event_type %object_type
+  %empty_text = const_str "{}"
+  %empty_obj = json_parse %empty_text
+  %event_obj = select %is_object %parsed %empty_obj
+  %name_key = const_str "name"
+  %name_json = json_get %event_obj %name_key
+  %name_type = json_type %name_json
+  %string_type = const_str "string"
+  %name_is_string = str_eq %name_type %string_type
+  %world = const_str "world"
+  %world_json = json_from_str %world
+  %name_or_world = select %name_is_string %name_json %world_json
+  %name = json_as_str %name_or_world
+
+  %hello = const_str "hello, "
+  %greeting_head = str_concat %hello %name
+  %bang = const_str "!"
+  %greeting = str_concat %greeting_head %bang
+
+  # request_id from the context object, "" when absent.
+  %ctx = json_parse %context
+  %rid_key = const_str "request_id"
+  %rid_json = json_get %ctx %rid_key
+  %rid_type = json_type %rid_json
+  %rid_is_string = str_eq %rid_type %string_type
+  %empty = const_str ""
+  %empty_json = json_from_str %empty
+  %rid_or_empty = select %rid_is_string %rid_json %empty_json
+
+  # Response: {"message": ..., "request_id": ..., "input": <event>}
+  %resp0 = json_null
+  %message_key = const_str "message"
+  %message_json = json_from_str %greeting
+  %resp1 = json_set %resp0 %message_key %message_json
+  %resp2 = json_set %resp1 %rid_key %rid_or_empty
+  %input_key = const_str "input"
+  %resp3 = json_set %resp2 %input_key %parsed
+  %response = json_stringify %resp3
+  %out = return %response
+
+  label bad_event:
+  %error = const_str "{\"error\":\"event is not valid JSON\"}"
+  %out_error = return %error
+}
+
+# Main runs only under `pmd run`; the Lambda runtime calls handle()
+# per invocation and does not execute main.
+%hint = const_str "Pmd Lambda handler. Deploy with bootstrap + pmd binary; see README.md."
+%printed = print_str %hint

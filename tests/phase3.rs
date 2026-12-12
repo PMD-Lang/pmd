@@ -35,7 +35,22 @@ fn run_native_x86(name: &str, src: &str) -> Output {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
             .expect("chmod +x");
     }
-    Command::new(&path).output().expect("run native binary")
+    run_executable(&path)
+}
+
+/// Run a just-written executable. Exec can transiently fail with
+/// ETXTBSY ("Text file busy") under parallel test load; retry briefly.
+fn run_executable(path: &std::path::Path) -> Output {
+    for attempt in 0..50 {
+        match Command::new(path).output() {
+            Ok(out) => return out,
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 49 => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => panic!("run native binary {}: {e}", path.display()),
+        }
+    }
+    unreachable!()
 }
 
 fn stdout_lines(out: &Output) -> Vec<String> {
@@ -547,7 +562,7 @@ fn cli_native_binary_runs() {
         .output()
         .expect("run pmd build x86_64");
     assert!(out.status.success(), "build: {}", String::from_utf8_lossy(&out.stderr));
-    let run_out = Command::new(&prog).output().expect("run native functions");
+    let run_out = run_executable(&prog);
     assert!(run_out.status.success());
     assert_eq!(stdout_lines(&run_out), vec!["3628800", "true", "6"]);
 }

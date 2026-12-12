@@ -1,0 +1,6 @@
+name = "mathlib"
+version = "0.2.0"
+entry = "src/lib.pds"
+
+[dependencies]
+base = { path = "../base", version = "0.1.0" }

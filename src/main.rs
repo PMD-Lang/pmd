@@ -4,9 +4,14 @@ use std::path::{Path, PathBuf};
 use std::process::exit;
 
 use pmd::http::{parse_project_config, HttpServer, ServerConfig, DEFAULT_BIND, DEFAULT_PORT};
-use pmd::{assemble, compile_aot, decompile, inspect, run, verify_and_stamp, AotTarget, Program};
+use pmd::pkg::load_program_file;
+use pmd::{compile_aot, decompile, inspect, run, verify_and_stamp, AotTarget, Program};
 
-const VERSION: &str = "pmd 0.4.0 (clean-room fixed-frame binary language for AI agents)";
+const VERSION: &str = concat!(
+    "pmd ",
+    env!("CARGO_PKG_VERSION"),
+    " (clean-room fixed-frame binary language for AI agents)"
+);
 
 fn usage() -> ! {
     eprintln!(
@@ -16,17 +21,23 @@ fn usage() -> ! {
 }
 
 fn load(path: &Path) -> Result<Program, String> {
-    let bytes = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    if path.extension().map(|e| e == "pd").unwrap_or(false) {
-        Program::decode(&bytes)
-    } else {
-        let text = String::from_utf8(bytes).map_err(|_| "source is not valid UTF-8".to_string())?;
-        assemble(&text)
-    }
+    // Expands `use <package>` imports against the nearest pmd.toml and
+    // verifies pmd.lock checksums when a lockfile exists.
+    load_program_file(path)
 }
 
 fn main() {
-    let args: Vec<String> = env::args().skip(1).collect();
+    let mut args: Vec<String> = env::args().skip(1).collect();
+    // Copied to `bootstrap` in a Lambda deployment package, the binary
+    // is the custom runtime: no arguments means "run the handler".
+    let argv0 = env::args().next().unwrap_or_default();
+    let argv0_stem = Path::new(&argv0)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if argv0_stem == "bootstrap" && args.is_empty() {
+        args = vec!["lambda-run".to_string()];
+    }
     if args.is_empty() {
         usage();
     }
@@ -38,10 +49,13 @@ fn main() {
             }
             "new" => {
                 let mut web = false;
+                let mut lambda = false;
                 let mut dir: Option<String> = None;
                 for a in &args[1..] {
                     if a == "--web" {
                         web = true;
+                    } else if a == "--lambda" {
+                        lambda = true;
                     } else if a.starts_with('-') {
                         return Err(format!("unknown new option {a}"));
                     } else if dir.is_none() {
@@ -50,16 +64,34 @@ fn main() {
                         return Err(format!("unexpected argument {a}"));
                     }
                 }
-                let dir = dir.ok_or("usage: pmd new [--web] <dir>")?;
+                let dir = dir.ok_or("usage: pmd new [--web|--lambda] <dir>")?;
+                if web && lambda {
+                    return Err("--web and --lambda cannot be combined".into());
+                }
                 let root = PathBuf::from(&dir);
                 if root.exists() {
                     return Err(format!("{} already exists", root.display()));
                 }
                 if web {
                     scaffold_web(&root)?;
+                } else if lambda {
+                    scaffold_lambda(&root)?;
                 } else {
                     fs::create_dir_all(&root).map_err(|e| e.to_string())?;
                     fs::write(root.join("main.pds"), HELLO).map_err(|e| e.to_string())?;
+                    let name = root
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| "pmd-project".to_string());
+                    fs::write(
+                        root.join("pmd.toml"),
+                        format!(
+                            "# Pmd project. Declare local-path dependencies under [dependencies].\nname = {:?}\nversion = \"0.1.0\"\nentry = \"main.pds\"\n\n[dependencies]\n",
+                            name
+                        ),
+                    )
+                    .map_err(|e| e.to_string())?;
                     fs::write(
                         root.join("README.md"),
                         "# Pmd project\n\nRun it:\n\n```sh\npmd check main.pds\npmd run main.pds\npmd build main.pds -o main.pd\npmd run main.pd\npmd build main.pds --target x86_64 -o main\n./main\n```\n",
@@ -67,6 +99,7 @@ fn main() {
                     .map_err(|e| e.to_string())?;
                     println!("Created Pmd project at {}", root.display());
                     println!("  main.pds  (symbolic source)");
+                    println!("  pmd.toml  (name / version / entry / [dependencies])");
                     println!("  README.md");
                 }
                 Ok(())
@@ -161,6 +194,26 @@ fn main() {
                 print!("{}", decompile(&prog));
                 Ok(())
             }
+            "fmt" => cmd_fmt(&args[1..]),
+            "resolve" | "install" => cmd_install(&args[1..], args[0] == "install"),
+            "mcp" => {
+                if args.len() > 1 {
+                    return Err("usage: pmd mcp (stdio transport, no arguments)".into());
+                }
+                let stdin = std::io::stdin();
+                let stdout = std::io::stdout();
+                pmd::mcp::serve_stdio(stdin.lock(), stdout.lock())
+            }
+            "lsp" => {
+                if args.len() > 1 {
+                    return Err("usage: pmd lsp (stdio transport, no arguments)".into());
+                }
+                let stdin = std::io::stdin();
+                let stdout = std::io::stdout();
+                let code = pmd::lsp::serve_stdio(stdin.lock(), stdout.lock())?;
+                exit(code);
+            }
+            "lambda-run" => cmd_lambda_run(&args[1..]),
             _ => usage(),
         }
     })();
@@ -367,7 +420,7 @@ const WEB_MAIN: &str = r##"# Pmd Web handler. The host runtime owns sockets, sta
 #   headers "name: value" lines, names lower-cased
 # Return "<status>\n<content-type>\n<body>". Status 0 means "pass":
 # fall through to static files in the docroot, then 404.
-cap net,stdio,clock
+cap net, stdio, clock
 
 fn hello_body() -> str {
   %empty = json_null
@@ -550,4 +603,323 @@ Notes: HTTP/1.1 with `Connection: close` (no keep-alive, no TLS, no
 chunked request bodies yet); request bodies must be UTF-8 text for the
 handler; the handler runs in the interpreter with the program's
 declared call limits. See SPEC.md in the Pmd repository.
+"##;
+
+/// `pmd fmt [file...] [--check]`: format in place, or stdin -> stdout
+/// when no file is given. `--check` writes nothing and fails when any
+/// input is not already formatted.
+fn cmd_fmt(args: &[String]) -> Result<(), String> {
+    let mut check = false;
+    let mut files: Vec<PathBuf> = Vec::new();
+    for a in args {
+        if a == "--check" {
+            check = true;
+        } else if a.starts_with('-') {
+            return Err(format!("unknown fmt option {a}"));
+        } else {
+            files.push(PathBuf::from(a));
+        }
+    }
+    if files.is_empty() {
+        use std::io::Read;
+        let mut source = String::new();
+        std::io::stdin()
+            .read_to_string(&mut source)
+            .map_err(|e| format!("cannot read stdin: {e}"))?;
+        let formatted = pmd::formatter::format_source(&source)?;
+        if check {
+            if formatted != source {
+                return Err("stdin is not formatted (run `pmd fmt` to see the canonical form)".into());
+            }
+            println!("OK stdin: already formatted");
+        } else {
+            print!("{formatted}");
+        }
+        return Ok(());
+    }
+    let mut unformatted: Vec<String> = Vec::new();
+    for path in &files {
+        let source = fs::read_to_string(path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let formatted = pmd::formatter::format_source(&source)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if formatted == source {
+            if !check {
+                println!("{}: already formatted", path.display());
+            }
+        } else if check {
+            unformatted.push(path.display().to_string());
+        } else {
+            fs::write(path, &formatted)
+                .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+            println!("Formatted {}", path.display());
+        }
+    }
+    if check {
+        if unformatted.is_empty() {
+            println!("OK: {} file(s) already formatted", files.len());
+            Ok(())
+        } else {
+            Err(format!(
+                "not formatted: {} (run `pmd fmt {}`)",
+                unformatted.join(", "),
+                unformatted.join(" ")
+            ))
+        }
+    } else {
+        Ok(())
+    }
+}
+
+/// `pmd resolve [dir]` / `pmd install [dir] [--locked]`: local-path
+/// dependencies from pmd.toml, locked into pmd.lock with checksums.
+fn cmd_install(args: &[String], is_install: bool) -> Result<(), String> {
+    let mut locked = false;
+    let mut dir: Option<PathBuf> = None;
+    for a in args {
+        if a == "--locked" {
+            locked = true;
+        } else if a.starts_with('-') {
+            return Err(format!("unknown {} option {a}", if is_install { "install" } else { "resolve" }));
+        } else if dir.is_none() {
+            dir = Some(PathBuf::from(a));
+        } else {
+            return Err(format!("unexpected argument {a}"));
+        }
+    }
+    if locked && !is_install {
+        return Err("--locked belongs to `pmd install --locked`".into());
+    }
+    let root = dir.unwrap_or_else(|| PathBuf::from("."));
+    if !root.is_dir() {
+        return Err(format!("{} is not a directory", root.display()));
+    }
+    let lock = pmd::pkg::install_project(&root, locked)?;
+    if locked {
+        println!(
+            "OK {}: pmd.lock verified ({} package(s), checksums match)",
+            root.display(),
+            lock.packages.len()
+        );
+    } else if lock.packages.is_empty() {
+        println!(
+            "Resolved {}: no dependencies; wrote {}",
+            root.display(),
+            root.join("pmd.lock").display()
+        );
+    } else {
+        println!(
+            "Resolved {} package(s) for {}; wrote {}",
+            lock.packages.len(),
+            root.display(),
+            root.join("pmd.lock").display()
+        );
+        for pkg in &lock.packages {
+            println!("  {} {} ({}) {}", pkg.name, pkg.version, pkg.path, pkg.checksum);
+        }
+    }
+    Ok(())
+}
+
+/// `pmd lambda-run [handler.pds]`: the AWS Lambda custom-runtime loop.
+/// The handler defaults to $PMD_HANDLER, then src/handler.pds.
+fn cmd_lambda_run(args: &[String]) -> Result<(), String> {
+    let handler = match args {
+        [] => pmd::lambda::default_handler_path().ok_or(
+            "no handler found: pass a handler .pds file, set PMD_HANDLER, \
+             or place one at src/handler.pds",
+        )?,
+        [one] => PathBuf::from(one),
+        _ => return Err("usage: pmd lambda-run [handler.pds]".into()),
+    };
+    let config = pmd::lambda::LambdaConfig::from_env(handler)?;
+    pmd::lambda::run_lambda(&config)
+}
+
+/// `pmd new --lambda <dir>`: bootstrap + handler + manifest + sample
+/// event. The bootstrap script execs the `pmd` binary shipped next to
+/// it in the deployment package (or found on PATH) as the runtime.
+fn scaffold_lambda(root: &Path) -> Result<(), String> {
+    let name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "pmd-lambda".to_string());
+    let src = root.join("src");
+    fs::create_dir_all(&src).map_err(|e| e.to_string())?;
+    let write = |path: PathBuf, content: &str| -> Result<(), String> {
+        fs::write(&path, content).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    };
+    write(src.join("handler.pds"), LAMBDA_HANDLER)?;
+    write(root.join("bootstrap"), LAMBDA_BOOTSTRAP)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(root.join("bootstrap"), fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+    }
+    write(
+        root.join("pmd.toml"),
+        &format!(
+            "# Pmd Lambda project.\nname = {:?}\nversion = \"0.1.0\"\nentry = \"src/handler.pds\"\n\n[lambda]\nruntime = \"provided.al2023\"\nhandler = \"src/handler.pds\"\n\n[dependencies]\n",
+            name
+        ),
+    )?;
+    write(root.join("event.json"), "{\n  \"name\": \"Pmd\"\n}\n")?;
+    write(root.join("README.md"), &LAMBDA_README.replace("{{name}}", &name))?;
+    println!("Created Pmd Lambda project at {}", root.display());
+    println!("  bootstrap          (executable; execs ./pmd lambda-run)");
+    println!("  src/handler.pds    (fn handle(event, context) -> response JSON)");
+    println!("  pmd.toml           (name / version / entry / [dependencies])");
+    println!("  event.json         (sample invocation event)");
+    println!("  README.md          (deploy + local mock instructions)");
+    println!("\nTest the handler logic:\n  pmd check {}/src/handler.pds", root.display());
+    Ok(())
+}
+
+const LAMBDA_BOOTSTRAP: &str = r##"#!/bin/sh
+# Pmd Lambda custom runtime bootstrap.
+# The deployment package must contain this file, the `pmd` binary for
+# the Lambda architecture (next to this script), and src/handler.pds.
+set -eu
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ -x "$DIR/pmd" ]; then
+  exec "$DIR/pmd" lambda-run "$DIR/src/handler.pds"
+fi
+# Fall back to a pmd installed on PATH (local testing).
+exec pmd lambda-run "$DIR/src/handler.pds"
+"##;
+
+const LAMBDA_HANDLER: &str = r##"# Pmd Lambda handler.
+#
+# Contract: fn handle(event, context) -> str
+#   event    invocation event as JSON text
+#   context  {"request_id": "...", "deadline_ms": ..., ...} JSON text
+#   return   response as JSON text
+# The one-argument form fn handle(str) -> str is also accepted.
+# Print output needs cap stdio and goes to the Lambda log (stderr).
+cap stdio
+
+fn handle(str, str) -> str {
+  %event = param 0
+  %context = param 1
+
+  # A malformed event is a normal JSON error response, not a crash.
+  %valid = json_valid %event
+  %j_valid = jump_if_false %valid bad_event
+  %parsed = json_parse %event
+
+  # name = event.name when it is a string, else "world". The select
+  # picks a safe fallback before json_as_str can fail; non-object
+  # events read as an empty object.
+  %event_type = json_type %parsed
+  %object_type = const_str "object"
+  %is_object = str_eq %event_type %object_type
+  %empty_text = const_str "{}"
+  %empty_obj = json_parse %empty_text
+  %event_obj = select %is_object %parsed %empty_obj
+  %name_key = const_str "name"
+  %name_json = json_get %event_obj %name_key
+  %name_type = json_type %name_json
+  %string_type = const_str "string"
+  %name_is_string = str_eq %name_type %string_type
+  %world = const_str "world"
+  %world_json = json_from_str %world
+  %name_or_world = select %name_is_string %name_json %world_json
+  %name = json_as_str %name_or_world
+
+  %hello = const_str "hello, "
+  %greeting_head = str_concat %hello %name
+  %bang = const_str "!"
+  %greeting = str_concat %greeting_head %bang
+
+  # request_id from the context object, "" when absent.
+  %ctx = json_parse %context
+  %rid_key = const_str "request_id"
+  %rid_json = json_get %ctx %rid_key
+  %rid_type = json_type %rid_json
+  %rid_is_string = str_eq %rid_type %string_type
+  %empty = const_str ""
+  %empty_json = json_from_str %empty
+  %rid_or_empty = select %rid_is_string %rid_json %empty_json
+
+  # Response: {"message": ..., "request_id": ..., "input": <event>}
+  %resp0 = json_null
+  %message_key = const_str "message"
+  %message_json = json_from_str %greeting
+  %resp1 = json_set %resp0 %message_key %message_json
+  %resp2 = json_set %resp1 %rid_key %rid_or_empty
+  %input_key = const_str "input"
+  %resp3 = json_set %resp2 %input_key %parsed
+  %response = json_stringify %resp3
+  %out = return %response
+
+  label bad_event:
+  %error = const_str "{\"error\":\"event is not valid JSON\"}"
+  %out_error = return %error
+}
+
+# Main runs only under `pmd run`; the Lambda runtime calls handle()
+# per invocation and does not execute main.
+%hint = const_str "Pmd Lambda handler. Deploy with bootstrap + pmd binary; see README.md."
+%printed = print_str %hint
+"##;
+
+const LAMBDA_README: &str = r##"# {{name}} — Pmd Lambda project
+
+An AWS Lambda function whose handler is written in Pmd and executed by
+the Pmd interpreter as a custom runtime (`provided.al2023`).
+
+Layout:
+
+- `src/handler.pds` — `fn handle(event, context) -> str`: both
+  arguments and the return value are JSON text. Edit this file.
+- `bootstrap` — executable entry point Lambda runs; it execs
+  `./pmd lambda-run src/handler.pds`.
+- `pmd.toml` — project manifest; local-path dependencies go under
+  `[dependencies]` and are imported with `use <name>` in the handler.
+- `event.json` — sample invocation event.
+
+## Deploy
+
+The deployment package (zip) must contain `bootstrap` (executable),
+the `pmd` binary built for the Lambda architecture (x86_64 or arm64,
+Linux), and `src/handler.pds` — plus any dependency directories the
+handler `use`s and a `pmd.lock` (`pmd install` writes one; checksums
+are verified at startup when present).
+
+```sh
+cp /path/to/pmd ./pmd          # Linux binary for the Lambda arch
+chmod +x bootstrap pmd
+zip -r function.zip bootstrap pmd src pmd.toml
+aws lambda create-function --function-name {{name}} \
+  --runtime provided.al2023 --handler src/handler.pds \
+  --role <execution-role-arn> --zip-file fileb://function.zip
+aws lambda invoke --function-name {{name}} \
+  --payload fileb://event.json response.json
+```
+
+Alternatively copy the `pmd` binary itself to `bootstrap`: invoked
+under that name with no arguments, it runs the runtime directly.
+
+## Local testing
+
+Point the runtime at any mock of the Lambda Runtime API:
+
+```sh
+AWS_LAMBDA_RUNTIME_API=127.0.0.1:9001 PMD_LAMBDA_MAX_INVOCATIONS=1 \
+  ./bootstrap
+```
+
+`PMD_LAMBDA_MAX_INVOCATIONS` exits cleanly after N invocations (a
+local-testing aid; do not set it in production). The mock must serve
+`GET /2018-06-01/runtime/invocation/next` (with a
+`Lambda-Runtime-Aws-Request-Id` header) and accept
+`POST /2018-06-01/runtime/invocation/{id}/response`.
+
+Limits: event/response payloads up to 6 MiB (Lambda's synchronous
+limit), JSON text only (no binary or streaming responses), one
+invocation at a time per process. Handler errors are reported to the
+Runtime API error endpoint as `Pmd.HandlerError`; startup failures as
+`Pmd.InitError`.
 "##;
