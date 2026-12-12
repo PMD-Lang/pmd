@@ -66,8 +66,8 @@ use crate::agent::{
 };
 use crate::{
     call_function_recorded, call_function_replay, encode_effect_value, parse_json, run_recorded,
-    run_replay, stringify_json, verify, EffectEvent, JsonValue, Program, RecordedRun, Value,
-    VERSION, VERSION_MAJOR, VERSION_MINOR,
+    run_replay, stringify_json, verify_with_bounds, EffectEvent, JsonValue, Program, RecordedRun,
+    Value, VERSION, VERSION_MAJOR, VERSION_MINOR,
 };
 
 /// Certificate document format identifier.
@@ -152,7 +152,42 @@ fn seal(document: JsonValue, digest_field: &str) -> JsonValue {
 /// program must verify; certifying an unverified program is an
 /// error, never a certificate with a warning.
 fn certificate_body(prog: &Program) -> Result<JsonValue, String> {
-    verify(prog)?;
+    let (_, bounds) = verify_with_bounds(prog)?;
+    let bounds_sites: Vec<JsonValue> = bounds
+        .sites
+        .iter()
+        .map(|site| {
+            obj(vec![
+                ("frame", num(site.frame as u64)),
+                ("op", text(site.op)),
+                (
+                    "status",
+                    text(if site.proven_safe {
+                        "proven_safe"
+                    } else {
+                        "runtime_checked"
+                    }),
+                ),
+                (
+                    "indexInterval",
+                    match site.index_interval {
+                        Some((lo, hi)) => JsonValue::Arr(vec![
+                            JsonValue::Num(lo as f64),
+                            JsonValue::Num(hi as f64),
+                        ]),
+                        None => JsonValue::Null,
+                    },
+                ),
+                (
+                    "length",
+                    match site.length {
+                        Some(len) => JsonValue::Num(len as f64),
+                        None => JsonValue::Null,
+                    },
+                ),
+            ])
+        })
+        .collect();
     let audit = audit_program(prog, &AuditPolicy::default());
     let budget = estimate_budget(prog, &BudgetLimits::default());
     let effects: Vec<JsonValue> = audit
@@ -237,6 +272,21 @@ fn certificate_body(prog: &Program) -> Result<JsonValue, String> {
             ]),
         ),
         (
+            "boundsEvidence",
+            obj(vec![
+                ("totalAccessSites", num(bounds.total() as u64)),
+                ("provenSafe", num(bounds.proven_safe() as u64)),
+                ("runtimeChecked", num(bounds.runtime_checked() as u64)),
+                ("sites", JsonValue::Arr(bounds_sites)),
+                (
+                    "method",
+                    text(
+                        "constant + interval analysis in the verifier at                          verifierVersion; proven_safe sites are in bounds on                          every execution, runtime_checked sites keep their                          runtime bounds check (which always remains enabled)",
+                    ),
+                ),
+            ]),
+        ),
+        (
             "scope",
             obj(vec![
                 (
@@ -246,6 +296,7 @@ fn certificate_body(prog: &Program) -> Result<JsonValue, String> {
                             "the program identified by fingerprint + pdSha256 passes the Pmd verifier at verifierVersion",
                             "capabilitiesDeclared/capabilitiesUsed/effectSites are exactly what the verifier and audit recompute for that program",
                             "maxCallDepth/callBudget and the budget summary are the values declared in / computed from that program",
+                            "boundsEvidence is exactly what constant + interval analysis recomputes for that program: proven_safe access sites are in bounds on every execution, runtime_checked sites rely on the runtime bounds check",
                         ]
                         .iter()
                         .map(|g| text(*g))
@@ -261,6 +312,7 @@ fn certificate_body(prog: &Program) -> Result<JsonValue, String> {
                             "termination or any wall-clock/resource bound beyond the declared call limits",
                             "OS-level sandboxing: file paths and ffi run with host-process trust",
                             "safety of native AOT binaries built from the program (certify the source/.pd, build with the same toolchain)",
+                            "whole-program memory safety: boundsEvidence covers the listed access sites only, not every memory operation of the host runtime",
                         ]
                         .iter()
                         .map(|g| text(*g))
@@ -439,7 +491,7 @@ pub fn certificate_human(certificate: &JsonValue) -> String {
         _ => String::new(),
     };
     format!(
-        "proof certificate ({})\n  fingerprint: {}\n  pd sha256:   {}\n  frames: {}  verifier: {}\n  capabilities declared [{}] used [{}]\n  limits: call_depth {} call_budget {}\n  digest: {}\n",
+        "proof certificate ({})\n  fingerprint: {}\n  pd sha256:   {}\n  frames: {}  verifier: {}\n  capabilities declared [{}] used [{}]\n  bounds: {} access site(s), {} proven safe, {} runtime-checked\n  limits: call_depth {} call_budget {}\n  digest: {}\n",
         get_str("format"),
         get_str("fingerprint"),
         get_str("pdSha256"),
@@ -450,6 +502,21 @@ pub fn certificate_human(certificate: &JsonValue) -> String {
         get_str("verifierVersion"),
         get_arr("capabilitiesDeclared"),
         get_arr("capabilitiesUsed"),
+        certificate
+            .get("boundsEvidence")
+            .and_then(|b| b.get("totalAccessSites"))
+            .map(canonical_json)
+            .unwrap_or_default(),
+        certificate
+            .get("boundsEvidence")
+            .and_then(|b| b.get("provenSafe"))
+            .map(canonical_json)
+            .unwrap_or_default(),
+        certificate
+            .get("boundsEvidence")
+            .and_then(|b| b.get("runtimeChecked"))
+            .map(canonical_json)
+            .unwrap_or_default(),
         certificate
             .get("maxCallDepth")
             .map(canonical_json)

@@ -13,7 +13,7 @@
 **Pmd は、AI エージェントが書き、検証し、実行するために設計されたバイナリプログラミング言語です。** プログラムは固定 16 バイトの命令フレームのグラフです。静的検証器が実行前に構造、境界、型、呼び出し制限、能力の許可を検査し、シンボリックアセンブリ形式（`.pds`）により人間にもエージェントにも読みやすくなっています。
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.15](https://img.shields.io/badge/Version-1.0.15-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.16](https://img.shields.io/badge/Version-1.0.16-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -26,7 +26,7 @@
 - AWS Lambda カスタムランタイム、パッケージマネージャ、MCP・LSP サーバー、フォーマッタ、フレーム単位のデバッガ
 - 外部クレートなし。ビルドには Cargo のみが必要
 
-**ベンチマークと AI サポート（1.0.6）：**同じワークロードを 11 言語で測定（Pmd インタプリタ/ネイティブ、Rust、Go、C、C++、Java、Zig、Node、Deno、Bun、Python；起動込み best of 5、起動行は best of 20、出力は一致を相互確認；完全な手法・表・制限は `benchmarks/RESULTS.md`、`python3 benchmarks/bench.py` で再現可能）。今回は 1.0.5 の記録とは別の、より混雑した共有ホスト（AMD EPYC 9D64）で測定したため、絶対値はリリース間で直接比較できない；`benchmarks/RESULTS.md` には同一セッションでの最適化前後の測定も記録している。~20% 未満の差は同等とみなす。Pmd ネイティブは vector（7.5 ms）、起動（0.6 ms）、配列スキャン（1.3 ms）で最速、ファイル書き込み+読み取りは Zig と同等（93.6 対 94.0 ms）；fib（8.0 ms）は C/C++/Zig/Rust/Go に負け、Bun/Java/Node/Deno/Python に勝つ；文字列（18.8 ms）は Go/C/Zig/Bun に負け、Rust/C++/Java/Node/Deno/Python に勝つ；JSON（201.5 ms）は Go/Zig/Java/Node/Deno/Python に勝ち、Bun と手書き Rust/C/C++ パーサに負ける（同条件ではない——RESULTS.md 参照）；arrays（7.1 ms）は Rust/Go/C/Zig に負ける。単一 keep-alive 接続の HTTP：Pmd `/api/hello` 4964 req/s 対 Go `net/http` 4893（`/health` 5790 対 4996、`/` 3713 対 4649）。検証器は 100k フレームのプログラムを 171.4 ms で検査した。MCP サーバは **16 ツール** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`) を構造化診断（安定したエラーコード、フレーム/行位置、修正ヒント）とともに提供し、`llms.txt`、`llms-full.txt`、`AGENTS.md`、実行可能な `examples/agent/` プログラムも AI エージェント向けに備える。
+**ベンチマークと AI サポート（1.0.6）：**同じワークロードを 11 言語で測定（Pmd インタプリタ/ネイティブ、Rust、Go、C、C++、Java、Zig、Node、Deno、Bun、Python；起動込み best of 5、起動行は best of 20、出力は一致を相互確認；完全な手法・表・制限は `benchmarks/RESULTS.md`、`python3 benchmarks/bench.py` で再現可能）。今回は 1.0.5 の記録とは別の、より混雑した共有ホスト（AMD EPYC 9D64）で測定したため、絶対値はリリース間で直接比較できない；`benchmarks/RESULTS.md` には同一セッションでの最適化前後の測定も記録している。~20% 未満の差は同等とみなす。Pmd ネイティブは vector（7.5 ms）、起動（0.6 ms）、配列スキャン（1.3 ms）で最速、ファイル書き込み+読み取りは Zig と同等（93.6 対 94.0 ms）；fib（8.0 ms）は C/C++/Zig/Rust/Go に負け、Bun/Java/Node/Deno/Python に勝つ；文字列（18.8 ms）は Go/C/Zig/Bun に負け、Rust/C++/Java/Node/Deno/Python に勝つ；JSON（201.5 ms）は Go/Zig/Java/Node/Deno/Python に勝ち、Bun と手書き Rust/C/C++ パーサに負ける（同条件ではない——RESULTS.md 参照）；arrays（7.1 ms）は Rust/Go/C/Zig に負ける。単一 keep-alive 接続の HTTP：Pmd `/api/hello` 4964 req/s 対 Go `net/http` 4893（`/health` 5790 対 4996、`/` 3713 対 4649）。検証器は 100k フレームのプログラムを 171.4 ms で検査した。MCP サーバは **18 ツール** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`, `difftest`, `telemetry`) を構造化診断（安定したエラーコード、フレーム/行位置、修正ヒント）とともに提供し、`llms.txt`、`llms-full.txt`、`AGENTS.md`、実行可能な `examples/agent/` プログラムも AI エージェント向けに備える。
 
 | Workload | Pmd interp | Pmd native | Rust -O | Go | C -O2 | C++ -O2 | Java | Zig | Node | Deno | Bun | Python |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -43,6 +43,7 @@
 
 | バージョン | 主な変更点 |
 |---|---|
+| 1.0.16 | 差分テストエンジン（`pmd difftest`、シード付き 10,000 プログラムを oracle + ネイティブ部分集合と比較）、証明書の静的境界証拠（定数 + 区間解析）、オプトインの命令単位テレメトリ（`pmd telemetry`）。MCP は 18 ツールに。 |
 | 1.0.15 | Technical-review fixes (PMD-001..013): repair capability policy + audit trail, static bounds analysis, type-aware verified repair, certificate scope/tamper tests, SQLite loader diagnostics, seeded differential/fuzz tests, honest limitations doc (`docs/LIMITATIONS.md`). |
 | 1.0.14 | Windows 修正（PE の SIB エンコーディング、winsqlite3.dll 経由の SQLite）、`.well-known` 静的配信、インタープリタ/ネイティブ性能。 |
 | 1.0.13 | プルーフパック：クリーンソースからのビルド、Pmd による Web サイト配信、Pmd + SQLite API、記録済み HTTP 負荷テスト；macOS/Windows CI 修正。 |
@@ -61,7 +62,7 @@
 
 ## インストール
 
-[GitHub Releases](https://github.com/PMD-Lang/pmd/releases) から Pmd 1.0.15 をダウンロードしてください。Linux x86_64 / AArch64 向け tarball と Debian パッケージがあり、`SHA256SUMS` で検証できます。
+[GitHub Releases](https://github.com/PMD-Lang/pmd/releases) から Pmd 1.0.16 をダウンロードしてください。Linux x86_64 / AArch64 向け tarball と Debian パッケージがあり、`SHA256SUMS` で検証できます。
 
 ```sh
 ./install.sh
@@ -71,6 +72,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-現在の安定版は 1.0.15 です。完全な仕様は [SPEC.md](SPEC.md)（英語）をご覧ください。本ページは要約です。
+現在の安定版は 1.0.16 です。完全な仕様は [SPEC.md](SPEC.md)（英語）をご覧ください。本ページは要約です。
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

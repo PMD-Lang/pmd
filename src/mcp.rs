@@ -76,6 +76,14 @@
 //! - `replay` — deterministic replay: recorded effect outputs are
 //!   fed back (no clock/RNG/file/FFI access); divergence is
 //!   reported by effect index.
+//! - `difftest` — differential testing engine (1.0.16): seeded
+//!   generated programs compared interpreter (and native AOT for a
+//!   subset) against an independent oracle; mismatches carry the
+//!   reproducing source. Takes no program; generated programs use
+//!   only the `stdio` capability.
+//! - `telemetry` — run with opt-in per-instruction telemetry
+//!   (1.0.16): exact execution counts per opcode/frame. Counts
+//!   only; no operand values are recorded.
 //!
 //! Every tool result carries both human-readable `content` text and a
 //! `structuredContent` object for programmatic clients. Tool failures
@@ -85,7 +93,7 @@
 //! `crate::diagnose_error`.
 //!
 //! Security note: stdio MCP servers run with the user's privileges and
-//! the `run` / `benchmark` / `record` tools execute the program they
+//! the `run` / `benchmark` / `record` / `telemetry` tools execute the program they
 //! are given (benchmark repeatedly, so side effects repeat; replay
 //! executes with recorded effects and touches nothing), including any file
 //! I/O its capability declarations allow. The `new` tool writes files
@@ -530,6 +538,27 @@ fn tools_list() -> JsonValue {
                         ("description", text("The replay recording object, or its JSON text.")),
                     ]),
                 )]),
+            ),
+            tool(
+                "difftest",
+                "Differential testing engine: generate seeded programs (i64 arithmetic, mixed f64/string/array/JSON, control flow, expected-error) and compare the interpreter — and native AOT for the first `native` programs — against an independent oracle. Generated programs use only the stdio capability; floating point is exact binary fractions compared exactly. Returns ok/passed/failed counts and, on mismatch, the index, program seed, family, tier, reproducing source, and expected vs actual output. Defaults: seed 1, count 1000, native 0 (max count 100000, max native 1000).",
+                obj(vec![
+                    ("type", text("object")),
+                    (
+                        "properties",
+                        obj(vec![
+                            ("seed", prop("integer", "Master seed; program i derives its seed from it. Default: 1.")),
+                            ("count", prop("integer", "Generated programs, 0..=100000. Default: 1000.")),
+                            ("native", prop("integer", "First N programs also run through native AOT for the host target, 0..=1000. Default: 0.")),
+                        ]),
+                    ),
+                    ("additionalProperties", JsonValue::Bool(false)),
+                ]),
+            ),
+            tool(
+                "telemetry",
+                "Run a Pmd program with opt-in per-instruction telemetry: exact execution counts per opcode and per frame (measured, never estimated), plus printed lines and the program error if any. Counts only — no operand values, paths, or program data are recorded. Executes the program with its declared capabilities, exactly like `run`.",
+                source_or_path_schema(),
             ),
         ]),
     )])
@@ -1447,6 +1476,76 @@ fn replay_tool(args: &JsonValue) -> JsonValue {
     tool_result(check.to_json(), human, false)
 }
 
+/// `difftest`: seeded differential testing engine (1.0.16, see
+/// `crate::difftest`). No program argument; generated programs
+/// use only the `stdio` capability.
+fn difftest_tool(args: &JsonValue) -> JsonValue {
+    let mut config = crate::difftest::DifftestConfig::default();
+    let int_arg = |key: &str, max: u64| -> Result<Option<u64>, String> {
+        match args.get(key) {
+            None => Ok(None),
+            Some(JsonValue::Num(n)) if *n >= 0.0 && *n <= max as f64 && n.fract() == 0.0 => {
+                Ok(Some(*n as u64))
+            }
+            Some(_) => Err(format!("difftest `{key}` must be an integer in 0..={max}")),
+        }
+    };
+    match int_arg("seed", u64::MAX) {
+        Ok(Some(seed)) => config.seed = seed,
+        Ok(None) => {}
+        Err(e) => return tool_error(e),
+    }
+    match int_arg("count", 100_000) {
+        Ok(Some(count)) => config.count = count as usize,
+        Ok(None) => {}
+        Err(e) => return tool_error(e),
+    }
+    match int_arg("native", 1_000) {
+        Ok(Some(native)) => config.native = native as usize,
+        Ok(None) => {}
+        Err(e) => return tool_error(e),
+    }
+    let report = crate::difftest::run_difftest(&config);
+    let human = report.to_human();
+    tool_result(report.to_json(), human, !report.ok())
+}
+
+/// `telemetry`: run with opt-in per-instruction counts (1.0.16,
+/// see `crate::run_with_telemetry`).
+fn telemetry_tool(args: &JsonValue) -> JsonValue {
+    let prog = match load_from_arguments(args) {
+        Ok(prog) => prog,
+        Err(e) => return tool_error(e),
+    };
+    let run = crate::run_with_telemetry(&prog);
+    let human = format!(
+        "{}telemetry: {} frame(s) executed{}",
+        if run.lines.is_empty() {
+            String::new()
+        } else {
+            format!("{}\n", run.lines.join("\n"))
+        },
+        run.telemetry.total_executed,
+        match &run.error {
+            Some(error) => format!("; error: {error}"),
+            None => String::new(),
+        }
+    );
+    let structured = obj(vec![
+        ("ok", JsonValue::Bool(run.error.is_none())),
+        (
+            "lines",
+            JsonValue::Arr(run.lines.iter().cloned().map(text).collect()),
+        ),
+        (
+            "error",
+            run.error.clone().map(text).unwrap_or(JsonValue::Null),
+        ),
+        ("telemetry", run.telemetry.to_json(&prog)),
+    ]);
+    tool_result(structured, human, run.error.is_some())
+}
+
 fn call_tool(name: &str, args: &JsonValue) -> Result<JsonValue, (i64, String)> {
     // Accept the pmd_ prefix as an alias; tools/list advertises the
     // short names.
@@ -1564,6 +1663,8 @@ fn call_tool(name: &str, args: &JsonValue) -> Result<JsonValue, (i64, String)> {
         "verify_cert" => Ok(verify_cert_tool(args)),
         "record" => Ok(record_tool(args)),
         "replay" => Ok(replay_tool(args)),
+        "difftest" => Ok(difftest_tool(args)),
+        "telemetry" => Ok(telemetry_tool(args)),
         "fmt" => {
             let source = match args.get("source") {
                 Some(JsonValue::Str(s)) => s.clone(),
@@ -1588,7 +1689,7 @@ fn call_tool(name: &str, args: &JsonValue) -> Result<JsonValue, (i64, String)> {
         other => Err((
             -32602,
             format!(
-                "unknown tool {other:?} (available: check, run, inspect, fmt, decompile, new, benchmark, explain, repair, audit, diff, budget, certify, verify_cert, record, replay)"
+                "unknown tool {other:?} (available: check, run, inspect, fmt, decompile, new, benchmark, explain, repair, audit, diff, budget, certify, verify_cert, record, replay, difftest, telemetry)"
             ),
         )),
     }

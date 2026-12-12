@@ -590,7 +590,7 @@ fn fact(i64) -> i64 {
 // ---------------------------------------------------------------------
 
 #[test]
-fn mcp_tools_list_has_sixteen_tools() {
+fn mcp_tools_list_has_eighteen_tools() {
     let msg = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}";
     let resp = parse_json(&handle_message(msg).unwrap()).unwrap();
     let tools = resp
@@ -609,7 +609,7 @@ fn mcp_tools_list_has_sixteen_tools() {
             .collect(),
         _ => panic!("tools is not an array"),
     };
-    assert_eq!(names.len(), 16);
+    assert_eq!(names.len(), 18);
     for expected in [
         "repair",
         "audit",
@@ -619,6 +619,8 @@ fn mcp_tools_list_has_sixteen_tools() {
         "verify_cert",
         "record",
         "replay",
+        "difftest",
+        "telemetry",
     ] {
         assert!(names.iter().any(|n| n == expected), "{names:?}");
     }

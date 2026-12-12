@@ -455,7 +455,9 @@ fn mcp_protocol_and_tools() {
             "certify",
             "verify_cert",
             "record",
-            "replay"
+            "replay",
+            "difftest",
+            "telemetry"
         ]
     );
     for tool in &tools {

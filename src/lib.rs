@@ -39,6 +39,7 @@
 pub mod agent;
 pub mod aot;
 pub mod debug;
+pub mod difftest;
 #[path = "fmt.rs"]
 pub mod formatter;
 pub mod http;
@@ -1630,10 +1631,56 @@ fn enrich_error(message: &str, prog: Option<&Program>) -> String {
 ///
 /// Returns the inferred lane of every frame.
 pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
+    verify_inner(prog)
+        .map(|(lanes, _)| lanes)
+        .map_err(|e| enrich_error(&e, Some(prog)))
+}
+
+/// One bounds-checked access site and what the verifier proved
+/// about it statically (1.0.16 static bounds evidence).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoundsSite {
+    pub frame: usize,
+    pub op: &'static str,
+    /// True when constant/interval analysis proves every execution
+    /// of this access is in bounds; false when the runtime bounds
+    /// check is the deciding check (it always remains enabled).
+    pub proven_safe: bool,
+    /// Proven index interval `[lo, hi]` when known.
+    pub index_interval: Option<(i64, i64)>,
+    /// Proven container length when known.
+    pub length: Option<i64>,
+}
+
+/// Static bounds evidence for a verified program: every
+/// array/bytes/string-slice/JSON-array access site, classified as
+/// proven safe by constant + interval analysis or left to the
+/// runtime check. This is evidence about these access sites only;
+/// it is not a whole-program memory-safety proof.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BoundsEvidence {
+    pub sites: Vec<BoundsSite>,
+}
+
+impl BoundsEvidence {
+    pub fn total(&self) -> usize {
+        self.sites.len()
+    }
+    pub fn proven_safe(&self) -> usize {
+        self.sites.iter().filter(|s| s.proven_safe).count()
+    }
+    pub fn runtime_checked(&self) -> usize {
+        self.total() - self.proven_safe()
+    }
+}
+
+/// Verify and also return the static bounds evidence collected
+/// during the same forward pass (used by proof certificates).
+pub fn verify_with_bounds(prog: &Program) -> Result<(Vec<Lane>, BoundsEvidence), String> {
     verify_inner(prog).map_err(|e| enrich_error(&e, Some(prog)))
 }
 
-fn verify_inner(prog: &Program) -> Result<Vec<Lane>, String> {
+fn verify_inner(prog: &Program) -> Result<(Vec<Lane>, BoundsEvidence), String> {
     if prog.caps & !cap::ALL != 0 {
         return Err(format!(
             "unknown capability bits {:#x}",
@@ -1853,6 +1900,15 @@ fn verify_inner(prog: &Program) -> Result<Vec<Lane>, String> {
     // operation yields `None`, never a wrapped "constant".
     let mut const_i64: Vec<Option<i64>> = Vec::with_capacity(n);
     let mut array_len_known: Vec<Option<i64>> = Vec::with_capacity(n);
+    // 1.0.16 interval + length analysis for bounds evidence:
+    // proven inclusive i64 interval per frame, and proven
+    // string/bytes/JSON-array lengths. `None` = not provable;
+    // the runtime check decides, exactly as before.
+    let mut interval_i64: Vec<Option<(i64, i64)>> = Vec::with_capacity(n);
+    let mut str_len_known: Vec<Option<i64>> = Vec::with_capacity(n);
+    let mut bytes_len_known: Vec<Option<i64>> = Vec::with_capacity(n);
+    let mut json_len_known: Vec<Option<i64>> = Vec::with_capacity(n);
+    let mut bounds_sites: Vec<BoundsSite> = Vec::new();
 
     for (pc, f) in prog.frames.iter().enumerate() {
         let (seg_start, seg_end, seg_fn) = segment_of(pc);
@@ -2572,31 +2628,105 @@ fn verify_inner(prog: &Program) -> Result<Vec<Lane>, String> {
                 Lane::Bool
             }
         };
-        // PMD-003: reject an array access whose index is provably
-        // out of bounds. A negative constant index is out of bounds
-        // for every array; a non-negative constant index needs the
-        // array's known length. Dynamic indices are untouched.
-        if matches!(
-            f.op,
-            Op::ArrayI64Get | Op::ArrayI64Set | Op::ArrayF64Get | Op::ArrayF64Set
-        ) {
-            if let Some(idx) = const_i64[f.b as usize] {
-                let len = array_len_known[f.a as usize];
-                if idx < 0 || len.is_some_and(|len| idx >= len) {
-                    return Err(match len {
-                        Some(len) => format!(
-                            "frame {pc}: array index {idx} out of bounds (length {len}); \
-                             statically proven out of bounds, so the verifier rejects \
-                             this program instead of failing at run time"
-                        ),
-                        None => format!(
-                            "frame {pc}: array index {idx} out of bounds \
-                             (negative index); statically proven out of bounds, \
-                             so the verifier rejects this program instead of \
-                             failing at run time"
-                        ),
+        // PMD-003 + 1.0.16 bounds evidence: classify every
+        // bounds-checked access. An access whose index interval is
+        // proven entirely out of bounds (or a slice proven invalid)
+        // is rejected here; an access proven always in bounds is
+        // recorded as proven_safe; anything else keeps its runtime
+        // bounds check and is recorded as runtime-checked.
+        {
+            let idx_interval = |slot: i32| -> Option<(i64, i64)> {
+                if slot >= 0 && (slot as usize) < interval_i64.len() {
+                    interval_i64[slot as usize]
+                } else {
+                    None
+                }
+            };
+            let len_of = |slot: i32, table: &[Option<i64>]| -> Option<i64> {
+                if slot >= 0 && (slot as usize) < table.len() {
+                    table[slot as usize]
+                } else {
+                    None
+                }
+            };
+            let mut record_index_access = |length: Option<i64>| -> Result<(), String> {
+                let interval = idx_interval(f.b);
+                if let (Some((lo, hi)), Some(len)) = (interval, length) {
+                    if hi < 0 || lo >= len {
+                        return Err(format!(
+                            "frame {pc}: {} index interval [{lo}, {hi}] is out of bounds                              (length {len}); statically proven out of bounds, so the                              verifier rejects this program instead of failing at run time",
+                            f.op.name()
+                        ));
+                    }
+                }
+                if let Some((_, hi)) = interval {
+                    if hi < 0 {
+                        return Err(format!(
+                            "frame {pc}: {} index interval [{}, {hi}] is out of bounds                              (negative index); statically proven out of bounds, so the                              verifier rejects this program instead of failing at run time",
+                            f.op.name(),
+                            interval.map(|(lo, _)| lo).unwrap_or(hi)
+                        ));
+                    }
+                }
+                let proven = match (interval, length) {
+                    (Some((lo, hi)), Some(len)) => lo >= 0 && hi < len,
+                    _ => false,
+                };
+                bounds_sites.push(BoundsSite {
+                    frame: pc,
+                    op: f.op.name(),
+                    proven_safe: proven,
+                    index_interval: interval,
+                    length,
+                });
+                Ok(())
+            };
+            match f.op {
+                Op::ArrayI64Get | Op::ArrayI64Set | Op::ArrayF64Get | Op::ArrayF64Set => {
+                    record_index_access(len_of(f.a, &array_len_known))?;
+                }
+                Op::BytesGet => {
+                    record_index_access(len_of(f.a, &bytes_len_known))?;
+                }
+                Op::JsonAt => {
+                    record_index_access(len_of(f.a, &json_len_known))?;
+                }
+                Op::StrSlice | Op::BytesSlice => {
+                    let length = if f.op == Op::StrSlice {
+                        len_of(f.a, &str_len_known)
+                    } else {
+                        len_of(f.a, &bytes_len_known)
+                    };
+                    let start_iv = idx_interval(f.b);
+                    let end_iv = idx_interval(f.imm);
+                    if let (Some((slo, shi)), Some((elo, ehi))) = (start_iv, end_iv) {
+                        let proven_invalid =
+                            shi < 0 || ehi < slo || length.is_some_and(|len| elo > len);
+                        if proven_invalid {
+                            return Err(format!(
+                                "frame {pc}: {} slice [{slo}, {shi}]..[{elo}, {ehi}] is                                  out of bounds{}; statically proven out of bounds, so                                  the verifier rejects this program instead of failing                                  at run time",
+                                f.op.name(),
+                                length
+                                    .map(|len| format!(" (length {len})"))
+                                    .unwrap_or_default()
+                            ));
+                        }
+                    }
+                    let proven = match (start_iv, end_iv, length) {
+                        (Some((slo, shi)), Some((elo, ehi)), Some(len)) => {
+                            slo >= 0 && shi <= elo && ehi <= len
+                        }
+                        _ => false,
+                    };
+                    bounds_sites.push(BoundsSite {
+                        frame: pc,
+                        op: f.op.name(),
+                        proven_safe: proven,
+                        index_interval: start_iv,
+                        length,
                     });
                 }
+                _ => {}
             }
         }
         let known_const: Option<i64> = match f.op {
@@ -2613,7 +2743,14 @@ fn verify_inner(prog: &Program) -> Result<Vec<Lane>, String> {
                 (Some(x), Some(y)) => x.checked_mul(y),
                 _ => None,
             },
+            Op::DivI => match (const_i64[f.a as usize], const_i64[f.b as usize]) {
+                (Some(x), Some(y)) if y != 0 => x.checked_div(y),
+                _ => None,
+            },
             Op::ArrayLen => array_len_known[f.a as usize],
+            Op::StrLen => str_len_known[f.a as usize],
+            Op::BytesLen => bytes_len_known[f.a as usize],
+            Op::JsonLen => json_len_known[f.a as usize],
             Op::Select => match (const_i64[f.b as usize], const_i64[f.imm as usize]) {
                 (Some(x), Some(y)) if x == y => Some(x),
                 _ => None,
@@ -2632,12 +2769,157 @@ fn verify_inner(prog: &Program) -> Result<Vec<Lane>, String> {
             },
             _ => None,
         };
+        let known_str_len: Option<i64> = match f.op {
+            Op::ConstStr => prog
+                .strings
+                .get(f.imm as usize)
+                .map(|bytes| bytes.len() as i64),
+            Op::StrConcat => match (str_len_known[f.a as usize], str_len_known[f.b as usize]) {
+                (Some(x), Some(y)) => x.checked_add(y),
+                _ => None,
+            },
+            Op::BytesToStr => bytes_len_known[f.a as usize],
+            Op::Select => match (str_len_known[f.b as usize], str_len_known[f.imm as usize]) {
+                (Some(x), Some(y)) if x == y => Some(x),
+                _ => None,
+            },
+            _ => None,
+        };
+        let known_bytes_len: Option<i64> = match f.op {
+            Op::ConstBytes => prog
+                .strings
+                .get(f.imm as usize)
+                .map(|bytes| bytes.len() as i64),
+            Op::BytesConcat => {
+                match (bytes_len_known[f.a as usize], bytes_len_known[f.b as usize]) {
+                    (Some(x), Some(y)) => x.checked_add(y),
+                    _ => None,
+                }
+            }
+            Op::StrToBytes => str_len_known[f.a as usize],
+            Op::Select => match (
+                bytes_len_known[f.b as usize],
+                bytes_len_known[f.imm as usize],
+            ) {
+                (Some(x), Some(y)) if x == y => Some(x),
+                _ => None,
+            },
+            _ => None,
+        };
+        let known_json_len: Option<i64> = match f.op {
+            Op::JsonNull => Some(0),
+            Op::JsonParse => {
+                // Only when the parsed text is a known constant
+                // string: parse it here and record the array length.
+                let text_frame = if f.a >= 0 && (f.a as usize) < pc {
+                    Some(prog.frames[f.a as usize])
+                } else {
+                    None
+                };
+                match text_frame {
+                    Some(tf) if tf.op == Op::ConstStr => prog
+                        .strings
+                        .get(tf.imm as usize)
+                        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                        .and_then(|text| parse_json(text).ok())
+                        .and_then(|value| match value {
+                            JsonValue::Arr(items) => Some(items.len() as i64),
+                            JsonValue::Obj(pairs) => Some(pairs.len() as i64),
+                            _ => None,
+                        }),
+                    _ => None,
+                }
+            }
+            Op::Select => match (json_len_known[f.b as usize], json_len_known[f.imm as usize]) {
+                (Some(x), Some(y)) if x == y => Some(x),
+                _ => None,
+            },
+            _ => None,
+        };
+        let known_interval: Option<(i64, i64)> = match f.op {
+            _ if known_const.is_some() => known_const.map(|v| (v, v)),
+            Op::AddI => match (interval_i64[f.a as usize], interval_i64[f.b as usize]) {
+                (Some((alo, ahi)), Some((blo, bhi))) => {
+                    match (alo.checked_add(blo), ahi.checked_add(bhi)) {
+                        (Some(lo), Some(hi)) => Some((lo, hi)),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            },
+            Op::SubI => match (interval_i64[f.a as usize], interval_i64[f.b as usize]) {
+                (Some((alo, ahi)), Some((blo, bhi))) => {
+                    match (alo.checked_sub(bhi), ahi.checked_sub(blo)) {
+                        (Some(lo), Some(hi)) => Some((lo, hi)),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            },
+            Op::MulI => match (interval_i64[f.a as usize], interval_i64[f.b as usize]) {
+                (Some((alo, ahi)), Some((blo, bhi))) => {
+                    let corners = [
+                        alo.checked_mul(blo),
+                        alo.checked_mul(bhi),
+                        ahi.checked_mul(blo),
+                        ahi.checked_mul(bhi),
+                    ];
+                    if corners.iter().all(|c| c.is_some()) {
+                        let values: Vec<i64> = corners.iter().map(|c| c.unwrap()).collect();
+                        Some((*values.iter().min().unwrap(), *values.iter().max().unwrap()))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            },
+            Op::LoopIndex => {
+                // Innermost enclosing loop with a constant count:
+                // the index ranges over [0, count-1] each iteration.
+                let mut result = None;
+                let mut best_span = usize::MAX;
+                for &(ls, le) in &loop_ranges {
+                    if pc > ls && pc < le && le - ls < best_span {
+                        best_span = le - ls;
+                        let count_slot = prog.frames[ls].a;
+                        result = if count_slot >= 0 && (count_slot as usize) < const_i64.len() {
+                            match const_i64[count_slot as usize] {
+                                Some(count) if count > 0 => Some((0, count - 1)),
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        };
+                    }
+                }
+                result
+            }
+            Op::ArrayLen => array_len_known[f.a as usize].map(|len| (len, len)),
+            Op::StrLen => str_len_known[f.a as usize].map(|len| (len, len)),
+            Op::BytesLen => bytes_len_known[f.a as usize].map(|len| (len, len)),
+            Op::JsonLen => json_len_known[f.a as usize].map(|len| (len, len)),
+            Op::BytesGet => Some((0, 255)),
+            Op::Select => match (interval_i64[f.b as usize], interval_i64[f.imm as usize]) {
+                (Some((alo, ahi)), Some((blo, bhi))) => Some((alo.min(blo), ahi.max(bhi))),
+                _ => None,
+            },
+            _ => None,
+        };
         const_i64.push(known_const);
         array_len_known.push(known_len);
+        interval_i64.push(known_interval);
+        str_len_known.push(known_str_len);
+        bytes_len_known.push(known_bytes_len);
+        json_len_known.push(known_json_len);
         lanes.push(lane);
         arg_types.push(this_arg_types);
     }
-    Ok(lanes)
+    Ok((
+        lanes,
+        BoundsEvidence {
+            sites: bounds_sites,
+        },
+    ))
 }
 
 /// Verify and stamp the inferred lanes into the frames.
@@ -4760,7 +5042,7 @@ pub struct DebugEvent<'a> {
 /// segment has none (see `Executor::take_cache`).
 type TakeCache = Vec<Option<(usize, Option<Arc<HashSet<usize>>>)>>;
 
-struct Executor<'a> {
+struct Executor<'a, const TELEMETRY: bool> {
     prog: &'a Program,
     out: RunOutput,
     steps: u64,
@@ -4795,10 +5077,18 @@ struct Executor<'a> {
     /// first point any caller can observe `out.last`.
     last_deferred: Option<(u64, usize)>,
     next_segment_id: u64,
+    /// Opt-in per-frame execution counts (1.0.16 telemetry);
+    /// `None` in normal runs, so the hot loop pays one
+    /// predictable branch per frame.
+    telemetry: Option<Vec<u64>>,
 }
 
-impl<'a> Executor<'a> {
-    fn new(prog: &'a Program, effects: EffectMode, debug_hook: Option<DebugHook>) -> Executor<'a> {
+impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
+    fn new(
+        prog: &'a Program,
+        effects: EffectMode,
+        debug_hook: Option<DebugHook>,
+    ) -> Executor<'a, TELEMETRY> {
         Executor {
             prog,
             out: RunOutput::default(),
@@ -4822,11 +5112,12 @@ impl<'a> Executor<'a> {
             slots_pool: Vec::new(),
             last_deferred: None,
             next_segment_id: 0,
+            telemetry: None,
         }
     }
 }
 
-impl<'a> Executor<'a> {
+impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
     fn next_u64(&mut self) -> u64 {
         // SplitMix64: a small, well-known deterministic PRNG.
         // Not cryptographic.
@@ -5091,6 +5382,13 @@ impl<'a> Executor<'a> {
                 return Err("step limit exceeded".into());
             }
             let f = prog.frames[pc];
+            // Const-generic: the normal (non-telemetry)
+            // monomorphization contains no counting branch at all.
+            if TELEMETRY {
+                if let Some(counts) = &mut self.telemetry {
+                    counts[pc] += 1;
+                }
+            }
             if self.debug_hook.is_some() {
                 let mut hook = self.debug_hook.take().unwrap();
                 let event = DebugEvent {
@@ -5205,19 +5503,40 @@ impl<'a> Executor<'a> {
                         Op::MulF => x * y,
                         _ => x / y,
                     };
+                    // Match the operator once, outside the element
+                    // loop, so each vector kernel is a plain
+                    // arithmetic map the compiler can vectorize
+                    // (1.0.16; semantics unchanged).
                     match (a, b) {
                         (Value::F64(x), Value::F64(y)) => Value::F64(apply(*x, *y)),
                         (Value::VecF64(xs), Value::F64(y)) => {
-                            Value::VecF64(xs.iter().map(|&x| apply(x, *y)).collect())
+                            let y = *y;
+                            Value::VecF64(match f.op {
+                                Op::AddF => xs.iter().map(|&x| x + y).collect(),
+                                Op::SubF => xs.iter().map(|&x| x - y).collect(),
+                                Op::MulF => xs.iter().map(|&x| x * y).collect(),
+                                _ => xs.iter().map(|&x| x / y).collect(),
+                            })
                         }
                         (Value::F64(x), Value::VecF64(ys)) => {
-                            Value::VecF64(ys.iter().map(|&y| apply(*x, y)).collect())
+                            let x = *x;
+                            Value::VecF64(match f.op {
+                                Op::AddF => ys.iter().map(|&y| x + y).collect(),
+                                Op::SubF => ys.iter().map(|&y| x - y).collect(),
+                                Op::MulF => ys.iter().map(|&y| x * y).collect(),
+                                _ => ys.iter().map(|&y| x / y).collect(),
+                            })
                         }
                         (Value::VecF64(xs), Value::VecF64(ys)) => {
                             if xs.len() != ys.len() {
                                 return Err(format!("frame {pc}: vector length mismatch"));
                             }
-                            Value::VecF64(xs.iter().zip(ys).map(|(&x, &y)| apply(x, y)).collect())
+                            Value::VecF64(match f.op {
+                                Op::AddF => xs.iter().zip(ys).map(|(&x, &y)| x + y).collect(),
+                                Op::SubF => xs.iter().zip(ys).map(|(&x, &y)| x - y).collect(),
+                                Op::MulF => xs.iter().zip(ys).map(|(&x, &y)| x * y).collect(),
+                                _ => xs.iter().zip(ys).map(|(&x, &y)| x / y).collect(),
+                            })
                         }
                         _ => return Err(format!("frame {pc}: bad operands")),
                     }
@@ -5254,16 +5573,30 @@ impl<'a> Executor<'a> {
                     match (a, b) {
                         (Value::F64(x), Value::F64(y)) => Value::Bool(apply(*x, *y)),
                         (Value::VecF64(xs), Value::F64(y)) => {
-                            Value::VecBool(xs.iter().map(|&x| apply(x, *y)).collect())
+                            let y = *y;
+                            Value::VecBool(match f.op {
+                                Op::CmpGtF => xs.iter().map(|&x| x > y).collect(),
+                                Op::CmpLtF => xs.iter().map(|&x| x < y).collect(),
+                                _ => xs.iter().map(|&x| x == y).collect(),
+                            })
                         }
                         (Value::F64(x), Value::VecF64(ys)) => {
-                            Value::VecBool(ys.iter().map(|&y| apply(*x, y)).collect())
+                            let x = *x;
+                            Value::VecBool(match f.op {
+                                Op::CmpGtF => ys.iter().map(|&y| x > y).collect(),
+                                Op::CmpLtF => ys.iter().map(|&y| x < y).collect(),
+                                _ => ys.iter().map(|&y| x == y).collect(),
+                            })
                         }
                         (Value::VecF64(xs), Value::VecF64(ys)) => {
                             if xs.len() != ys.len() {
                                 return Err(format!("frame {pc}: vector length mismatch"));
                             }
-                            Value::VecBool(xs.iter().zip(ys).map(|(&x, &y)| apply(x, y)).collect())
+                            Value::VecBool(match f.op {
+                                Op::CmpGtF => xs.iter().zip(ys).map(|(&x, &y)| x > y).collect(),
+                                Op::CmpLtF => xs.iter().zip(ys).map(|(&x, &y)| x < y).collect(),
+                                _ => xs.iter().zip(ys).map(|(&x, &y)| x == y).collect(),
+                            })
                         }
                         _ => return Err(format!("frame {pc}: bad operands")),
                     }
@@ -6872,7 +7205,7 @@ pub fn run(prog: &Program) -> Result<RunOutput, String> {
             .name("pmd-interpreter".to_string())
             .stack_size(256 * 1024 * 1024)
             .spawn_scoped(scope, || {
-                let mut exec = Executor::new(prog, EffectMode::Live, None);
+                let mut exec = Executor::<false>::new(prog, EffectMode::Live, None);
                 exec.exec_segment(prog.main_entry, prog.frames.len(), &[], &[], 0)?;
                 Ok(exec.out)
             })
@@ -6894,7 +7227,7 @@ pub fn run_with_debug_hook(prog: &Program, hook: DebugHook) -> Result<RunOutput,
             .name("pmd-debugger".to_string())
             .stack_size(256 * 1024 * 1024)
             .spawn_scoped(scope, move || {
-                let mut exec = Executor::new(prog, EffectMode::Live, Some(hook));
+                let mut exec = Executor::<false>::new(prog, EffectMode::Live, Some(hook));
                 exec.exec_segment(prog.main_entry, prog.frames.len(), &[], &[], 0)?;
                 Ok(exec.out)
             })
@@ -6903,6 +7236,149 @@ pub fn run_with_debug_hook(prog: &Program, hook: DebugHook) -> Result<RunOutput,
             .join()
             .map_err(|_| "interpreter thread panicked".to_string())?
     })
+}
+
+/// Per-instruction execution telemetry (1.0.16): exact counts of
+/// how many times each frame and each opcode executed in one
+/// interpreter run. Opt-in only (`run_with_telemetry`, `pmd
+/// telemetry`, MCP `telemetry`); normal runs collect nothing.
+/// Counts are measured, never estimated; no operand values, file
+/// paths, or other program data are recorded.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Telemetry {
+    /// Total frames executed (sum of `frame_counts`).
+    pub total_executed: u64,
+    /// Execution count per frame index (0 = never executed).
+    pub frame_counts: Vec<u64>,
+    /// Execution count per opcode name, sorted by count descending
+    /// then name, zero counts omitted.
+    pub opcode_counts: Vec<(String, u64)>,
+}
+
+impl Telemetry {
+    fn from_counts(prog: &Program, frame_counts: Vec<u64>) -> Telemetry {
+        let total_executed = frame_counts.iter().sum();
+        let mut by_op: HashMap<&'static str, u64> = HashMap::new();
+        for (frame, count) in prog.frames.iter().zip(frame_counts.iter()) {
+            if *count > 0 {
+                *by_op.entry(frame.op.name()).or_insert(0) += count;
+            }
+        }
+        let mut opcode_counts: Vec<(String, u64)> =
+            by_op.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        opcode_counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        Telemetry {
+            total_executed,
+            frame_counts,
+            opcode_counts,
+        }
+    }
+
+    /// JSON form: totals, per-opcode counts, and per-frame counts
+    /// for frames that executed at least once.
+    pub fn to_json(&self, prog: &Program) -> JsonValue {
+        let frames: Vec<JsonValue> = self
+            .frame_counts
+            .iter()
+            .enumerate()
+            .filter(|(_, count)| **count > 0)
+            .map(|(pc, count)| {
+                JsonValue::Obj(vec![
+                    ("frame".to_string(), JsonValue::Num(pc as f64)),
+                    (
+                        "op".to_string(),
+                        JsonValue::Str(prog.frames[pc].op.name().to_string()),
+                    ),
+                    ("count".to_string(), JsonValue::Num(*count as f64)),
+                ])
+            })
+            .collect();
+        JsonValue::Obj(vec![
+            (
+                "totalExecuted".to_string(),
+                JsonValue::Num(self.total_executed as f64),
+            ),
+            (
+                "opcodeCounts".to_string(),
+                JsonValue::Obj(
+                    self.opcode_counts
+                        .iter()
+                        .map(|(op, count)| (op.clone(), JsonValue::Num(*count as f64)))
+                        .collect(),
+                ),
+            ),
+            ("frameCounts".to_string(), JsonValue::Arr(frames)),
+        ])
+    }
+}
+
+/// Result of a telemetry run: output and error are reported even
+/// when the program fails, so counts up to the failure are kept.
+#[derive(Clone, Debug)]
+pub struct TelemetryRun {
+    pub lines: Vec<String>,
+    pub last: Option<Value>,
+    pub error: Option<String>,
+    pub telemetry: Telemetry,
+}
+
+/// Run `main` with per-instruction telemetry enabled. Verifies
+/// first, like `run`. The counts include the frame that raised a
+/// runtime error (it started executing) and exclude frames never
+/// reached.
+pub fn run_with_telemetry(prog: &Program) -> TelemetryRun {
+    if let Err(e) = verify(prog) {
+        return TelemetryRun {
+            lines: Vec::new(),
+            last: None,
+            error: Some(e),
+            telemetry: Telemetry::from_counts(prog, vec![0; prog.frames.len()]),
+        };
+    }
+    let result = std::thread::scope(|scope| {
+        let handle = std::thread::Builder::new()
+            .name("pmd-telemetry".to_string())
+            .stack_size(256 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                let mut exec = Executor::<true>::new(prog, EffectMode::Live, None);
+                exec.telemetry = Some(vec![0; prog.frames.len()]);
+                let outcome = exec.exec_segment(prog.main_entry, prog.frames.len(), &[], &[], 0);
+                let counts = exec.telemetry.take().unwrap_or_default();
+                TelemetryRun {
+                    lines: exec.out.lines.clone(),
+                    last: exec.out.last.clone(),
+                    error: outcome.err(),
+                    telemetry: Telemetry::from_counts(prog, counts),
+                }
+            })
+            .map_err(|e| format!("cannot spawn interpreter thread: {e}"));
+        match handle {
+            Ok(h) => h
+                .join()
+                .map_err(|_| "interpreter thread panicked".to_string()),
+            Err(e) => Err(e),
+        }
+    });
+    match result {
+        Ok(run) => run,
+        Err(e) => TelemetryRun {
+            lines: Vec::new(),
+            last: None,
+            error: Some(e),
+            telemetry: Telemetry::from_counts(prog, vec![0; prog.frames.len()]),
+        },
+    }
+}
+
+/// Run `main` on the current thread without re-verifying.
+/// Callers must have verified the program and must only use this
+/// for shallow, bounded programs (the differential tester):
+/// recursion depth is still bounded by the verified call limits,
+/// but a deep-recursion program belongs on `run`'s large stack.
+pub(crate) fn run_verified_direct(prog: &Program) -> Result<RunOutput, String> {
+    let mut exec = Executor::<false>::new(prog, EffectMode::Live, None);
+    exec.exec_segment(prog.main_entry, prog.frames.len(), &[], &[], 0)?;
+    Ok(exec.out)
 }
 
 /// Call a named function in a verified program with host-supplied
@@ -6956,7 +7432,7 @@ pub fn call_function(
             .name("pmd-call".to_string())
             .stack_size(256 * 1024 * 1024)
             .spawn_scoped(scope, || {
-                let mut exec = Executor::new(prog, EffectMode::Live, None);
+                let mut exec = Executor::<false>::new(prog, EffectMode::Live, None);
                 let value = exec
                     .exec_segment(entry, entry + len, args, &[], 0)?
                     .ok_or_else(|| format!("function {name} ended without a return"))?;
@@ -7007,7 +7483,7 @@ pub(crate) fn call_function_direct(
         }
     }
     let (entry, len) = (func.entry as usize, func.len as usize);
-    let mut exec = Executor::new(prog, EffectMode::Live, None);
+    let mut exec = Executor::<false>::new(prog, EffectMode::Live, None);
     let value = exec
         .exec_segment(entry, entry + len, args, &[], 0)?
         .ok_or_else(|| format!("function {name} ended without a return"))?;
@@ -7038,7 +7514,7 @@ fn execute_with_effects(
             .name("pmd-record-replay".to_string())
             .stack_size(256 * 1024 * 1024)
             .spawn_scoped(scope, move || {
-                let mut exec = Executor::new(prog, mode, None);
+                let mut exec = Executor::<false>::new(prog, mode, None);
                 let outcome = exec.exec_segment(entry, entry + len, &args, &[], 0);
                 let finish = exec.finish_replay();
                 let (last, mut error) = match outcome {

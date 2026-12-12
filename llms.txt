@@ -1,6 +1,6 @@
 # Pmd
 
-> Pmd (`.pd`) 1.0.15 is a general-purpose programming language designed
+> Pmd (`.pd`) 1.0.16 is a general-purpose programming language designed
 > for AI agents to write software in. Programs are fixed 16-byte
 > (128-bit) binary instruction frames in SSA form — 116 opcodes, typed
 > lanes, declared capabilities, bounded recursion — verified in a
@@ -14,7 +14,7 @@
 - Source: https://github.com/PMD-Lang/pmd
 - Contact: thuong@pmdlang.com
 - License: MIT OR Apache-2.0
-- Current release: Pmd 1.0.15
+- Current release: Pmd 1.0.16
 
 ## Performance (1.0.6 benchmarks)
 
@@ -50,10 +50,10 @@ Pmd `/api/hello` 4964 req/s vs Go `net/http` 4893 (`/health`
 - [SPEC.md](https://github.com/PMD-Lang/pmd/blob/main/SPEC.md):
   the complete language specification (binary format version 1.2, verifier
   rules, assembler syntax, AOT, HTTP, MCP, packages, LSP, Lambda).
-- MCP server: run `pmd mcp` (stdio, JSON-RPC 2.0). Tools (16):
+- MCP server: run `pmd mcp` (stdio, JSON-RPC 2.0). Tools (18):
   `check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`,
   `explain`, `repair`, `audit`, `diff`, `budget`, `certify`,
-  `verify_cert`, `record`, `replay`. The four analysis tools never
+  `verify_cert`, `record`, `replay`, `difftest`, `telemetry`. The four analysis tools never
   execute the program: `repair` returns machine-readable patches for
   a broken program and applies safe fixes (unambiguous verified
   typo) until it verifies; repair never adds a capability by
@@ -72,7 +72,11 @@ Pmd `/api/hello` 4964 req/s vs Go `net/http` 4893 (`/health`
   wider capabilities, or higher limits); `record` executes like
   `run`, recording every capability effect in order, and `replay`
   re-runs from the recording without clock/RNG/files/FFI, failing on
-  any divergence.
+  any divergence. The 1.0.16 tools: `difftest` runs seeded
+  generated programs against an independent oracle (native subset
+  included), certificates carry `boundsEvidence` (proven-safe vs
+  runtime-checked access sites), and `telemetry` counts exact
+  per-opcode/per-frame executions (opt-in, counts only).
   Resources: `pmd://spec`, `pmd://opcodes`, `pmd://llms`,
   `pmd://llms-full`, `pmd://agents`, `pmd://examples/*`.
   Prompts: `write-program`, `review-program`, `explain-program`,
@@ -145,6 +149,8 @@ pmd repair <file> [--json] [--write] [--allow-capability-escalation] [--allow a,
 pmd audit <file> [--json] [--allow a,b] [--deny a,b]  # capability policy verdict
 pmd diff <a> <b> [--json]     # semantic diff by canonical fingerprint
 pmd budget <file> [--json] [--max-executed-frames N]  # static cost estimate
+pmd difftest [--seed N] [--count N] [--native N] [--json]  # differential testing vs oracle
+pmd telemetry <file> [--json|--text]  # opt-in per-instruction counts
 pmd certify <file> [--out FILE] [--json]  # JSON proof certificate (default <file>.cert.json)
 pmd verify-cert <file> <cert.json> [--json]  # recompute + check cert (exit 1 invalid)
 pmd record <file> [--out FILE] [--json] [--call FN --arg S ...]  # record every effect

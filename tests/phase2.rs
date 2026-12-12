@@ -330,15 +330,16 @@ fn string_negative_cases() {
     assert!(assemble("%a = const_str \"x\"\n%b = const_i64 1\n%c = str_concat %a %b\n").is_err());
     assert!(assemble("%a = const_i64 1\n%b = str_len %a\n").is_err());
 
-    // Slice out of bounds.
+    // Slice out of bounds: statically proven since 1.0.16, so the
+    // verifier rejects it before run time.
     let src = "\
 %s = const_str \"abc\"
 %zero = const_i64 0
 %nine = const_i64 9
 %part = str_slice %s %zero %nine
 ";
-    let prog = assemble(src).expect("assemble");
-    assert!(run(&prog).unwrap_err().contains("out of bounds"));
+    let err = assemble(src).unwrap_err();
+    assert!(err.contains("out of bounds"), "{err}");
 
     // Slice not on a char boundary: "é" is two UTF-8 bytes.
     let src = "\
@@ -367,10 +368,10 @@ fn string_negative_cases() {
     prog.frames.push(Frame::new(Op::ConstStr, -1, -1, 0));
     assert!(verify(&prog).unwrap_err().contains("not valid UTF-8"));
 
-    // bytes_get out of bounds.
+    // bytes_get out of bounds: statically proven since 1.0.16.
     let src = "%b = const_bytes \"ab\"\n%i = const_i64 5\n%v = bytes_get %b %i\n";
-    let prog = assemble(src).expect("assemble");
-    assert!(run(&prog).unwrap_err().contains("out of bounds"));
+    let err = assemble(src).unwrap_err();
+    assert!(err.contains("out of bounds"), "{err}");
 }
 
 // ---------- arrays ----------
@@ -505,8 +506,13 @@ cap stdio
             "json_from_f64",
         ),
     ] {
-        let prog = assemble(src).expect("assemble");
-        let err = run(&prog).unwrap_err();
+        // The json_at case is statically proven out of bounds
+        // since 1.0.16 and is rejected by the verifier; the rest
+        // fail at run time. Either way the named error surfaces.
+        let err = match assemble(src) {
+            Ok(prog) => run(&prog).unwrap_err(),
+            Err(e) => e,
+        };
         assert!(err.contains(needle), "src {src} err {err}");
     }
     // Verifier type mismatch.

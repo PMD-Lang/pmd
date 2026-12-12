@@ -1375,8 +1375,9 @@ pub fn compile_aot(prog: &Program, target: AotTarget) -> Result<Vec<u8>, String>
             }
             if !unsupported.is_empty() {
                 return Err(format!(
-                    "target {} supports the core opcode subset only in 1.0.15;                      unsupported host-operation opcode(s): {}",
+                    "target {} supports the core opcode subset only in {}; unsupported host-operation opcode(s): {}",
                     target.name(),
+                    crate::VERSION,
                     unsupported.join(", ")
                 ));
             }

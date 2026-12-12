@@ -648,7 +648,10 @@ fn native_runtime_errors_match_interpreter() {
     );
     assert_native_error(
         "err_bytes_get",
-        "cap stdio\n%b = const_bytes \"AB\"\n%five = const_i64 5\n%x = bytes_get %b %five\n%p = print_i %x\n",
+        // Dynamic index through a parameter: a constant index is
+        // rejected statically since 1.0.16, so the runtime error
+        // path is exercised with an unprovable index.
+        "cap stdio\nfn get(bytes, i64) -> i64 {\n  %b = param 0\n  %i = param 1\n  %x = bytes_get %b %i\n  %out = return %x\n}\n%b = const_bytes \"AB\"\n%five = const_i64 5\n%x = call get %b %five\n%p = print_i %x\n",
         "bytes index 5 out of bounds (length 2)",
     );
     assert_native_error(

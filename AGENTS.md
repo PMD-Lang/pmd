@@ -1,6 +1,6 @@
 # AGENTS.md — writing Pmd as an AI agent
 
-Pmd 1.0.15 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
+Pmd 1.0.16 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
 language designed for AI agents to write software in. This file is the short
 operating manual for writing correct `.pds` programs. The full
 reference is `llms-full.txt`; the specification is `SPEC.md`; runnable
@@ -127,6 +127,23 @@ CLI subcommands with `--json`, and MCP tools of the same names:
   re-record. Recordings contain returned effect data (file contents,
   FFI results): handle them as sensitive, don't commit them blindly.
   Interpreter-only; native AOT binaries do not record/replay.
+
+## Differential testing, bounds evidence, telemetry (1.0.16)
+
+- **`difftest`** (`pmd difftest [--seed N] [--count N] [--native N]
+  [--json]`, MCP `difftest`): seeded generated programs compared
+  interpreter/native against an independent oracle. Use it as a
+  regression gate after compiler/verifier changes; on mismatch,
+  replay with the reported seed/count and fix or revert before
+  shipping. Generated programs are stdio-only with exact binary
+  fractions — it does not cover effects, NaN/Inf, or concurrency.
+- **Bounds evidence**: proof certificates carry `boundsEvidence`
+  (proven_safe vs runtime_checked access sites from constant +
+  interval analysis). `verify-cert` recomputes it. Do not present
+  it as whole-program memory safety.
+- **`telemetry`** (`pmd telemetry <file>`, MCP `telemetry`): opt-in
+  exact per-opcode/per-frame execution counts. Counts only, no
+  operand values. Default off; keep it off in standard benchmarks.
 
 ## Performance (1.0.6)
 

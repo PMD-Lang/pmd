@@ -9,7 +9,8 @@ want to hear about it privately first.
 
 | Version | Supported |
 | --- | --- |
-| 1.0.15 | Technical-review fixes: repair capability policy, static bounds, certificate scope, SQLite diagnostics. |
+| 1.0.16 | Differential testing engine, bounds evidence in certificates, telemetry. |
+| 1.0.15 | Yes |
 | 1.0.14 | Yes |
 | Older than 1.0.14 | No |
 

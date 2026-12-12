@@ -67,6 +67,18 @@ fn usage() -> ! {
                              static budget estimate: executed frames
                              (constant loops folded), call depth/calls,
                              arena memory; exit 1 over budget
+  pmd difftest [--seed N] [--count N] [--native N] [--json]
+                             differential testing engine: generate
+                             seeded programs, compare interpreter
+                             (and native AOT for the first N) against
+                             an independent oracle; JSON diagnostic
+                             with reproducing source on mismatch
+                             (exit 1 on any mismatch)
+  pmd telemetry <file> [--json]
+                             run with opt-in per-instruction
+                             telemetry: exact execution counts per
+                             opcode/frame as JSON (default) or text;
+                             counts only, no operand values
   pmd debug <file>         interactive frame debugger (stdin commands)\n  pmd trace <file>         run and print every frame as it executes\n  pmd mcp                  MCP server over stdio (tools/resources/prompts)\n  pmd lsp                  LSP server over stdio\n  pmd --version"
     );
     exit(2);
@@ -295,6 +307,8 @@ fn main() {
             "replay" => cmd_replay(&args[1..]),
             "resolve" | "install" => cmd_install(&args[1..], args[0] == "install"),
             "publish" => cmd_publish(&args[1..]),
+            "difftest" => cmd_difftest(&args[1..]),
+            "telemetry" => cmd_telemetry(&args[1..]),
             "debug" => cmd_debug(&args[1..], false),
             "trace" => cmd_debug(&args[1..], true),
             "mcp" => {
@@ -320,6 +334,115 @@ fn main() {
     })();
     if let Err(e) = result {
         eprintln!("error: {e}");
+        exit(1);
+    }
+}
+
+/// `pmd difftest [--seed N] [--count N] [--native N] [--json]`:
+/// differential testing engine (see `difftest`). Exit 1 on any
+/// mismatch, so it can gate CI.
+fn cmd_difftest(args: &[String]) -> Result<(), String> {
+    let mut json = false;
+    let mut config = pmd::difftest::DifftestConfig::default();
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        let value = |i: &mut usize, flag: &str| -> Result<u64, String> {
+            *i += 1;
+            parse_u64_flag(
+                args.get(*i)
+                    .ok_or_else(|| format!("{flag} needs a value"))?,
+                flag,
+            )
+        };
+        if a == "--json" {
+            json = true;
+        } else if a == "--seed" {
+            config.seed = value(&mut i, a)?;
+        } else if a == "--count" {
+            config.count = value(&mut i, a)? as usize;
+        } else if a == "--native" {
+            config.native = value(&mut i, a)? as usize;
+        } else if let Some((flag, v)) = a.split_once('=') {
+            let v = parse_u64_flag(v, flag)?;
+            match flag {
+                "--seed" => config.seed = v,
+                "--count" => config.count = v as usize,
+                "--native" => config.native = v as usize,
+                _ => return Err(format!("unknown difftest option {a}")),
+            }
+        } else {
+            return Err(format!("unknown difftest option {a}"));
+        }
+        i += 1;
+    }
+    let report = pmd::difftest::run_difftest(&config);
+    print_report(json, &report.to_json(), &report.to_human())?;
+    if report.ok() {
+        Ok(())
+    } else {
+        exit(1);
+    }
+}
+
+/// `pmd telemetry <file> [--json]`: run with opt-in
+/// per-instruction telemetry (see `run_with_telemetry`). JSON is
+/// the default output (counts + printed lines + error); `--text`
+/// prints a compact table. Exit 1 when the program errors.
+fn cmd_telemetry(args: &[String]) -> Result<(), String> {
+    let mut json = true;
+    let mut input: Option<PathBuf> = None;
+    for a in args {
+        if a == "--json" {
+            json = true;
+        } else if a == "--text" {
+            json = false;
+        } else if a.starts_with('-') {
+            return Err(format!("unknown telemetry option {a}"));
+        } else if input.is_none() {
+            input = Some(PathBuf::from(a));
+        } else {
+            return Err(format!("unexpected argument {a}"));
+        }
+    }
+    let path = input.ok_or("usage: pmd telemetry <file> [--json|--text]")?;
+    let prog = load(&path)?;
+    let run = pmd::run_with_telemetry(&prog);
+    if json {
+        let document = pmd::JsonValue::Obj(vec![
+            ("ok".to_string(), pmd::JsonValue::Bool(run.error.is_none())),
+            (
+                "lines".to_string(),
+                pmd::JsonValue::Arr(run.lines.iter().cloned().map(pmd::JsonValue::Str).collect()),
+            ),
+            (
+                "error".to_string(),
+                run.error
+                    .clone()
+                    .map(pmd::JsonValue::Str)
+                    .unwrap_or(pmd::JsonValue::Null),
+            ),
+            ("telemetry".to_string(), run.telemetry.to_json(&prog)),
+        ]);
+        println!("{}", pmd::stringify_json(&document)?);
+    } else {
+        for line in &run.lines {
+            println!("{line}");
+        }
+        println!(
+            "telemetry: {} frame(s) executed",
+            run.telemetry.total_executed
+        );
+        for (op, count) in &run.telemetry.opcode_counts {
+            println!("  {op}: {count}");
+        }
+        if let Some(error) = &run.error {
+            eprintln!("error: {error}");
+        }
+    }
+    if run.error.is_none() {
+        Ok(())
+    } else {
         exit(1);
     }
 }

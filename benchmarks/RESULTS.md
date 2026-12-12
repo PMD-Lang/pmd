@@ -353,3 +353,37 @@ arrays ~31x, vector ~15x, array scan ~17x, startup ~8x, strings
 No cross-language or token/cost claim is made from this round:
 it is a same-toolchain regression check. Token savings for AI
 agents remain unproven (see `docs/LIMITATIONS.md`, PMD-008).
+
+## Interpreter/native round (1.0.16, recorded 2026-12-12)
+
+Regression gate for the 1.0.16 differential-testing / bounds-
+evidence / telemetry release: interleaved before/after comparison
+of the released 1.0.15 toolchain against the final 1.0.16
+toolchain (`benchmarks/focused_compare.py`, alternating old/new
+every repetition, outputs asserted identical), wall clock
+including process startup, best of 15 runs (startup: best of 20),
+medians in parentheses, shared VM. Absolute values are not
+comparable with other sessions; differences under ~3% are noise.
+
+| Workload | Interp 1.0.15 | Interp 1.0.16 | Native 1.0.15 | Native 1.0.16 |
+|---|---:|---:|---:|---:|
+| fib(27) recursion | 195.0 (200.0) | 191.8 (195.4) | 2.9 (3.0) | 2.6 (2.8) |
+| strings slice/concat/len/index x200k | 37.3 (38.3) | 36.7 (37.2) | 6.2 (8.9) | 5.9 (8.4) |
+| json parse/get/stringify x200k | 223.9 (226.5) | 200.6 (204.4) | 75.4 (87.8) | 75.3 (77.7) |
+| vector arena 1M f64, 10 passes | 98.7 (102.1) | 79.9 (84.3) | 7.1 (7.3) | 6.6 (7.0) |
+| arrays create/set/get x200k (size 16) | 51.1 (51.9) | 51.4 (52.5) | 1.8 (1.9) | 1.7 (1.9) |
+| arrays scan get x100k (size 100k) | 10.1 (10.3) | 10.2 (10.5) | 0.7 (0.8) | 0.7 (0.8) |
+| startup (print hello) | 1.4 (1.5) | 1.5 (1.6) | 0.3 (0.3) | 0.2 (0.3) |
+
+No workload regressed beyond noise. Interpreter vector improved
+~19% best (98.7 -> 79.9 ms): the f64 vector arithmetic/comparison
+kernels now match the operator once outside the element loop, so
+each kernel is a plain arithmetic map the compiler vectorizes.
+Telemetry is const-generic: the normal interpreter
+monomorphization contains no counting branch, so telemetry costs
+nothing when off. Telemetry-on overhead, measured separately in
+the same session (best/median of 9, startup included): fib(27)
++1.3%/+1.5%, strings x200k +1.3%/+0.7%, JSON x200k within noise.
+Differential testing release verification: 10,000 seeded
+programs (seed 20261212) plus 200 native x86_64 executions, all
+passing. No cross-language claim is made from this round.

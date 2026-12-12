@@ -1,7 +1,7 @@
-# Pmd — known limitations and honest scope (1.0.15)
+# Pmd — known limitations and honest scope (1.0.16)
 
 This page states what Pmd does **not** do, or has not proven, as of
-1.0.15. It exists so nobody has to infer guarantees from marketing
+1.0.16. It exists so nobody has to infer guarantees from marketing
 copy. Items are keyed to the v1.0.13 technical review IDs
 (PMD-001..013) where applicable. The normative specification is
 `SPEC.md`; measured performance is in `benchmarks/RESULTS.md`.
@@ -69,19 +69,22 @@ release artifacts carry `SHA256SUMS` checksums only.
 
 ## Compiler correctness evidence (PMD-010)
 
-Evidence is growing but finite. As of 1.0.15 the test suite
-includes seeded differential testing (240 generated programs
-against an independent Rust oracle in the interpreter, 48 of them
-also compiled natively and compared; seeds are fixed constants
-printed on failure), parser/decoder fuzzing (600 mutated sources,
-300 random `.pd` inputs, every truncation and single-byte flip of
-a valid `.pd` — all must fail cleanly, never panic), plus the
-pre-existing phase/platform/proof suites. That is a CI-sized
-sample, not a proof: it does not cover 10,000 generated programs
-or 100,000 fuzz inputs, concurrency, every floating-point edge
-(NaN/Inf paths are tested selectively), or formal verification of
-code generation. Treat "tests pass" as regression evidence, not
-as a correctness certificate for arbitrary programs.
+Evidence is growing but finite. Since 1.0.16 the differential
+testing engine (`pmd difftest`, MCP `difftest`) generates seeded
+programs in four families (i64 arithmetic, mixed exact-fraction
+f64/string/array/JSON, control flow, expected-error) and compares
+interpreter and native AOT against an independent oracle; the
+1.0.16 release verification ran 10,000 generated programs (seed
+20261212) plus 200 native x86_64 executions with no mismatch.
+Generated programs use only the `stdio` capability and exact
+binary fractions, so this does not cover file/clock/random/FFI
+effects, NaN/Inf generation, concurrency, 100,000 fuzz inputs, or
+formal verification of code generation. Parser/decoder fuzzing
+(600 mutated sources, 300 random `.pd` inputs, every truncation
+and single-byte flip of a valid `.pd` — all must fail cleanly,
+never panic) remains CI-sized. Treat "tests pass" as regression
+evidence, not as a correctness certificate for arbitrary
+programs.
 
 ## Native HTTP (PMD-011)
 
@@ -116,7 +119,10 @@ A certificate guarantees only that the exact program identified
 by its semantic fingerprint + `.pd` SHA-256 passes the Pmd
 verifier at the named `verifierVersion`, declares/uses exactly
 the listed capabilities and effect sites, and carries the listed
-call limits and budget summary. The full scope — guarantees,
+call limits, budget summary, and `boundsEvidence` (access sites
+proven safe by constant + interval analysis vs left to the
+runtime check; evidence about the listed sites only, not
+whole-program memory safety). The full scope — guarantees,
 non-guarantees, trusted computing base (verifier + fingerprint
 code, SHA-256 seal, host runtime), and assumptions — is embedded
 in every certificate as the `scope` object and recomputed during
@@ -137,3 +143,30 @@ permissions, `ffi` is full native-code trust, and there are no
 CPU/RAM/I/O quotas beyond call depth/budget and loop bounds.
 Run untrusted Pmd the way you would run untrusted native code:
 in an OS-level sandbox you control.
+
+## Proposal audit: techniques not yet implemented (1.0.16)
+
+A 2026-12-12 proposal review (`PMD-Rul-inspired-improvements.md`,
+techniques reimplemented clean-room where adopted) was audited
+against the source. Shipped in 1.0.16: differential testing
+engine, static bounds evidence, per-instruction telemetry.
+Already present in part before 1.0.16: SIMD operator fusion for
+the binop/binop/cmp/select_zero/reduce_sum vector chain (AVX2/
+SSE2/NEON; standalone AVX2 cmp/select_zero are not separately
+emitted), static bounds analysis (extended in 1.0.16), arena
+descriptors with generation kinds, copy-on-write arrays/JSON.
+Not implemented, in planned order: hardware schedule hints and
+automatic hardware tuning (no schedule metadata or autotuner
+exists; vector width is fixed by runtime CPU dispatch),
+versioned memory ownership tokens (no ownership/generation token
+is checked by the verifier; copy-on-write is the current model),
+expanded SIMD fusion beyond the one fused chain, linear-scan
+register allocation (native codegen uses a frame-slot model with
+rax caching, not a register allocator), ZoneMap block skipping
+and columnar execution (no columnar kernel exists), and formal
+soundness verification (no machine-checked proof of verifier or
+codegen soundness exists; certificates state their scope and
+trusted computing base instead). No claim is made that Pmd is
+faster than Rul, C, or Rust on any workload without a
+same-algorithm, same-thread-count measurement; see
+`benchmarks/RESULTS.md`.

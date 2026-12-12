@@ -13,7 +13,7 @@
 **Pmd — бинарный язык программирования, созданный для того, чтобы ИИ-агенты писали, проверяли и запускали код.** Программы представляют собой графы фиксированных 16-байтных кадров инструкций. Статический верификатор до запуска проверяет структуру, границы, типы, ограничения вызовов и выданные возможности, а символьная форма ассемблера (`.pds`) делает программы читаемыми и для людей, и для агентов.
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.15](https://img.shields.io/badge/Version-1.0.15-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.16](https://img.shields.io/badge/Version-1.0.16-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -26,7 +26,7 @@
 - Пользовательская среда выполнения AWS Lambda, менеджер пакетов, серверы MCP и LSP, форматтер и покадровый отладчик
 - Без внешних крейтов; для сборки нужен только Cargo
 
-**Бенчмарки и поддержка ИИ (1.0.6):** одни и те же нагрузки измерены в 11 языках (Pmd интерпретатор/нативный, Rust, Go, C, C++, Java, Zig, Node, Deno, Bun, Python; лучшая из 5 попыток включая запуск, строка запуска — лучшая из 20, выходные данные сверены; полный метод, таблицы и ограничения в `benchmarks/RESULTS.md`, воспроизводится командой `python3 benchmarks/bench.py`). Этот замер выполнен на другом, более загруженном общем хосте (AMD EPYC 9D64), чем запись 1.0.6, поэтому абсолютные числа нельзя напрямую сравнивать между релизами; в `benchmarks/RESULTS.md` также записаны измерения до/после в одной сессии. Различия менее ~20% — ничья. Нативный Pmd быстрее всех на vector (7.5 ms), запуске (0.6 ms) и сканировании массива (1.3 ms), а запись+чтение файла — ничья с Zig (93.6 против 94.0 ms); fib (8.0 ms) проигрывает C/C++/Zig/Rust/Go и выигрывает у Bun/Java/Node/Deno/Python; строки (18.8 ms) проигрывают Go/C/Zig/Bun и выигрывают у Rust/C++/Java/Node/Deno/Python; JSON (201.5 ms) выигрывает у Go/Zig/Java/Node/Deno/Python и проигрывает Bun и рукописным парсерам Rust/C/C++ (несравнимо — см. RESULTS.md); arrays (7.1 ms) проигрывают Rust/Go/C/Zig. HTTP по одному keep-alive-соединению: Pmd `/api/hello` 4964 req/s против Go `net/http` 4893 (`/health` 5790 против 4996, `/` 3713 против 4649). Верификатор проверил программу из 100k кадров за 171.4 ms. MCP-сервер предоставляет **16 инструментов** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`) со структурированной диагностикой (стабильный код ошибки, позиция кадра/строки, подсказка исправления), а также `llms.txt`, `llms-full.txt`, `AGENTS.md` и исполняемые программы `examples/agent/` для ИИ-агентов.
+**Бенчмарки и поддержка ИИ (1.0.6):** одни и те же нагрузки измерены в 11 языках (Pmd интерпретатор/нативный, Rust, Go, C, C++, Java, Zig, Node, Deno, Bun, Python; лучшая из 5 попыток включая запуск, строка запуска — лучшая из 20, выходные данные сверены; полный метод, таблицы и ограничения в `benchmarks/RESULTS.md`, воспроизводится командой `python3 benchmarks/bench.py`). Этот замер выполнен на другом, более загруженном общем хосте (AMD EPYC 9D64), чем запись 1.0.6, поэтому абсолютные числа нельзя напрямую сравнивать между релизами; в `benchmarks/RESULTS.md` также записаны измерения до/после в одной сессии. Различия менее ~20% — ничья. Нативный Pmd быстрее всех на vector (7.5 ms), запуске (0.6 ms) и сканировании массива (1.3 ms), а запись+чтение файла — ничья с Zig (93.6 против 94.0 ms); fib (8.0 ms) проигрывает C/C++/Zig/Rust/Go и выигрывает у Bun/Java/Node/Deno/Python; строки (18.8 ms) проигрывают Go/C/Zig/Bun и выигрывают у Rust/C++/Java/Node/Deno/Python; JSON (201.5 ms) выигрывает у Go/Zig/Java/Node/Deno/Python и проигрывает Bun и рукописным парсерам Rust/C/C++ (несравнимо — см. RESULTS.md); arrays (7.1 ms) проигрывают Rust/Go/C/Zig. HTTP по одному keep-alive-соединению: Pmd `/api/hello` 4964 req/s против Go `net/http` 4893 (`/health` 5790 против 4996, `/` 3713 против 4649). Верификатор проверил программу из 100k кадров за 171.4 ms. MCP-сервер предоставляет **18 инструментов** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`, `difftest`, `telemetry`) со структурированной диагностикой (стабильный код ошибки, позиция кадра/строки, подсказка исправления), а также `llms.txt`, `llms-full.txt`, `AGENTS.md` и исполняемые программы `examples/agent/` для ИИ-агентов.
 
 | Workload | Pmd interp | Pmd native | Rust -O | Go | C -O2 | C++ -O2 | Java | Zig | Node | Deno | Bun | Python |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -43,6 +43,7 @@
 
 | Версия | Основные изменения |
 |---|---|
+| 1.0.16 | Движок дифференциального тестирования (`pmd difftest`, 10 000 программ с сидом против оракула + нативное подмножество), статическое доказательство границ в сертификатах (анализ констант и интервалов), опциональная телеметрия по инструкциям (`pmd telemetry`); MCP — 18 инструментов. |
 | 1.0.15 | Technical-review fixes (PMD-001..013): repair capability policy + audit trail, static bounds analysis, type-aware verified repair, certificate scope/tamper tests, SQLite loader diagnostics, seeded differential/fuzz tests, honest limitations doc (`docs/LIMITATIONS.md`). |
 | 1.0.14 | Исправления Windows (кодирование SIB в PE, SQLite через winsqlite3.dll), статическая раздача `.well-known`, производительность интерпретатора и нативного кода. |
 | 1.0.13 | Proof pack: сборка из чистого исходника, сайт на Pmd, API Pmd + SQLite, записанный HTTP-нагрузочный тест; исправления CI macOS/Windows. |
@@ -61,7 +62,7 @@
 
 ## Установка
 
-Скачайте Pmd 1.0.15 из [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): архивы для Linux x86_64 и AArch64 или пакет Debian, с проверкой по `SHA256SUMS`.
+Скачайте Pmd 1.0.16 из [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): архивы для Linux x86_64 и AArch64 или пакет Debian, с проверкой по `SHA256SUMS`.
 
 ```sh
 ./install.sh
@@ -71,6 +72,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-Текущая стабильная версия — 1.0.15. Полная спецификация — [SPEC.md](SPEC.md) (на английском); эта страница является кратким изложением.
+Текущая стабильная версия — 1.0.16. Полная спецификация — [SPEC.md](SPEC.md) (на английском); эта страница является кратким изложением.
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

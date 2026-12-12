@@ -688,7 +688,7 @@ program is served static-only. `examples/web_server/` is the same
 project, checked into the repo and exercised by the test suite over
 real TCP on an ephemeral port.
 
-## 11. MCP server (Phase 5 tools, Phase 8 resources/prompts, 1.0.3 agent analysis tools, 1.0.4 proof/replay tools)
+## 11. MCP server (Phase 5 tools, Phase 8 resources/prompts, 1.0.3 agent analysis tools, 1.0.4 proof/replay tools, 1.0.16 difftest/telemetry tools)
 
 `pmd mcp` serves the Model Context Protocol over stdio: JSON-RPC 2.0,
 one message per line, no external dependencies. Methods:
@@ -766,10 +766,17 @@ information as `(source line N)` plus a `; hint: ...` suffix.
 - `replay` — deterministically replay a recording (§17) without
   reading the clock/RNG, touching files, or calling FFI; divergence
   is reported, not silently accepted.
+- `difftest` — differential testing engine (1.0.16, §19): seeded
+  generated programs compared interpreter/native against an
+  independent oracle. Takes no program argument.
+- `telemetry` — run with opt-in per-instruction execution counts
+  (1.0.16, §19); counts only, no operand values.
 
 The four analysis tools never execute the program they analyze and
-write no files. The server exposes 16 tools in total. `record`
-executes like `run`; `replay` touches nothing outside.
+write no files. The server exposes 18 tools in total. `record`
+and `telemetry` execute like `run`; `replay` touches nothing
+outside; `difftest` executes only its own generated stdio-only
+programs.
 
 Resources (Phase 8) are bundled, read-only documents so a client can
 ground itself before writing `.pds` source; `resources/read` never
@@ -796,7 +803,7 @@ resources and at the `check`/`run` tools for verification. Missing
 required arguments and unknown prompts are `-32602` errors.
 
 Security note: a stdio MCP server runs with the user's privileges and
-the `run` / `benchmark` / `record` tools execute the program they are
+the `run` / `benchmark` / `record` / `telemetry` tools execute the program they are
 given (benchmark repeatedly), including any file I/O its capability
 declarations allow; the `repair` / `audit` / `diff` / `budget`
 analysis tools and `certify` / `verify_cert` / `replay` do not
@@ -1190,6 +1197,7 @@ for it. The certificate format is `pmd-proof-certificate/1`:
 | `ffiLibraries` | shared libraries named by FFI effect sites |
 | `maxCallDepth`, `callBudget` | declared call limits |
 | `budget` | budget summary: `estimatedExecutedFrames`, `estimatedCalls`, `arenaBytes`, `unknowns` (§16) |
+| `boundsEvidence` | static bounds evidence (1.0.16): `totalAccessSites`, `provenSafe`, `runtimeChecked`, per-site `frame`/`op`/`status`/`indexInterval`/`length`, `method` (§19) |
 | `formatVersion` | `.pd` format version (`1.2`) |
 | `pmdVersion`, `verifierVersion` | issuing toolchain / verifier version |
 | `scope` | guarantees, non-guarantees, trusted computing base, and assumptions (1.0.15; recomputed and required to match exactly) |
@@ -1212,7 +1220,7 @@ Scope, precisely: a valid certificate guarantees only that the
 exact program identified by `fingerprint` + `pdSha256` passes the
 verifier at `verifierVersion`, declares/uses exactly the listed
 capabilities and effect sites, and carries the listed call limits
-and budget summary. It does not guarantee program correctness,
+budget summary, and bounds evidence. It does not guarantee program correctness,
 approval by any trusted party, termination or any wall-clock
 bound, or OS-level sandboxing (file paths and `ffi` run with
 host-process trust). The trusted computing base is the verifier +
@@ -1315,8 +1323,9 @@ fixes (per-OS clippy, macOS blocking HTTP sockets, per-platform
 FFI system library, Windows Lambda `bootstrap.cmd`), and the
 1.0.10 cross-platform test fixes (per-platform FFI library in the
 error test, escaped Windows host paths in generated `.pds`
-source). Toolchain
-version 1.0.15; no external crates (git dependencies use the system git CLI;
+source). the 1.0.16 differential testing engine, bounds evidence, and
+telemetry (§19; MCP server at 18 tools). Toolchain
+version 1.0.16; no external crates (git dependencies use the system git CLI;
 the embedded runtime blobs are built from `runtime/pmd_rt.rs` with
 rustc and committed; building Pmd itself needs only cargo).
 
@@ -1364,3 +1373,71 @@ freeing allocator and AVX2 dispatch for AOT, AOT-compiled web
 serving, package version ranges and a hosted registry, LSP
 rename/references, MCP HTTP transport, Lambda streaming/binary
 payloads and real-AWS verification, HTTP/2 and WebSockets.
+
+## 19. Differential testing, bounds evidence, telemetry (1.0.16)
+
+Three evidence mechanisms added in 1.0.16, implemented in
+`src/difftest.rs`, the verifier (`src/lib.rs`), `src/proof.rs`,
+and the interpreter, exposed as CLI subcommands and MCP tools
+(`difftest`, `telemetry`; 18 MCP tools total). Binary format 1.2
+and the 116-opcode set are unchanged.
+
+### Differential testing (`pmd difftest`)
+
+`pmd difftest [--seed N] [--count N] [--native N] [--json]`
+(defaults: seed 1, count 1000, native 0) generates deterministic
+programs from the master seed in four families — i64 arithmetic
+(add/sub/mul/div by non-zero constant, comparison, select),
+mixed exact-binary-fraction f64/string/array/JSON, control flow
+(counted loops with `loop_index`, function calls, globals,
+copy-on-write array threading), and expected-error (dynamic
+out-of-bounds, division by a computed zero, integer overflow) —
+and compares the interpreter, and native AOT for the first
+`--native` programs (host target, isolated temporary directory;
+Windows/macOS only for programs inside the inline core subset),
+against an independent oracle computed alongside generation in
+plain Rust. Generated programs declare only the `stdio`
+capability: the compared side effects are printed lines, exit
+status, and error class. Floating point uses exact binary
+fractions with exact string comparison of shortest round-trip
+formatting; NaN/Inf are not generated. A mismatch is reported
+with index, derived program seed, family, tier
+(`assemble`/`verify`/`interpreter`/`native`), the full
+reproducing source, and expected vs actual lines/error; the exit
+code is 1 on any mismatch. Release verification for 1.0.16:
+10,000 programs (seed 20261212) plus 200 native x86_64
+executions, no mismatch. This is regression evidence over the
+generated families, not a correctness proof for arbitrary
+programs, effects, or floating-point edges.
+
+### Static bounds evidence
+
+The verifier's forward pass runs constant propagation plus
+interval analysis (proven inclusive i64 intervals: constants,
+add/sub/mul with overflow yielding "unknown", `loop_index` over a
+constant-count loop, known lengths, `bytes_get` result range,
+`select` union) and known-length tracking for arrays, strings,
+bytes, and constant-parsed JSON. Every array get/set, `bytes_get`,
+`str_slice`/`bytes_slice`, and `json_at` access site is
+classified `proven_safe` (index interval inside the proven
+length on every execution) or `runtime_checked` (the runtime
+bounds check decides; it always remains enabled). An access
+proven entirely out of bounds — including slice bounds — is
+rejected by the verifier. Proof certificates embed this as
+`boundsEvidence` (§17); `verify-cert` recomputes it exactly.
+Bounds evidence covers the listed access sites only and is not a
+whole-program memory-safety proof.
+
+### Per-instruction telemetry (`pmd telemetry`)
+
+`pmd telemetry <file> [--json|--text]` (JSON default) runs the
+program in the interpreter with opt-in exact execution counts per
+opcode and per frame, reporting printed lines and the program
+error if any; counts include the frame that raised a runtime
+error and exclude frames never reached. Only counts are
+recorded — no operand values, paths, or program data. Normal
+runs collect nothing. Measured overhead (same session, best/
+median of 9 including startup): fib(27) +1.3%/+1.5%, strings
+x200k +1.3%/+0.7%, JSON x200k within noise. Telemetry is
+interpreter-only; native binaries do not report counts, and
+standard performance benchmarks run with telemetry off.

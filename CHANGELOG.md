@@ -7,6 +7,81 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 for the toolchain. The `.pd` binary format is versioned separately; see
 `SPEC.md`.
 
+## [1.0.16] - 2026-12-12
+
+Differential-testing, bounds-evidence, and telemetry release,
+following the proposal review in
+`PMD-Rul-inspired-improvements.md` (techniques reimplemented
+clean-room for Pmd; no code copied). Binary format 1.2 and 116
+opcodes are unchanged; MCP grows from 16 to 18 tools (`difftest`,
+`telemetry`). **Behaviour change:** the verifier's bounds analysis
+now also rejects statically proven out-of-bounds `bytes_get`,
+`str_slice`/`bytes_slice`, and `json_at` accesses (previously only
+array get/set), so a constant-index program that used to fail at
+run time may now be rejected at verify time with the same
+"out of bounds" error class.
+
+### Added
+
+- **Differential testing engine** (`pmd difftest [--seed N]
+  [--count N] [--native N] [--json]`, MCP `difftest`): generates
+  deterministic seeded programs in four families (i64 arithmetic
+  with division/comparison/select, mixed exact-fraction
+  f64/string/array/JSON, control flow with loops/calls/globals,
+  expected-error) and compares the interpreter — and native AOT
+  for the first `--native` programs, executed in an isolated
+  temporary directory — against an independent Rust oracle.
+  Generated programs use only the `stdio` capability; floating
+  point is restricted to exact binary fractions compared exactly
+  (NaN/Inf are not generated). Mismatches report index, program
+  seed, family, tier, reproducing source, and expected vs actual
+  lines/error as JSON; exit 1 on any mismatch. Release
+  verification: 10,000 programs (seed 20261212) plus 200 native
+  x86_64 executions, all passing, 575 ms.
+- **Static bounds evidence in proof certificates**: constant +
+  interval analysis in the verifier (loop-index intervals,
+  arithmetic intervals with overflow yielding "unknown", known
+  string/bytes/JSON/array lengths) classifies every
+  array/bytes/slice/JSON-array access site as `proven_safe` or
+  `runtime_checked`. Certificates carry a `boundsEvidence` field
+  (totals, per-site frame/op/status/index interval/length,
+  method); `verify-cert` recomputes it and rejects edited
+  evidence. This is evidence about the listed access sites only,
+  not a whole-program memory-safety proof; runtime bounds checks
+  always remain enabled.
+- **Opt-in per-instruction telemetry** (`pmd telemetry <file>
+  [--json|--text]`, MCP `telemetry`): exact execution counts per
+  opcode and per frame for one interpreter run, including counts
+  up to a runtime error. Counts only — no operand values or
+  program data. Normal runs collect nothing. Measured overhead
+  (same session, best/median of 9, startup included): fib(27)
+  +1.3%/+1.5%, strings x200k +1.3%/+0.7%, JSON x200k within noise
+  (-0.4%/-1.1%).
+- **Focused regression benchmark** (`benchmarks/focused_compare.py`):
+  interleaved before/after comparison of two toolchains on the
+  fib/strings/JSON/vector/arrays/startup workloads.
+
+### Performance
+
+Same-session interleaved comparison against the 1.0.15 toolchain
+(best of 15, startup included, shared VM; see
+`benchmarks/RESULTS.md`): no regression beyond shared-host noise
+on fib, strings, JSON, vector, arrays, or startup, in either the
+interpreter or native AOT. Interpreter vector improved ~19%
+best (98.7 -> 79.9 ms) by matching the operator once outside the
+f64 vector element loop so each kernel vectorizes; telemetry is
+const-generic, so the normal interpreter contains no counting
+branch. No cross-language claim is made from this round.
+
+### Honest scope
+
+Schedule hints, autotuning, versioned memory ownership, expanded
+SIMD fusion, linear-scan register allocation, ZoneMap, columnar
+execution, and formal soundness verification from the same
+proposal are **not** in this release; their audited status and
+implementation order are recorded in `docs/LIMITATIONS.md` and
+`ROADMAP.md`. Token savings for AI agents remain unproven.
+
 ## [1.0.15] - 2026-12-12
 
 Technical-review release: fixes for PMD-001..013 from the v1.0.13
