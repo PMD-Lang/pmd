@@ -25,4 +25,9 @@ pmd run examples/packages/app/src/main.pds
 the app), and a SHA-256 checksum of its files. Editing a dependency
 after locking makes `pmd run` / `pmd install --locked` fail with a
 checksum-mismatch error naming the package; `pmd install` re-locks.
-There is no network registry in this phase: path dependencies only.
+Phase 8 adds registry and git dependencies: `registry-app/` depends
+on `strlib` from the local registry in `../registry/` (exact version
+pin, index checksum verified, copied into `.pmd/packages/`), and a
+dependency may also be `{ git = "file://...", rev = "..." }`, cloned
+with the system git and pinned by commit in `pmd.lock`. See
+`../registry/README.md`.

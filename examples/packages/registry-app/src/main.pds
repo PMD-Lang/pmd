@@ -1,0 +1,13 @@
+# registry-app: strlib comes from the local registry in
+# examples/registry (exact version pin in pmd.toml).
+# Run `pmd install examples/packages/registry-app` first; it copies
+# strlib into .pmd/packages and writes pmd.lock with its checksum.
+use strlib
+cap stdio
+
+%who = const_str "Pmd registry"
+%msg = call hello_name %who
+%p1 = print_str %msg
+%n = const_i64 21
+%d = call double_i %n
+%p2 = print_i %d

@@ -1,0 +1,7 @@
+name = "registry-app"
+version = "0.1.0"
+entry = "src/main.pds"
+registry = "../../registry"
+
+[dependencies]
+strlib = { version = "0.1.0" }

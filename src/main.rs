@@ -15,7 +15,7 @@ const VERSION: &str = concat!(
 
 fn usage() -> ! {
     eprintln!(
-        "{VERSION}\n\nUsage:\n  pmd new <dir>            create a new Pmd project\n  pmd new --web <dir>      create a Pmd Web project (handler + static site)\n  pmd serve [dir|.pds] [--port N] [--host IP] [--docroot DIR] [--no-gzip] [--chunked-response]\n                             run the HTTP server (default: current dir,\n                             127.0.0.1:8080; --host 0.0.0.0 exposes it)\n  pmd dev [dir] [...]      alias for pmd serve\n  pmd check <file.pds|.pd> verify a program\n  pmd build <file.pds|.pd> [-o out] [--target pd|x86_64|aarch64]\n                             build .pd bytecode (default) or a native\n                             Linux executable (x86_64 / aarch64)\n  pmd run <file.pds|.pd>   verify and run\n  pmd inspect <file>       show header summary\n  pmd decompile <file.pd>  print symbolic listing\n  pmd --version"
+        "{VERSION}\n\nUsage:\n  pmd new <dir>            create a new Pmd project\n  pmd new --web <dir>      create a Pmd Web project (handler + static site)\n  pmd serve [dir|.pds] [--port N] [--host IP] [--docroot DIR] [--no-gzip] [--chunked-response]\n                             run the HTTP server (default: current dir,\n                             127.0.0.1:8080; --host 0.0.0.0 exposes it)\n  pmd dev [dir] [...]      alias for pmd serve\n  pmd check <file.pds|.pd> verify a program\n  pmd build <file.pds|.pd> [-o out] [--target pd|x86_64|aarch64]\n                             build .pd bytecode (default) or a native\n                             Linux executable (x86_64 / aarch64)\n  pmd run <file.pds|.pd>   verify and run\n  pmd inspect <file>       show header summary\n  pmd decompile <file.pd>  print symbolic listing\n  pmd install [dir] [--locked]\n                             resolve path/git/registry dependencies,\n                             fetch into .pmd/packages, write pmd.lock\n                             (--locked verifies checksums, no refresh)\n  pmd publish [dir] --registry <dir>\n                             publish this package version into a\n                             registry directory (immutable versions)\n  pmd fmt [file...] [--check]  format .pds source\n  pmd debug <file>         interactive frame debugger (stdin commands)\n  pmd trace <file>         run and print every frame as it executes\n  pmd mcp                  MCP server over stdio (tools/resources/prompts)\n  pmd lsp                  LSP server over stdio\n  pmd --version"
     );
     exit(2);
 }
@@ -212,6 +212,9 @@ fn main() {
             }
             "fmt" => cmd_fmt(&args[1..]),
             "resolve" | "install" => cmd_install(&args[1..], args[0] == "install"),
+            "publish" => cmd_publish(&args[1..]),
+            "debug" => cmd_debug(&args[1..], false),
+            "trace" => cmd_debug(&args[1..], true),
             "mcp" => {
                 if args.len() > 1 {
                     return Err("usage: pmd mcp (stdio transport, no arguments)".into());
@@ -714,7 +717,63 @@ fn cmd_fmt(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// `pmd resolve [dir]` / `pmd install [dir] [--locked]`: local-path
+/// `pmd publish [dir] --registry <dir>`: publish this package's
+/// name+version into a registry directory (see `pkg::publish_package`).
+fn cmd_publish(args: &[String]) -> Result<(), String> {
+    let mut registry: Option<PathBuf> = None;
+    let mut dir: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--registry" {
+            i += 1;
+            registry = Some(PathBuf::from(
+                args.get(i).ok_or("--registry needs a directory")?,
+            ));
+        } else if let Some(v) = a.strip_prefix("--registry=") {
+            registry = Some(PathBuf::from(v));
+        } else if a.starts_with('-') {
+            return Err(format!("unknown publish option {a}"));
+        } else if dir.is_none() {
+            dir = Some(PathBuf::from(a));
+        } else {
+            return Err(format!("unexpected argument {a}"));
+        }
+        i += 1;
+    }
+    let registry = registry.ok_or("usage: pmd publish [dir] --registry <registry-dir>")?;
+    let dir = dir.unwrap_or_else(|| PathBuf::from("."));
+    let entry = pmd::pkg::publish_package(&dir, &registry)?;
+    println!(
+        "Published {} {} to {} ({}) {}",
+        entry.name,
+        entry.version,
+        registry.display(),
+        entry.path,
+        entry.checksum
+    );
+    Ok(())
+}
+
+/// `pmd debug <file>` / `pmd trace <file>`: the frame debugger
+/// (see `debug`). Trace prints every frame; debug reads commands
+/// from stdin, so both are scriptable.
+fn cmd_debug(args: &[String], trace: bool) -> Result<(), String> {
+    let path = match args {
+        [one] => Path::new(one),
+        _ => {
+            return Err(format!(
+                "usage: pmd {} <file.pds|.pd>",
+                if trace { "trace" } else { "debug" }
+            ))
+        }
+    };
+    let prog = load(path)?;
+    let reader = std::io::BufReader::new(std::io::stdin());
+    pmd::debug::run_debugger(&prog, trace, reader, std::io::stdout())
+}
+
+/// `pmd resolve [dir]` / `pmd install [dir] [--locked]`: path/git/registry
 /// dependencies from pmd.toml, locked into pmd.lock with checksums.
 fn cmd_install(args: &[String], is_install: bool) -> Result<(), String> {
     let mut locked = false;
@@ -762,8 +821,8 @@ fn cmd_install(args: &[String], is_install: bool) -> Result<(), String> {
         );
         for pkg in &lock.packages {
             println!(
-                "  {} {} ({}) {}",
-                pkg.name, pkg.version, pkg.path, pkg.checksum
+                "  {} {} ({}) [{}] {}",
+                pkg.name, pkg.version, pkg.path, pkg.source, pkg.checksum
             );
         }
     }

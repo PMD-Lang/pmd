@@ -1,6 +1,6 @@
-//! Package manager (Phase 5): local-path dependencies, a lockfile with
-//! content checksums, and `use <package>` imports in `.pds` source.
-//! Written from scratch; no network registry in this phase.
+//! Package manager (Phase 5 path dependencies; Phase 8 registry + git).
+//! Written from scratch; no external crates. Git dependencies are
+//! fetched with the system `git` CLI.
 //!
 //! A project declares dependencies in `pmd.toml`:
 //!
@@ -8,22 +8,52 @@
 //! name = "app"
 //! version = "0.1.0"
 //! entry = "src/main.pds"
+//! registry = "../registry"   # default registry for version deps
 //!
 //! [dependencies]
-//! mathlib = { path = "../mathlib" }
+//! mathlib = { path = "../mathlib" }                  # local path
+//! strlib  = { version = "0.1.0" }                    # registry, exact pin
+//! gitlib  = { git = "file:///srv/gitlib.git", rev = "main" }
 //! # flat form also works:  mathlib = "../mathlib"
-//! # an exact version may be pinned: { path = "../mathlib", version = "0.1.0" }
+//! # an exact version may be pinned on path/git deps too:
+//! #   mathlib = { path = "../mathlib", version = "0.1.0" }
 //! ```
 //!
-//! `pmd resolve` / `pmd install` walk the dependency graph (transitive
-//! path dependencies included), detect cycles and name conflicts, and
-//! write `pmd.lock` with each package's name, version, path (relative
-//! to the project root), and a SHA-256 checksum over its files.
-//! `pmd install --locked` verifies the existing lockfile instead of
-//! rewriting it: a changed dependency (checksum mismatch), a missing
-//! dependency, or an out-of-date lock is a clear error. When a
-//! lockfile exists, `pmd check` / `run` / `build` of a program that
-//! uses packages verify it the same way before assembling.
+//! Registry format (a plain directory, so it can live on disk, on a
+//! file share, or in a git checkout): `index.toml` at the registry
+//! root holds one `[[package]]` entry per published version —
+//! `name`, `version`, `checksum` (`sha256:<hex>` over the payload,
+//! same algorithm as the lockfile), and `path` (payload directory
+//! relative to the registry root, conventionally
+//! `packages/<name>/<version>`). `pmd publish --registry <dir>`
+//! copies a package into that layout and updates the index; a
+//! published version is immutable (re-publishing different contents
+//! under the same name+version is an error). Registry dependencies
+//! must pin an exact version; there are no version ranges. The
+//! registry location comes from the dependency's `registry` key, else
+//! the declaring manifest's `registry`, else the project root's
+//! `registry`, else `$PMD_REGISTRY`.
+//!
+//! Git dependencies are cloned with the system git into
+//! `<project>/.pmd/packages/<name>` (registry payloads are copied
+//! there too, after their checksum is verified against the index).
+//! `.pmd/` is a managed cache: do not edit it. `rev` may be a branch,
+//! tag, or commit; the lockfile records the resolved commit
+//! (`source = "git+<url>#<commit>"`), registry deps record
+//! `source = "registry+<name>@<version>"`, path deps
+//! `source = "path+<relative path>"`.
+//!
+//! `pmd install` resolves the graph (transitive deps included),
+//! fetches/refreshes git and registry copies, and writes `pmd.lock`
+//! with name, version, path, source, and checksum per package.
+//! `pmd install --locked` never fetches when the materialized copy
+//! exists: it verifies checksums against the lock (a tampered
+//! `.pmd/` copy, a changed path dependency, or a registry index whose
+//! checksum no longer matches the lock is an error). If a locked
+//! git/registry copy is missing it is re-fetched at exactly the
+//! locked commit/version and then checksum-verified. When a lockfile
+//! exists, `pmd check` / `run` / `build` of a program that uses
+//! packages verify it the same way before assembling.
 //!
 //! Programs import a dependency with a top-level line:
 //!
@@ -40,15 +70,22 @@
 //! Function names therefore share one namespace: two packages defining
 //! the same function is a duplicate-function error from the assembler.
 //! A package may only `use` packages it declares in its own
-//! `pmd.toml`.
+//! `pmd.toml`. Registry/git packages should declare registry/git
+//! dependencies of their own (a relative path dependency only makes
+//! sense inside the same payload/repository).
 //!
-//! Checksums cover every regular file under the dependency directory
-//! (sorted by relative path), except `.git/`, `target/`, symlinked
-//! directories, and `pmd.lock` itself.
+//! Safety: registry index paths and package entry paths must stay
+//! inside their root (path traversal and escaping symlinks are
+//! rejected), package copies reject symlinks, git URLs may not start
+//! with `-` or use the `ext::` transport, and checksums cover every
+//! regular file under the dependency directory (sorted by relative
+//! path) except `.git/`, `target/`, the root `.pmd/` cache,
+//! symlinked directories, `pmd.lock`, and the `.pmd-source` marker.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 
 use crate::{assemble, Program};
 
@@ -202,14 +239,41 @@ fn hex(bytes: &[u8]) -> String {
 // Manifest (pmd.toml) parsing
 // ---------------------------------------------------------------------
 
-#[derive(Clone, Debug, Default, PartialEq)]
+/// Where a dependency comes from (Phase 8: path, git, or registry).
+#[derive(Clone, Debug, PartialEq)]
+pub enum DepSource {
+    /// Local directory, relative to the declaring package.
+    Path(String),
+    /// Git repository cloned with the system git. `rev` is a branch,
+    /// tag, or commit; `None` means the remote HEAD at install time
+    /// (the resolved commit is pinned in the lockfile).
+    Git { url: String, rev: Option<String> },
+    /// A published version from a registry directory. `registry`
+    /// overrides the manifest/project/`$PMD_REGISTRY` location.
+    Registry { registry: Option<String> },
+}
+
+impl DepSource {
+    /// Human-readable form for errors.
+    pub fn describe(&self) -> String {
+        match self {
+            DepSource::Path(path) => format!("path {path:?}"),
+            DepSource::Git { url, rev } => match rev {
+                Some(rev) => format!("git {url:?} rev {rev:?}"),
+                None => format!("git {url:?}"),
+            },
+            DepSource::Registry { .. } => "registry".to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Dependency {
     /// Import name used by `use <name>` and recorded in the lockfile.
     pub name: String,
-    /// Path as written in the manifest, relative to the declaring
-    /// package's directory.
-    pub path: String,
-    /// Optional exact version pin.
+    pub source: DepSource,
+    /// Exact version pin. Required for registry dependencies,
+    /// optional (checked) for path/git dependencies.
     pub version_req: Option<String>,
 }
 
@@ -218,6 +282,8 @@ pub struct Manifest {
     pub name: Option<String>,
     pub version: Option<String>,
     pub entry: Option<String>,
+    /// Default registry directory for version dependencies.
+    pub registry: Option<String>,
     pub dependencies: Vec<Dependency>,
 }
 
@@ -324,6 +390,12 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
                         &format!("pmd.toml line {line_no} (entry)"),
                     )?)
                 }
+                "registry" => {
+                    manifest.registry = Some(parse_toml_string(
+                        value,
+                        &format!("pmd.toml line {line_no} (registry)"),
+                    )?)
+                }
                 _ => {}
             },
             "dependencies" => {
@@ -353,7 +425,7 @@ fn parse_dependency(name: &str, value: &str, line_no: usize) -> Result<Dependenc
         // Flat form: name = "../lib"
         return Ok(Dependency {
             name: name.to_string(),
-            path: parse_toml_string(value, &ctx)?,
+            source: DepSource::Path(parse_toml_string(value, &ctx)?),
             version_req: None,
         });
     }
@@ -363,10 +435,14 @@ fn parse_dependency(name: &str, value: &str, line_no: usize) -> Result<Dependenc
         .ok_or_else(|| {
             format!(
                 "{ctx}: expected a path string or inline table like \
-                 {{ path = \"../lib\" }} (only local-path dependencies are supported)"
+                 {{ path = \"../lib\" }}, {{ version = \"0.1.0\" }} (registry), or \
+                 {{ git = \"file:///srv/lib.git\", rev = \"main\" }}"
             )
         })?;
     let mut path: Option<String> = None;
+    let mut git: Option<String> = None;
+    let mut rev: Option<String> = None;
+    let mut registry: Option<String> = None;
     let mut version_req: Option<String> = None;
     for part in split_inline_table(inner) {
         let part = part.trim();
@@ -378,21 +454,63 @@ fn parse_dependency(name: &str, value: &str, line_no: usize) -> Result<Dependenc
             .ok_or_else(|| format!("{ctx}: expected key = value in inline table"))?;
         match k.trim() {
             "path" => path = Some(parse_toml_string(v, &ctx)?),
+            "git" => git = Some(parse_toml_string(v, &ctx)?),
+            "rev" => rev = Some(parse_toml_string(v, &ctx)?),
+            "registry" => registry = Some(parse_toml_string(v, &ctx)?),
             "version" => version_req = Some(parse_toml_string(v, &ctx)?),
             other => {
                 return Err(format!(
-                    "{ctx}: unsupported key {other:?} (supported: path, version; \
-                     there is no network registry in this phase)"
+                    "{ctx}: unsupported key {other:?} \
+                     (supported: path, git, rev, registry, version)"
                 ))
             }
         }
     }
-    let path = path.ok_or_else(|| {
-        format!("{ctx}: missing path (only local-path dependencies are supported)")
-    })?;
+    let source = match (path, git) {
+        (Some(path), None) => {
+            if rev.is_some() || registry.is_some() {
+                return Err(format!(
+                    "{ctx}: rev/registry only apply to git/registry dependencies, not path"
+                ));
+            }
+            DepSource::Path(path)
+        }
+        (None, Some(url)) => {
+            if registry.is_some() {
+                return Err(format!(
+                    "{ctx}: registry does not apply to a git dependency"
+                ));
+            }
+            validate_git_url(&url).map_err(|e| format!("{ctx}: {e}"))?;
+            if let Some(rev) = &rev {
+                validate_rev(rev).map_err(|e| format!("{ctx}: {e}"))?;
+            }
+            DepSource::Git { url, rev }
+        }
+        (Some(_), Some(_)) => {
+            return Err(format!(
+                "{ctx}: give exactly one of path / git / version (registry)"
+            ))
+        }
+        (None, None) => {
+            if rev.is_some() {
+                return Err(format!("{ctx}: rev needs a git dependency"));
+            }
+            if version_req.is_none() {
+                return Err(format!(
+                    "{ctx}: registry dependencies must pin an exact version, \
+                     e.g. {{ version = \"0.1.0\" }} (no version ranges)"
+                ));
+            }
+            DepSource::Registry { registry }
+        }
+    };
+    if let Some(version) = &version_req {
+        validate_version(version).map_err(|e| format!("{ctx}: {e}"))?;
+    }
     Ok(Dependency {
         name: name.to_string(),
-        path,
+        source,
         version_req,
     })
 }
@@ -444,8 +562,10 @@ pub struct LockedPackage {
     pub name: String,
     pub version: String,
     /// Path relative to the project root (or absolute when no relative
-    /// path exists).
+    /// path exists). Git/registry packages live under `.pmd/packages/`.
     pub path: String,
+    /// `path+<rel>`, `git+<url>#<commit>`, or `registry+<name>@<version>`.
+    pub source: String,
     /// `sha256:<hex>` over the package's files.
     pub checksum: String,
 }
@@ -468,7 +588,7 @@ impl Lockfile {
                 pkg.name,
                 pkg.version,
                 pkg.path,
-                format!("path+{}", pkg.path),
+                pkg.source,
                 pkg.checksum
             ));
         }
@@ -492,6 +612,7 @@ impl Lockfile {
                     name: String::new(),
                     version: String::new(),
                     path: String::new(),
+                    source: String::new(),
                     checksum: String::new(),
                 });
                 continue;
@@ -516,7 +637,7 @@ impl Lockfile {
                         "version" => pkg.version = parse_toml_string(value, &ctx)?,
                         "path" => pkg.path = parse_toml_string(value, &ctx)?,
                         "checksum" => pkg.checksum = parse_toml_string(value, &ctx)?,
-                        "source" => {}
+                        "source" => pkg.source = parse_toml_string(value, &ctx)?,
                         other => {
                             return Err(format!("pmd.lock line {line_no}: unknown key {other:?}"))
                         }
@@ -526,6 +647,13 @@ impl Lockfile {
         }
         if let Some(pkg) = current.take() {
             lock.packages.push(pkg);
+        }
+        for pkg in &mut lock.packages {
+            // Lockfiles written before Phase 8 have no source field
+            // value recorded separately from the path.
+            if pkg.source.is_empty() {
+                pkg.source = format!("path+{}", pkg.path);
+            }
         }
         for pkg in &lock.packages {
             if pkg.name.is_empty() || pkg.path.is_empty() || pkg.checksum.is_empty() {
@@ -545,6 +673,22 @@ struct Resolved {
     dir: PathBuf, // canonical
     manifest: Manifest,
     checksum: String,
+    /// Lockfile `source` value.
+    source: String,
+    /// Identity for same-name conflict detection (before fetching).
+    identity: String,
+}
+
+/// A resolved package's entry file, for tooling (LSP definition /
+/// completion). Only already-materialized git/registry packages are
+/// reported; this never fetches.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedPackageInfo {
+    pub name: String,
+    pub version: String,
+    pub dir: PathBuf,
+    pub entry: PathBuf,
+    pub source: String,
 }
 
 /// Checksum of a package directory: SHA-256 over each regular file's
@@ -606,12 +750,12 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), 
             .map_err(|e| format!("cannot stat {}: {e}", path.display()))?
             .file_type();
         if file_type.is_dir() {
-            if name == ".git" || name == "target" {
+            if name == ".git" || name == "target" || (dir == root && name == ".pmd") {
                 continue;
             }
             collect_files(root, &path, out)?;
         } else if file_type.is_file() {
-            if dir == root && name == "pmd.lock" {
+            if dir == root && (name == "pmd.lock" || name == ".pmd-source") {
                 continue;
             }
             out.push(path);
@@ -649,7 +793,739 @@ fn relative_path(from_dir: &Path, to: &Path) -> String {
     }
 }
 
-fn resolve_internal(root: &Path) -> Result<Vec<Resolved>, String> {
+// ---------------------------------------------------------------------
+// Registry index, git fetching, and materialization (Phase 8)
+// ---------------------------------------------------------------------
+
+/// Versions are exact pins: a conservative charset, never a path.
+pub fn validate_version(version: &str) -> Result<(), String> {
+    if version.is_empty()
+        || version.starts_with('.')
+        || version.contains("..")
+        || !version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '_'))
+    {
+        return Err(format!(
+            "invalid version {version:?} (letters, digits, '.', '-', '+', '_'; no '..')"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_git_url(url: &str) -> Result<(), String> {
+    if url.is_empty() || url.starts_with('-') {
+        return Err(format!("invalid git url {url:?}"));
+    }
+    if url.contains(char::is_control) {
+        return Err(format!("invalid git url {url:?} (control characters)"));
+    }
+    if let Some((scheme, _)) = url.split_once("://") {
+        if !matches!(scheme, "file" | "https" | "http" | "ssh" | "git") {
+            return Err(format!(
+                "unsupported git url scheme {scheme:?} in {url:?} \
+                 (allowed: file, https, http, ssh, git, scp-like git@host:path, local path)"
+            ));
+        }
+    } else if url.contains("::") {
+        // git's ext:: transport runs an arbitrary command.
+        return Err(format!(
+            "git url {url:?} uses a '::' transport, which is not allowed"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_rev(rev: &str) -> Result<(), String> {
+    if rev.is_empty()
+        || rev.starts_with('-')
+        || rev.contains("..")
+        || rev.contains(char::is_control)
+        || rev.contains(char::is_whitespace)
+        || rev.contains(':')
+    {
+        return Err(format!("invalid git rev {rev:?}"));
+    }
+    Ok(())
+}
+
+fn is_commit_sha(s: &str) -> bool {
+    (40..=64).contains(&s.len()) && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// One `[[package]]` entry of a registry `index.toml`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RegistryEntry {
+    pub name: String,
+    pub version: String,
+    /// `sha256:<hex>` over the payload directory.
+    pub checksum: String,
+    /// Payload directory relative to the registry root.
+    pub path: String,
+}
+
+/// Parse a registry index. Format: `version = 1` plus one
+/// `[[package]]` table per published name+version with `name`,
+/// `version`, `checksum`, and `path` string keys.
+pub fn parse_registry_index(text: &str) -> Result<Vec<RegistryEntry>, String> {
+    let mut entries: Vec<RegistryEntry> = Vec::new();
+    let mut current: Option<RegistryEntry> = None;
+    for (ln, raw) in text.lines().enumerate() {
+        let line_no = ln + 1;
+        let line = strip_toml_comment(raw).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line == "[[package]]" {
+            if let Some(entry) = current.take() {
+                entries.push(entry);
+            }
+            current = Some(RegistryEntry {
+                name: String::new(),
+                version: String::new(),
+                checksum: String::new(),
+                path: String::new(),
+            });
+            continue;
+        }
+        let (key, value) = line
+            .split_once('=')
+            .ok_or_else(|| format!("registry index line {line_no}: expected key = value"))?;
+        let key = key.trim();
+        let value = value.trim();
+        match &mut current {
+            None => {
+                if key != "version" {
+                    return Err(format!(
+                        "registry index line {line_no}: unexpected key {key:?} outside [[package]]"
+                    ));
+                }
+            }
+            Some(entry) => {
+                let ctx = format!("registry index line {line_no} ({key})");
+                match key {
+                    "name" => entry.name = parse_toml_string(value, &ctx)?,
+                    "version" => entry.version = parse_toml_string(value, &ctx)?,
+                    "checksum" => entry.checksum = parse_toml_string(value, &ctx)?,
+                    "path" => entry.path = parse_toml_string(value, &ctx)?,
+                    other => {
+                        return Err(format!(
+                            "registry index line {line_no}: unknown key {other:?}"
+                        ))
+                    }
+                }
+            }
+        }
+    }
+    if let Some(entry) = current.take() {
+        entries.push(entry);
+    }
+    for entry in &entries {
+        if !is_import_name(&entry.name) {
+            return Err(format!(
+                "registry index: package name {:?} is not a valid import name",
+                entry.name
+            ));
+        }
+        validate_version(&entry.version)
+            .map_err(|e| format!("registry index ({}): {e}", entry.name))?;
+        let hex_ok = entry
+            .checksum
+            .strip_prefix("sha256:")
+            .map(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
+            .unwrap_or(false);
+        if !hex_ok {
+            return Err(format!(
+                "registry index: {} {} has a malformed checksum {:?} (want sha256:<64 hex>)",
+                entry.name, entry.version, entry.checksum
+            ));
+        }
+        if entry.path.is_empty() {
+            return Err(format!(
+                "registry index: {} {} is missing its payload path",
+                entry.name, entry.version
+            ));
+        }
+    }
+    entries.sort_by(|a, b| a.name.cmp(&b.name).then(a.version.cmp(&b.version)));
+    for pair in entries.windows(2) {
+        if pair[0].name == pair[1].name && pair[0].version == pair[1].version {
+            return Err(format!(
+                "registry index: duplicate entry for {} {}",
+                pair[0].name, pair[0].version
+            ));
+        }
+    }
+    Ok(entries)
+}
+
+fn render_registry_index(entries: &[RegistryEntry]) -> String {
+    let mut out = String::from(
+        "# Pmd registry index. One [[package]] per published version;\n\
+         # payloads live under packages/<name>/<version>. Published\n\
+         # versions are immutable: `pmd publish` refuses to replace one.\n\
+         version = 1\n",
+    );
+    for entry in entries {
+        out.push_str(&format!(
+            "\n[[package]]\nname = {:?}\nversion = {:?}\nchecksum = {:?}\npath = {:?}\n",
+            entry.name, entry.version, entry.checksum, entry.path
+        ));
+    }
+    out
+}
+
+pub fn read_registry_index(registry_dir: &Path) -> Result<Vec<RegistryEntry>, String> {
+    let path = registry_dir.join("index.toml");
+    if !path.is_file() {
+        return Err(format!(
+            "no registry index at {} (a registry is a directory with index.toml; \
+             create one with `pmd publish --registry {}`)",
+            path.display(),
+            registry_dir.display()
+        ));
+    }
+    let text =
+        fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    parse_registry_index(&text)
+}
+
+/// Join `rel` onto `base`, rejecting absolute paths, `..`, and
+/// symlinks that escape `base` (path-traversal guard).
+fn safe_join(base: &Path, rel: &str, what: &str) -> Result<PathBuf, String> {
+    let rel_path = Path::new(rel);
+    if rel_path.is_absolute() {
+        return Err(format!("{what}: path {rel:?} must be relative"));
+    }
+    for comp in rel_path.components() {
+        match comp {
+            Component::Normal(_) | Component::CurDir => {}
+            _ => {
+                return Err(format!(
+                    "{what}: path {rel:?} escapes its root (path traversal is rejected)"
+                ))
+            }
+        }
+    }
+    let base_abs = fs::canonicalize(base)
+        .map_err(|e| format!("{what}: cannot resolve {}: {e}", base.display()))?;
+    let joined = base_abs.join(rel_path);
+    let canon = fs::canonicalize(&joined)
+        .map_err(|_| format!("{what}: {} does not exist", joined.display()))?;
+    if !canon.starts_with(&base_abs) {
+        return Err(format!(
+            "{what}: path {rel:?} escapes {} (path traversal is rejected)",
+            base_abs.display()
+        ));
+    }
+    Ok(canon)
+}
+
+/// Copy a package directory, rejecting symlinks and special files and
+/// skipping `.git/`, `target/`, the root `.pmd/` cache, `pmd.lock`,
+/// and `.pmd-source`.
+fn copy_package_dir(src: &Path, dst: &Path) -> Result<(), String> {
+    fn copy_inner(root: &Path, src: &Path, dst: &Path) -> Result<(), String> {
+        fs::create_dir_all(dst).map_err(|e| format!("cannot create {}: {e}", dst.display()))?;
+        let entries =
+            fs::read_dir(src).map_err(|e| format!("cannot list {}: {e}", src.display()))?;
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for entry in entries {
+            paths.push(
+                entry
+                    .map_err(|e| format!("cannot list {}: {e}", src.display()))?
+                    .path(),
+            );
+        }
+        paths.sort();
+        for path in paths {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let file_type = fs::symlink_metadata(&path)
+                .map_err(|e| format!("cannot stat {}: {e}", path.display()))?
+                .file_type();
+            if file_type.is_symlink() {
+                return Err(format!(
+                    "package at {} contains a symlink ({}); symlinks are not copied",
+                    root.display(),
+                    path.display()
+                ));
+            }
+            if file_type.is_dir() {
+                if name == ".git" || name == "target" || (src == root && name == ".pmd") {
+                    continue;
+                }
+                copy_inner(root, &path, &dst.join(&name))?;
+            } else if file_type.is_file() {
+                if src == root && (name == "pmd.lock" || name == ".pmd-source") {
+                    continue;
+                }
+                fs::copy(&path, dst.join(&name)).map_err(|e| {
+                    format!("cannot copy {} to {}: {e}", path.display(), dst.display())
+                })?;
+            } else {
+                return Err(format!(
+                    "package at {} contains a non-regular file ({})",
+                    root.display(),
+                    path.display()
+                ));
+            }
+        }
+        Ok(())
+    }
+    copy_inner(src, src, dst)
+}
+
+fn write_marker(dir: &Path, pairs: &[(&str, &str)]) -> Result<(), String> {
+    let mut text = String::from("# Managed by pmd install; do not edit .pmd/ by hand.\n");
+    for (k, v) in pairs {
+        text.push_str(&format!("{k} = {v:?}\n"));
+    }
+    let path = dir.join(".pmd-source");
+    fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+fn read_marker(dir: &Path) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    if let Ok(text) = fs::read_to_string(dir.join(".pmd-source")) {
+        for line in text.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                if let Ok(value) = parse_toml_string(v.trim(), "marker") {
+                    out.insert(k.trim().to_string(), value);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Replace `dest` with the already-built `tmp` directory.
+fn replace_dir(tmp: &Path, dest: &Path) -> Result<(), String> {
+    if dest.exists() {
+        fs::remove_dir_all(dest).map_err(|e| format!("cannot remove {}: {e}", dest.display()))?;
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    fs::rename(tmp, dest)
+        .map_err(|e| format!("cannot move {} to {}: {e}", tmp.display(), dest.display()))
+}
+
+fn tmp_sibling(dest: &Path, tag: &str) -> PathBuf {
+    let name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    dest.with_file_name(format!(".tmp-{name}-{tag}-{}", std::process::id()))
+}
+
+fn run_git(args: &[&str]) -> Result<String, String> {
+    let output = Command::new("git")
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .map_err(|e| format!("cannot run the system git CLI: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let tail: Vec<&str> = stderr.lines().rev().take(4).collect();
+        return Err(format!(
+            "git {} failed: {}",
+            args.first().copied().unwrap_or(""),
+            tail.into_iter().rev().collect::<Vec<_>>().join("; ")
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// Publish the package at `project` into the registry directory:
+/// copy its files to `packages/<name>/<version>` and add an index
+/// entry with the payload checksum. Published versions are immutable.
+pub fn publish_package(project: &Path, registry: &Path) -> Result<RegistryEntry, String> {
+    let project_abs = fs::canonicalize(project)
+        .map_err(|e| format!("project directory {}: {e}", project.display()))?;
+    let manifest = read_manifest(&project_abs)?.ok_or_else(|| {
+        format!(
+            "no pmd.toml in {} (publishing needs name and version)",
+            project_abs.display()
+        )
+    })?;
+    let name = manifest
+        .name
+        .clone()
+        .ok_or("publishing needs a name in pmd.toml")?;
+    if !is_import_name(&name) {
+        return Err(format!(
+            "package name {name:?} is not a valid import name (letters, digits, underscore)"
+        ));
+    }
+    let version = manifest
+        .version
+        .clone()
+        .ok_or("publishing needs a version in pmd.toml")?;
+    validate_version(&version)?;
+    // The entry must exist and stay inside the package.
+    dependency_entry(&project_abs, &manifest, &name)?;
+    let checksum = checksum_dir(&project_abs)?;
+
+    fs::create_dir_all(registry)
+        .map_err(|e| format!("cannot create registry {}: {e}", registry.display()))?;
+    let registry_abs = fs::canonicalize(registry)
+        .map_err(|e| format!("registry directory {}: {e}", registry.display()))?;
+    if registry_abs.starts_with(&project_abs) {
+        return Err("the registry directory must not be inside the package being published".into());
+    }
+    let rel_path = format!("packages/{name}/{version}");
+    let dest = registry_abs.join(&rel_path);
+    let mut entries = if registry_abs.join("index.toml").is_file() {
+        read_registry_index(&registry_abs)?
+    } else {
+        Vec::new()
+    };
+    if let Some(existing) = entries
+        .iter()
+        .find(|e| e.name == name && e.version == version)
+    {
+        if existing.checksum != checksum {
+            return Err(format!(
+                "{name} {version} is already published with different contents \
+                 (index checksum {}, this package {}); published versions are \
+                 immutable — bump the version",
+                existing.checksum, checksum
+            ));
+        }
+        // Idempotent re-publish: make sure the payload is intact.
+        let payload = safe_join(&registry_abs, &existing.path, "registry payload")?;
+        let actual = checksum_dir(&payload)?;
+        if actual != existing.checksum {
+            return Err(format!(
+                "registry payload for {name} {version} at {} does not match the \
+                 index checksum ({} vs {}); the registry is corrupted or tampered",
+                payload.display(),
+                actual,
+                existing.checksum
+            ));
+        }
+        return Ok(existing.clone());
+    }
+    if dest.exists() {
+        return Err(format!(
+            "{} already exists but is not in the registry index; refusing to overwrite",
+            dest.display()
+        ));
+    }
+    let tmp = tmp_sibling(&dest, "publish");
+    let _ = fs::remove_dir_all(&tmp);
+    let copied = copy_package_dir(&project_abs, &tmp).and_then(|_| {
+        let actual = checksum_dir(&tmp)?;
+        if actual != checksum {
+            return Err(format!(
+                "published copy checksum {actual} does not match the package checksum {checksum}"
+            ));
+        }
+        replace_dir(&tmp, &dest)
+    });
+    if let Err(e) = copied {
+        let _ = fs::remove_dir_all(&tmp);
+        return Err(e);
+    }
+    let entry = RegistryEntry {
+        name,
+        version,
+        checksum,
+        path: rel_path,
+    };
+    entries.push(entry.clone());
+    entries.sort_by(|a, b| a.name.cmp(&b.name).then(a.version.cmp(&b.version)));
+    let index_path = registry_abs.join("index.toml");
+    fs::write(&index_path, render_registry_index(&entries))
+        .map_err(|e| format!("cannot write {}: {e}", index_path.display()))?;
+    Ok(entry)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ResolveMode {
+    /// `pmd install`: fetch/refresh git and registry copies.
+    Install,
+    /// Resolve/verify: use materialized copies as-is (tampering is an
+    /// error, not silently repaired); fetch only when a copy is
+    /// missing, at the locked commit/version when a lock hint exists.
+    FetchMissing,
+    /// Tooling (LSP): never fetch; a missing copy is an error.
+    NoFetch,
+}
+
+struct ResolveCtx {
+    root: PathBuf, // canonical project root
+    root_registry: Option<String>,
+    mode: ResolveMode,
+    locked: HashMap<String, LockedPackage>,
+}
+
+impl ResolveCtx {
+    fn packages_dir(&self) -> PathBuf {
+        self.root.join(".pmd").join("packages")
+    }
+}
+
+/// Materialize a git dependency into `.pmd/packages/<name>`; returns
+/// (dir, resolved commit).
+fn materialize_git(
+    ctx: &ResolveCtx,
+    dep: &Dependency,
+    url: &str,
+    rev: Option<&str>,
+) -> Result<(PathBuf, String), String> {
+    let dest = ctx.packages_dir().join(&dep.name);
+    let locked_commit = ctx.locked.get(&dep.name).and_then(|pkg| {
+        pkg.source
+            .strip_prefix("git+")
+            .and_then(|rest| rest.rsplit_once('#'))
+            .filter(|(locked_url, _)| *locked_url == url)
+            .map(|(_, commit)| commit.to_string())
+    });
+    if dest.is_dir() {
+        let marker = read_marker(&dest);
+        let marker_url = marker.get("url").cloned().unwrap_or_default();
+        let marker_commit = marker.get("commit").cloned().unwrap_or_default();
+        if marker_url == url && is_commit_sha(&marker_commit) {
+            match ctx.mode {
+                ResolveMode::Install => {
+                    // Fetch and move to the requested rev (or the
+                    // remote HEAD), discarding local edits: .pmd/ is
+                    // a managed cache.
+                    let dest_s = dest.to_string_lossy().to_string();
+                    run_git(&["-C", &dest_s, "remote", "set-url", "origin", url])?;
+                    run_git(&["-C", &dest_s, "fetch", "--quiet", "--tags", "origin"])?;
+                    let target = match rev {
+                        Some(rev) => {
+                            let remote_ref = format!("origin/{rev}");
+                            let probe = format!("{remote_ref}^{{commit}}");
+                            if run_git(&["-C", &dest_s, "rev-parse", "--verify", "--quiet", &probe])
+                                .is_ok()
+                            {
+                                remote_ref
+                            } else {
+                                rev.to_string()
+                            }
+                        }
+                        None => "origin/HEAD".to_string(),
+                    };
+                    run_git(&["-C", &dest_s, "checkout", "--quiet", "-f", &target]).map_err(
+                        |e| {
+                            format!(
+                                "dependency {:?}: cannot check out {} from {url}: {e}",
+                                dep.name,
+                                rev.unwrap_or("HEAD")
+                            )
+                        },
+                    )?;
+                    run_git(&["-C", &dest_s, "reset", "--quiet", "--hard", "HEAD"])?;
+                    let commit = run_git(&["-C", &dest_s, "rev-parse", "HEAD"])?;
+                    write_marker(&dest, &[("kind", "git"), ("url", url), ("commit", &commit)])?;
+                    return Ok((dest, commit));
+                }
+                ResolveMode::FetchMissing | ResolveMode::NoFetch => {
+                    if let Some(rev) = rev {
+                        if is_commit_sha(rev) && rev != marker_commit {
+                            return Err(format!(
+                                "dependency {:?} is checked out at {marker_commit} but \
+                                 pmd.toml pins rev {rev}; run `pmd install` to update",
+                                dep.name
+                            ));
+                        }
+                    }
+                    return Ok((dest, marker_commit));
+                }
+            }
+        }
+        if ctx.mode != ResolveMode::Install {
+            return Err(format!(
+                "dependency {:?}: {} is not a checkout of {url} (stale or tampered \
+                 cache); run `pmd install` to refresh it",
+                dep.name,
+                dest.display()
+            ));
+        }
+        // Install with a stale cache: fall through to a fresh clone.
+    } else if ctx.mode == ResolveMode::NoFetch {
+        return Err(format!(
+            "dependency {:?} is not installed ({} missing); run `pmd install`",
+            dep.name,
+            dest.display()
+        ));
+    }
+    // Fresh clone into a temp sibling, then move into place.
+    let checkout = match (ctx.mode, &locked_commit, rev) {
+        (ResolveMode::FetchMissing, Some(commit), _) => Some(commit.as_str()),
+        (_, _, rev) => rev,
+    };
+    fs::create_dir_all(ctx.packages_dir())
+        .map_err(|e| format!("cannot create {}: {e}", ctx.packages_dir().display()))?;
+    let tmp = tmp_sibling(&dest, "git");
+    let _ = fs::remove_dir_all(&tmp);
+    let tmp_s = tmp.to_string_lossy().to_string();
+    let cloned = (|| -> Result<String, String> {
+        run_git(&["clone", "--quiet", url, &tmp_s])
+            .map_err(|e| format!("dependency {:?}: cannot clone {url}: {e}", dep.name))?;
+        if let Some(rev) = checkout {
+            run_git(&["-C", &tmp_s, "checkout", "--quiet", rev]).map_err(|e| {
+                format!(
+                    "dependency {:?}: cannot check out rev {rev:?} from {url}: {e}",
+                    dep.name
+                )
+            })?;
+        }
+        run_git(&["-C", &tmp_s, "rev-parse", "HEAD"])
+    })();
+    let commit = match cloned {
+        Ok(commit) => commit,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&tmp);
+            return Err(e);
+        }
+    };
+    replace_dir(&tmp, &dest)?;
+    write_marker(&dest, &[("kind", "git"), ("url", url), ("commit", &commit)])?;
+    Ok((dest, commit))
+}
+
+/// Materialize a registry dependency into `.pmd/packages/<name>`
+/// after verifying the payload against the index checksum; returns
+/// (dir, index entry).
+fn materialize_registry(
+    ctx: &ResolveCtx,
+    dep: &Dependency,
+    registry_loc: &str,
+    registry_base: &Path,
+) -> Result<(PathBuf, RegistryEntry), String> {
+    let version = dep.version_req.clone().ok_or_else(|| {
+        format!(
+            "dependency {:?}: registry dependencies must pin an exact version",
+            dep.name
+        )
+    })?;
+    let registry_dir = if let Some(rest) = registry_loc.strip_prefix("file://") {
+        PathBuf::from(rest)
+    } else {
+        registry_base.join(registry_loc)
+    };
+    let registry_abs = fs::canonicalize(&registry_dir).map_err(|_| {
+        format!(
+            "dependency {:?}: registry {} not found (looked in {})",
+            dep.name,
+            registry_loc,
+            registry_dir.display()
+        )
+    })?;
+    let entries = read_registry_index(&registry_abs)?;
+    let entry = entries
+        .iter()
+        .find(|e| e.name == dep.name && e.version == version)
+        .cloned()
+        .ok_or_else(|| {
+            let available: Vec<&str> = entries
+                .iter()
+                .filter(|e| e.name == dep.name)
+                .map(|e| e.version.as_str())
+                .collect();
+            if available.is_empty() {
+                format!(
+                    "dependency {:?}: package not found in registry {}",
+                    dep.name,
+                    registry_abs.display()
+                )
+            } else {
+                format!(
+                    "dependency {:?}: version {version} not in registry {} \
+                     (available: {}; exact pins only)",
+                    dep.name,
+                    registry_abs.display(),
+                    available.join(", ")
+                )
+            }
+        })?;
+    let payload = safe_join(
+        &registry_abs,
+        &entry.path,
+        &format!("registry payload for {} {}", entry.name, entry.version),
+    )?;
+    let payload_checksum = checksum_dir(&payload)?;
+    if payload_checksum != entry.checksum {
+        return Err(format!(
+            "registry checksum mismatch for {} {}: index has {}, payload at {} \
+             hashes to {} (the registry is corrupted or tampered)",
+            entry.name,
+            entry.version,
+            entry.checksum,
+            payload.display(),
+            payload_checksum
+        ));
+    }
+    let dest = ctx.packages_dir().join(&dep.name);
+    if dest.is_dir() {
+        let actual = checksum_dir(&dest)?;
+        if actual == entry.checksum {
+            return Ok((dest, entry));
+        }
+        if ctx.mode != ResolveMode::Install {
+            return Err(format!(
+                "checksum mismatch for dependency {:?} at {}: registry {} {} is {}, \
+                 installed copy hashes to {} (tampered or stale cache; \
+                 run `pmd install` to refresh it)",
+                dep.name,
+                dest.display(),
+                entry.name,
+                entry.version,
+                entry.checksum,
+                actual
+            ));
+        }
+        // Install refreshes a stale/tampered copy below.
+    } else if ctx.mode == ResolveMode::NoFetch {
+        return Err(format!(
+            "dependency {:?} is not installed ({} missing); run `pmd install`",
+            dep.name,
+            dest.display()
+        ));
+    }
+    fs::create_dir_all(ctx.packages_dir())
+        .map_err(|e| format!("cannot create {}: {e}", ctx.packages_dir().display()))?;
+    let tmp = tmp_sibling(&dest, "registry");
+    let _ = fs::remove_dir_all(&tmp);
+    let copied = copy_package_dir(&payload, &tmp).and_then(|_| {
+        let actual = checksum_dir(&tmp)?;
+        if actual != entry.checksum {
+            return Err(format!(
+                "installed copy of {} {} hashes to {actual}, index says {}",
+                entry.name, entry.version, entry.checksum
+            ));
+        }
+        replace_dir(&tmp, &dest)
+    });
+    if let Err(e) = copied {
+        let _ = fs::remove_dir_all(&tmp);
+        return Err(e);
+    }
+    write_marker(
+        &dest,
+        &[
+            ("kind", "registry"),
+            ("name", &entry.name),
+            ("version", &entry.version),
+            ("checksum", &entry.checksum),
+        ],
+    )?;
+    Ok((dest, entry))
+}
+
+fn resolve_internal(
+    root: &Path,
+    mode: ResolveMode,
+    locked: HashMap<String, LockedPackage>,
+) -> Result<Vec<Resolved>, String> {
     let root_abs =
         fs::canonicalize(root).map_err(|e| format!("project directory {}: {e}", root.display()))?;
     let root_manifest = read_manifest(&root_abs)?.ok_or_else(|| {
@@ -658,53 +1534,166 @@ fn resolve_internal(root: &Path) -> Result<Vec<Resolved>, String> {
             root_abs.display()
         )
     })?;
+    let ctx = ResolveCtx {
+        root: root_abs.clone(),
+        root_registry: root_manifest.registry.clone(),
+        mode,
+        locked,
+    };
     let mut resolved: HashMap<String, Resolved> = HashMap::new();
     let mut stack: Vec<(String, PathBuf)> = Vec::new();
     for dep in &root_manifest.dependencies {
-        resolve_dep(dep, &root_abs, "the project", &mut resolved, &mut stack)?;
+        resolve_dep(
+            dep,
+            &root_abs,
+            root_manifest.registry.as_deref(),
+            "the project",
+            &ctx,
+            &mut resolved,
+            &mut stack,
+        )?;
     }
     let mut out: Vec<Resolved> = resolved.into_values().collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
 }
 
+/// Identity of a dependency declaration, for same-name conflicts.
+/// `None` when it cannot be known without fetching (path deps are
+/// canonicalized by the caller instead).
+fn dep_identity(dep: &Dependency) -> Option<String> {
+    match &dep.source {
+        DepSource::Path(_) => None,
+        DepSource::Git { url, rev } => Some(format!("git:{url}@{}", rev.as_deref().unwrap_or("*"))),
+        DepSource::Registry { .. } => Some(format!(
+            "registry:{}@{}",
+            dep.name,
+            dep.version_req.as_deref().unwrap_or("")
+        )),
+    }
+}
+
+fn identities_compatible(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    // git:<url>@* is compatible with git:<url>@<rev>.
+    let strip = |s: &str| s.rsplit_once('@').map(|(head, _)| head.to_string());
+    match (strip(a), strip(b)) {
+        (Some(ha), Some(hb)) => {
+            ha == hb && ha.starts_with("git:") && (a.ends_with("@*") || b.ends_with("@*"))
+        }
+        _ => false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn resolve_dep(
     dep: &Dependency,
     declaring_dir: &Path,
+    declaring_registry: Option<&str>,
     declared_by: &str,
+    ctx: &ResolveCtx,
     resolved: &mut HashMap<String, Resolved>,
     stack: &mut Vec<(String, PathBuf)>,
 ) -> Result<(), String> {
-    let joined = declaring_dir.join(&dep.path);
-    let dir = fs::canonicalize(&joined).map_err(|_| {
-        format!(
-            "dependency {:?} not found: {} (path {:?} declared by {declared_by} in {})",
-            dep.name,
-            joined.display(),
-            dep.path,
-            declaring_dir.join("pmd.toml").display()
-        )
-    })?;
-    if !dir.is_dir() {
-        return Err(format!(
-            "dependency {:?} at {} is not a directory",
-            dep.name,
-            dir.display()
-        ));
+    if stack.iter().any(|(name, _)| name == &dep.name) {
+        let mut chain: Vec<String> = stack.iter().map(|(n, _)| n.clone()).collect();
+        chain.push(dep.name.clone());
+        return Err(format!("dependency cycle detected: {}", chain.join(" -> ")));
     }
+    // Same-name check before any fetching, so a conflicting second
+    // declaration cannot overwrite the first one's materialized copy.
     if let Some(existing) = resolved.get(&dep.name) {
-        if existing.dir != dir {
+        let compatible = match (&dep.source, dep_identity(dep)) {
+            (DepSource::Path(path), _) => {
+                let joined = declaring_dir.join(path);
+                match fs::canonicalize(&joined) {
+                    Ok(dir) => dir == existing.dir,
+                    Err(_) => false,
+                }
+            }
+            (_, Some(identity)) => identities_compatible(&identity, &existing.identity),
+            _ => false,
+        };
+        if !compatible {
             return Err(format!(
-                "dependency name conflict: {:?} resolves to both {} and {}",
+                "dependency name conflict: {:?} is already resolved from {} \
+                 and cannot also come from {} (declared by {declared_by})",
                 dep.name,
-                existing.dir.display(),
-                dir.display()
+                existing.source,
+                dep.source.describe()
             ));
         }
         check_version_req(dep, &existing.version)?;
         return Ok(());
     }
-    if stack.iter().any(|(name, d)| name == &dep.name || *d == dir) {
+
+    let (dir, source, identity, expected_checksum) = match &dep.source {
+        DepSource::Path(path) => {
+            let joined = declaring_dir.join(path);
+            let dir = fs::canonicalize(&joined).map_err(|_| {
+                format!(
+                    "dependency {:?} not found: {} (path {:?} declared by {declared_by} in {})",
+                    dep.name,
+                    joined.display(),
+                    path,
+                    declaring_dir.join("pmd.toml").display()
+                )
+            })?;
+            if !dir.is_dir() {
+                return Err(format!(
+                    "dependency {:?} at {} is not a directory",
+                    dep.name,
+                    dir.display()
+                ));
+            }
+            let source = format!("path+{}", relative_path(&ctx.root, &dir));
+            let identity = format!("path:{}", dir.display());
+            (dir, source, identity, None)
+        }
+        DepSource::Git { url, rev } => {
+            let (dir, commit) = materialize_git(ctx, dep, url, rev.as_deref())?;
+            let dir = fs::canonicalize(&dir)
+                .map_err(|e| format!("dependency {:?}: {}: {e}", dep.name, dir.display()))?;
+            let source = format!("git+{url}#{commit}");
+            let identity = dep_identity(dep).unwrap_or_default();
+            (dir, source, identity, None)
+        }
+        DepSource::Registry { registry } => {
+            // Location precedence: dependency key, declaring
+            // manifest, project root manifest, $PMD_REGISTRY.
+            let (loc, base) = if let Some(loc) = registry {
+                (loc.clone(), declaring_dir.to_path_buf())
+            } else if let Some(loc) = declaring_registry {
+                (loc.to_string(), declaring_dir.to_path_buf())
+            } else if let Some(loc) = &ctx.root_registry {
+                (loc.clone(), ctx.root.clone())
+            } else if let Ok(loc) = std::env::var("PMD_REGISTRY") {
+                if loc.is_empty() {
+                    return Err(format!(
+                        "dependency {:?}: no registry configured (set registry in \
+                         pmd.toml, on the dependency, or $PMD_REGISTRY)",
+                        dep.name
+                    ));
+                }
+                (loc, PathBuf::from("."))
+            } else {
+                return Err(format!(
+                    "dependency {:?}: no registry configured (set registry in \
+                     pmd.toml, on the dependency, or $PMD_REGISTRY)",
+                    dep.name
+                ));
+            };
+            let (dir, entry) = materialize_registry(ctx, dep, &loc, &base)?;
+            let dir = fs::canonicalize(&dir)
+                .map_err(|e| format!("dependency {:?}: {}: {e}", dep.name, dir.display()))?;
+            let source = format!("registry+{}@{}", entry.name, entry.version);
+            let identity = dep_identity(dep).unwrap_or_default();
+            (dir, source, identity, Some(entry.checksum))
+        }
+    };
+    if stack.iter().any(|(_, d)| *d == dir) {
         let mut chain: Vec<String> = stack.iter().map(|(n, _)| n.clone()).collect();
         chain.push(dep.name.clone());
         return Err(format!("dependency cycle detected: {}", chain.join(" -> ")));
@@ -718,13 +1707,28 @@ fn resolve_dep(
     // The entry must exist now, not at first `use`.
     dependency_entry(&dir, &manifest, &dep.name)?;
     let checksum = checksum_dir(&dir)?;
+    if let Some(expected) = &expected_checksum {
+        if &checksum != expected {
+            return Err(format!(
+                "checksum mismatch for dependency {:?} at {}: registry index has {}, \
+                 installed copy hashes to {}",
+                dep.name,
+                dir.display(),
+                expected,
+                checksum
+            ));
+        }
+    }
     stack.push((dep.name.clone(), dir.clone()));
     let transitive = manifest.dependencies.clone();
+    let sub_registry = manifest.registry.clone();
     for sub in &transitive {
         resolve_dep(
             sub,
             &dir,
+            sub_registry.as_deref(),
             &format!("dependency {:?}", dep.name),
+            ctx,
             resolved,
             stack,
         )?;
@@ -738,6 +1742,8 @@ fn resolve_dep(
             dir,
             manifest,
             checksum,
+            source,
+            identity,
         },
     );
     Ok(())
@@ -747,32 +1753,48 @@ fn check_version_req(dep: &Dependency, actual: &str) -> Result<(), String> {
     if let Some(req) = &dep.version_req {
         if req != actual {
             return Err(format!(
-                "dependency {:?} pins version {req:?} but the package at {:?} is version {actual:?} \
-                 (only exact version pins are supported)",
-                dep.name, dep.path
+                "dependency {:?} pins version {req:?} but the package from {} is \
+                 version {actual:?} (only exact version pins are supported)",
+                dep.name,
+                dep.source.describe()
             ));
         }
     }
     Ok(())
 }
 
-/// The entry file of a dependency package.
+/// The entry file of a dependency package. The entry must stay inside
+/// the package directory (no `../` escapes, no escaping symlinks).
 pub fn dependency_entry(dir: &Path, manifest: &Manifest, name: &str) -> Result<PathBuf, String> {
-    if let Some(entry) = &manifest.entry {
-        let path = dir.join(entry);
-        if path.is_file() {
-            return Ok(path);
+    let dir_abs = fs::canonicalize(dir)
+        .map_err(|e| format!("dependency {name:?}: {}: {e}", dir.display()))?;
+    let check_inside = |path: &Path, what: &str| -> Result<PathBuf, String> {
+        let canon = fs::canonicalize(path)
+            .map_err(|_| format!("dependency {name:?}: {what} does not exist"))?;
+        if !canon.starts_with(&dir_abs) {
+            return Err(format!(
+                "dependency {name:?}: {what} escapes the package directory {} \
+                 (path traversal is rejected)",
+                dir_abs.display()
+            ));
         }
-        return Err(format!(
-            "dependency {name:?}: entry {:?} from its pmd.toml does not exist at {}",
-            entry,
-            path.display()
-        ));
+        Ok(canon)
+    };
+    if let Some(entry) = &manifest.entry {
+        let path = dir_abs.join(entry);
+        if !path.is_file() {
+            return Err(format!(
+                "dependency {name:?}: entry {:?} from its pmd.toml does not exist at {}",
+                entry,
+                path.display()
+            ));
+        }
+        return check_inside(&path, &format!("entry {entry:?}"));
     }
     for candidate in ["src/lib.pds", "lib.pds", "src/main.pds", "main.pds"] {
-        let path = dir.join(candidate);
+        let path = dir_abs.join(candidate);
         if path.is_file() {
-            return Ok(path);
+            return check_inside(&path, &format!("entry {candidate:?}"));
         }
     }
     Err(format!(
@@ -782,22 +1804,50 @@ pub fn dependency_entry(dir: &Path, manifest: &Manifest, name: &str) -> Result<P
     ))
 }
 
-/// Resolve the project's dependency graph into a lockfile (in memory).
-pub fn resolve_project(root: &Path) -> Result<Lockfile, String> {
-    let root_abs =
-        fs::canonicalize(root).map_err(|e| format!("project directory {}: {e}", root.display()))?;
-    let resolved = resolve_internal(root)?;
-    Ok(Lockfile {
+fn lockfile_of(root_abs: &Path, resolved: &[Resolved]) -> Lockfile {
+    Lockfile {
         packages: resolved
             .iter()
             .map(|r| LockedPackage {
                 name: r.name.clone(),
                 version: r.version.clone(),
-                path: relative_path(&root_abs, &r.dir),
+                path: relative_path(root_abs, &r.dir),
+                source: r.source.clone(),
                 checksum: r.checksum.clone(),
             })
             .collect(),
-    })
+    }
+}
+
+/// Resolve the project's dependency graph into a lockfile (in
+/// memory). Materialized git/registry copies under `.pmd/packages/`
+/// are used as-is; a missing copy is fetched (git at the declared
+/// rev, registry at the pinned version). Use `install_project` to
+/// refresh copies and write `pmd.lock`.
+pub fn resolve_project(root: &Path) -> Result<Lockfile, String> {
+    let root_abs =
+        fs::canonicalize(root).map_err(|e| format!("project directory {}: {e}", root.display()))?;
+    let resolved = resolve_internal(root, ResolveMode::FetchMissing, HashMap::new())?;
+    Ok(lockfile_of(&root_abs, &resolved))
+}
+
+/// Resolved packages with entry files, without fetching anything
+/// (tooling: LSP completion/hover/definition). Git/registry packages
+/// that are not installed yet make this an error; callers that only
+/// want best-effort info can ignore it.
+pub fn resolved_package_entries(root: &Path) -> Result<Vec<ResolvedPackageInfo>, String> {
+    let resolved = resolve_internal(root, ResolveMode::NoFetch, HashMap::new())?;
+    let mut out = Vec::new();
+    for r in &resolved {
+        out.push(ResolvedPackageInfo {
+            name: r.name.clone(),
+            version: r.version.clone(),
+            dir: r.dir.clone(),
+            entry: dependency_entry(&r.dir, &r.manifest, &r.name)?,
+            source: r.source.clone(),
+        });
+    }
+    Ok(out)
 }
 
 pub fn read_lock(root: &Path) -> Result<Option<Lockfile>, String> {
@@ -810,9 +1860,12 @@ pub fn read_lock(root: &Path) -> Result<Option<Lockfile>, String> {
     Ok(Some(Lockfile::parse(&text)?))
 }
 
-/// Verify `pmd.lock` against a fresh resolution. Any difference —
-/// missing/extra package, version or path change, checksum mismatch —
-/// is an error naming the package.
+/// Verify `pmd.lock` against the current graph. Any difference —
+/// missing/extra package, version, path, or source change, checksum
+/// mismatch — is an error naming the package. Existing git/registry
+/// copies are never refreshed here (tampering is reported); a missing
+/// copy is re-fetched at exactly the locked commit/version and then
+/// checksum-verified against the lock.
 pub fn verify_lock(root: &Path) -> Result<Lockfile, String> {
     let locked = read_lock(root)?.ok_or_else(|| {
         format!(
@@ -820,7 +1873,15 @@ pub fn verify_lock(root: &Path) -> Result<Lockfile, String> {
             root.display()
         )
     })?;
-    let fresh = resolve_project(root)?;
+    let root_abs =
+        fs::canonicalize(root).map_err(|e| format!("project directory {}: {e}", root.display()))?;
+    let hints: HashMap<String, LockedPackage> = locked
+        .packages
+        .iter()
+        .map(|p| (p.name.clone(), p.clone()))
+        .collect();
+    let resolved = resolve_internal(root, ResolveMode::FetchMissing, hints)?;
+    let fresh = lockfile_of(&root_abs, &resolved);
     let fresh_by_name: HashMap<&str, &LockedPackage> = fresh
         .packages
         .iter()
@@ -844,11 +1905,17 @@ pub fn verify_lock(root: &Path) -> Result<Lockfile, String> {
                         pkg.name, pkg.path, pkg.checksum, now.checksum
                     ));
                 }
-                if now.version != pkg.version || now.path != pkg.path {
+                if now.version != pkg.version || now.path != pkg.path || now.source != pkg.source {
                     return Err(format!(
-                        "pmd.lock is out of date for dependency {:?}: locked {} at {}, \
-                         now {} at {} (run `pmd install` to update the lockfile)",
-                        pkg.name, pkg.version, pkg.path, now.version, now.path
+                        "pmd.lock is out of date for dependency {:?}: locked {} from {} at {}, \
+                         now {} from {} at {} (run `pmd install` to update the lockfile)",
+                        pkg.name,
+                        pkg.version,
+                        pkg.source,
+                        pkg.path,
+                        now.version,
+                        now.source,
+                        now.path
                     ));
                 }
             }
@@ -866,14 +1933,17 @@ pub fn verify_lock(root: &Path) -> Result<Lockfile, String> {
     Ok(locked)
 }
 
-/// `pmd install`: resolve and write `pmd.lock`. With `locked`, verify
-/// the existing lockfile and write nothing. Local-path dependencies
-/// need no downloading, so install is resolve + lock + verify.
+/// `pmd install`: resolve (fetching/refreshing git and registry
+/// copies under `.pmd/packages/`) and write `pmd.lock`. With
+/// `locked`, verify the existing lockfile and write nothing.
 pub fn install_project(root: &Path, locked: bool) -> Result<Lockfile, String> {
     if locked {
         return verify_lock(root);
     }
-    let lock = resolve_project(root)?;
+    let root_abs =
+        fs::canonicalize(root).map_err(|e| format!("project directory {}: {e}", root.display()))?;
+    let resolved = resolve_internal(root, ResolveMode::Install, HashMap::new())?;
+    let lock = lockfile_of(&root_abs, &resolved);
     let path = root.join("pmd.lock");
     fs::write(&path, lock.render()).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     Ok(lock)
@@ -1056,7 +2126,8 @@ pub fn expand_imports(source: &str, root: &Path) -> Result<String, String> {
     if !has_imports(source) {
         return Ok(source.to_string());
     }
-    if read_lock(root)?.is_some() {
+    let locked = read_lock(root)?;
+    if locked.is_some() {
         verify_lock(root)?;
     }
     let root_abs =
@@ -1072,10 +2143,19 @@ pub fn expand_imports(source: &str, root: &Path) -> Result<String, String> {
         .iter()
         .map(|d| d.name.clone())
         .collect();
-    let resolved: HashMap<String, Resolved> = resolve_internal(root)?
-        .into_iter()
-        .map(|r| (r.name.clone(), r))
-        .collect();
+    let hints: HashMap<String, LockedPackage> = locked
+        .map(|lock| {
+            lock.packages
+                .into_iter()
+                .map(|p| (p.name.clone(), p))
+                .collect()
+        })
+        .unwrap_or_default();
+    let resolved: HashMap<String, Resolved> =
+        resolve_internal(root, ResolveMode::FetchMissing, hints)?
+            .into_iter()
+            .map(|r| (r.name.clone(), r))
+            .collect();
     let mut expander = Expander {
         resolved,
         included: HashSet::new(),

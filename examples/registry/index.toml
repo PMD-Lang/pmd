@@ -1,0 +1,10 @@
+# Pmd registry index. One [[package]] per published version;
+# payloads live under packages/<name>/<version>. Published
+# versions are immutable: `pmd publish` refuses to replace one.
+version = 1
+
+[[package]]
+name = "strlib"
+version = "0.1.0"
+checksum = "sha256:b572dd12b1604f637e8752b3d10ed44eba31f0a534c6b9bfb052829023844bd4"
+path = "packages/strlib/0.1.0"

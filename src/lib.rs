@@ -24,9 +24,16 @@
 //! with captures, module globals/constants, structured `result_i64`
 //! error handling with `result_try` propagation, and capability-gated
 //! C-ABI FFI (`ffi` capability); the HTTP runtime gains keep-alive,
-//! custom handler headers, chunked bodies, and gzip. See SPEC.md.
+//! custom handler headers, chunked bodies, and gzip. Phase 8 grows
+//! the ecosystem without new opcodes (AOT coverage stays 112/112):
+//! a package registry (index + immutable published versions) and git
+//! dependencies beside path dependencies (see `pkg`), MCP resources
+//! and prompts (see `mcp`), LSP completion/hover/definition (see
+//! `lsp`), and an interactive frame debugger/tracer (see `debug`).
+//! See SPEC.md.
 
 pub mod aot;
+pub mod debug;
 #[path = "fmt.rs"]
 pub mod formatter;
 pub mod http;
@@ -2567,6 +2574,41 @@ pub enum Value {
 }
 
 impl Value {
+    /// Short human-readable form for the debugger (truncated).
+    pub fn describe(&self) -> String {
+        fn trunc(mut s: String, max: usize) -> String {
+            if s.chars().count() > max {
+                s = s.chars().take(max).collect();
+                s.push_str("...");
+            }
+            s
+        }
+        match self {
+            Value::F64(x) => format!("{x} (f64)"),
+            Value::I64(x) => format!("{x} (i64)"),
+            Value::Bool(x) => format!("{x} (bool)"),
+            Value::Str(x) => trunc(format!("{x:?} (str)"), 120),
+            Value::Bytes(b) => format!("<{} bytes> (bytes)", b.len()),
+            Value::VecF64(v) => trunc(format!("{v:?} (vec_f64, len {})", v.len()), 120),
+            Value::VecBool(v) => trunc(format!("{v:?} (vec_bool, len {})", v.len()), 120),
+            Value::ArrI64(v) => trunc(format!("{v:?} (arr_i64, len {})", v.len()), 120),
+            Value::ArrF64(v) => trunc(format!("{v:?} (arr_f64, len {})", v.len()), 120),
+            Value::Json(j) => trunc(
+                format!(
+                    "{} (json)",
+                    stringify_json(j).unwrap_or_else(|_| "<unprintable>".to_string())
+                ),
+                120,
+            ),
+            Value::Args(list) => format!("<{} argument(s)> (args)", list.len()),
+            Value::Closure { func, captures } => {
+                format!("<closure fn#{func}, {} capture(s)>", captures.len())
+            }
+            Value::ResultI64(Ok(x)) => format!("Ok({x}) (result_i64)"),
+            Value::ResultI64(Err(m)) => trunc(format!("Err({m:?}) (result_i64)"), 120),
+        }
+    }
+
     pub fn lane(&self) -> Lane {
         match self {
             Value::F64(_) => Lane::F64,
@@ -3820,6 +3862,44 @@ fn check_size(len: usize, pc: usize, what: &str) -> Result<(), String> {
     }
 }
 
+/// What a debug hook asks the interpreter to do after a frame event.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DebugAction {
+    Continue,
+    /// Abort execution (the debugger's `quit`); `run_with_debug_hook`
+    /// then returns `Err(DEBUG_QUIT)`.
+    Quit,
+}
+
+/// Error string returned when a debug hook quits.
+pub const DEBUG_QUIT: &str = "debugger quit";
+
+/// A per-frame debug hook (see `run_with_debug_hook`).
+pub type DebugHook = Box<dyn FnMut(&DebugEvent) -> DebugAction + Send>;
+
+/// One frame about to execute, handed to a debug hook (Phase 8).
+/// Slots are the current segment's SSA values (`slots[i]` is frame
+/// `segment_start + i`, `None` until computed).
+pub struct DebugEvent<'a> {
+    pub prog: &'a Program,
+    /// Frame index about to execute.
+    pub pc: usize,
+    pub frame: Frame,
+    /// Enclosing function name, or `"main"`.
+    pub function: &'a str,
+    pub depth: u32,
+    pub segment_start: usize,
+    pub segment_end: usize,
+    pub slots: &'a [Option<Value>],
+    pub args: &'a [Value],
+    pub captures: &'a [Value],
+    pub globals: &'a [Value],
+    /// Lines printed so far (print ops append here).
+    pub output_lines: &'a [String],
+    /// Segment names from main down to the current segment.
+    pub call_stack: &'a [String],
+}
+
 struct Executor<'a> {
     prog: &'a Program,
     out: RunOutput,
@@ -3830,6 +3910,10 @@ struct Executor<'a> {
     rng_state: u64,
     /// Module globals, initialized fresh per run / host call.
     globals: Vec<Value>,
+    /// Optional per-frame debug hook (Phase 8); `None` in normal runs.
+    debug_hook: Option<DebugHook>,
+    /// Segment names for the debugger's `where`.
+    call_stack: Vec<String>,
 }
 
 impl<'a> Executor<'a> {
@@ -3843,9 +3927,18 @@ impl<'a> Executor<'a> {
         z ^ (z >> 31)
     }
 
-    /// Execute one segment (main or a function body). Returns the
-    /// function's return value, or None if execution fell off the end
-    /// (only valid for main; a call turns that into an error).
+    fn segment_name(&self, start: usize) -> String {
+        if start >= self.prog.main_entry {
+            return "main".to_string();
+        }
+        self.prog
+            .functions
+            .iter()
+            .find(|f| f.entry as usize == start)
+            .map(|f| self.prog.function_name(f).to_string())
+            .unwrap_or_else(|| "<fn>".to_string())
+    }
+
     fn exec_segment(
         &mut self,
         start: usize,
@@ -3854,7 +3947,26 @@ impl<'a> Executor<'a> {
         captures: &[Value],
         depth: u32,
     ) -> Result<Option<Value>, String> {
+        let name = self.segment_name(start);
+        self.call_stack.push(name);
+        let result = self.exec_segment_inner(start, end, args, captures, depth);
+        self.call_stack.pop();
+        result
+    }
+
+    /// Execute one segment (main or a function body). Returns the
+    /// function's return value, or None if execution fell off the end
+    /// (only valid for main; a call turns that into an error).
+    fn exec_segment_inner(
+        &mut self,
+        start: usize,
+        end: usize,
+        args: &[Value],
+        captures: &[Value],
+        depth: u32,
+    ) -> Result<Option<Value>, String> {
         let prog = self.prog;
+        let segment_name = self.segment_name(start);
         let mut slots: Vec<Option<Value>> = vec![None; end - start];
         let mut loops: Vec<LoopState> = Vec::new();
         let mut pc = start;
@@ -3865,6 +3977,29 @@ impl<'a> Executor<'a> {
                 return Err("step limit exceeded".into());
             }
             let f = prog.frames[pc];
+            if self.debug_hook.is_some() {
+                let mut hook = self.debug_hook.take().unwrap();
+                let event = DebugEvent {
+                    prog,
+                    pc,
+                    frame: f,
+                    function: &segment_name,
+                    depth,
+                    segment_start: start,
+                    segment_end: end,
+                    slots: &slots,
+                    args,
+                    captures,
+                    globals: &self.globals,
+                    output_lines: &self.out.lines,
+                    call_stack: &self.call_stack,
+                };
+                let action = hook(&event);
+                self.debug_hook = Some(hook);
+                if action == DebugAction::Quit {
+                    return Err(DEBUG_QUIT.to_string());
+                }
+            }
             let mut next = pc + 1;
             let value: Value = match f.op {
                 Op::ConstF64 => Value::F64(f64::from_bits(prog.consts[f.imm as usize])),
@@ -4960,6 +5095,39 @@ pub fn run(prog: &Program) -> Result<RunOutput, String> {
                     calls: 0,
                     rng_state: 0,
                     globals: prog.global_inits(),
+                    debug_hook: None,
+                    call_stack: Vec::new(),
+                };
+                exec.exec_segment(prog.main_entry, prog.frames.len(), &[], &[], 0)?;
+                Ok(exec.out)
+            })
+            .map_err(|e| format!("cannot spawn interpreter thread: {e}"))?;
+        handle
+            .join()
+            .map_err(|_| "interpreter thread panicked".to_string())?
+    })
+}
+
+/// Like `run`, but `hook` is called before every frame executes
+/// (Phase 8 debugger/tracer). Returning `DebugAction::Quit` aborts
+/// with `Err(DEBUG_QUIT)`. The hook may block (interactive input);
+/// program output accumulates in the event's `output_lines`.
+pub fn run_with_debug_hook(prog: &Program, hook: DebugHook) -> Result<RunOutput, String> {
+    verify(prog)?;
+    std::thread::scope(|scope| {
+        let handle = std::thread::Builder::new()
+            .name("pmd-debugger".to_string())
+            .stack_size(256 * 1024 * 1024)
+            .spawn_scoped(scope, move || {
+                let mut exec = Executor {
+                    prog,
+                    out: RunOutput::default(),
+                    steps: 0,
+                    calls: 0,
+                    rng_state: 0,
+                    globals: prog.global_inits(),
+                    debug_hook: Some(hook),
+                    call_stack: Vec::new(),
                 };
                 exec.exec_segment(prog.main_entry, prog.frames.len(), &[], &[], 0)?;
                 Ok(exec.out)
@@ -5029,6 +5197,8 @@ pub fn call_function(
                     calls: 0,
                     rng_state: 0,
                     globals: prog.global_inits(),
+                    debug_hook: None,
+                    call_stack: Vec::new(),
                 };
                 let value = exec
                     .exec_segment(entry, entry + len, args, &[], 0)?

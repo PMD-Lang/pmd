@@ -1,0 +1,15 @@
+# strlib: published into examples/registry with
+# `pmd publish --registry examples/registry` (see examples/registry/README.md).
+
+fn hello_name(str) -> str {
+  %name = param 0
+  %prefix = const_str "hello, "
+  %msg = str_concat %prefix %name
+  %r = return %msg
+}
+fn double_i(i64) -> i64 {
+  %x = param 0
+  %two = const_i64 2
+  %out = mul_i %x %two
+  %r = return %out
+}

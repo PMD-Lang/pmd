@@ -1,4 +1,4 @@
-# Pmd Clean-Room Specification — Phase 7
+# Pmd Clean-Room Specification — Phase 8
 
 This is an original design created for the Pmd clean-room rewrite.
 The binary layout, opcode numbering, assembler syntax, and implementation
@@ -310,7 +310,7 @@ per function/main. String literals support `\n \r \t \\ \" \0 \xNN
 `loop %count { ... }` with `%i = loop_index` inside. Labels:
 `label name:` plus `%d = jump_if_false %cond name` (forward only).
 `pmd decompile` output is re-assemblable. A top-level `use <package>`
-line imports a local-path dependency (§12); it is expanded before
+line imports a package dependency (§12); it is expanded before
 assembly and is not part of the binary format.
 
 ## 9. AOT native compilation (Phase 3 core, Phase 6 full coverage, Phase 7 language completion)
@@ -613,20 +613,23 @@ program is served static-only. `examples/web_server/` is the same
 project, checked into the repo and exercised by the test suite over
 real TCP on an ephemeral port.
 
-## 11. MCP server (Phase 5)
+## 11. MCP server (Phase 5 tools, Phase 8 resources/prompts)
 
 `pmd mcp` serves the Model Context Protocol over stdio: JSON-RPC 2.0,
 one message per line, no external dependencies. Methods:
 `initialize` (known protocol versions `2024-11-05`, `2025-03-26`,
 `2025-06-18` are echoed; anything else is answered with `2025-06-18`;
-the reply carries the `tools` capability and `serverInfo`
-`pmd` + toolchain version), `notifications/initialized` and other
-notifications (no response), `ping` (empty result), `tools/list`,
-and `tools/call`. Protocol failures are JSON-RPC errors with the
-standard codes (`-32700` parse error, `-32600` invalid request,
-`-32601` method not found, `-32602` unknown tool); tool failures are
-results with `isError: true`, per MCP convention. Batch arrays are
-handled element-wise.
+the reply carries `tools` / `resources` / `prompts` capabilities and
+`serverInfo` `pmd` + toolchain version), `notifications/initialized`
+and other notifications (no response), `ping` (empty result),
+`tools/list`, `tools/call`, `resources/list`, `resources/read`,
+`resources/templates/list`, `prompts/list`, and `prompts/get`.
+Protocol failures are JSON-RPC errors with the standard codes
+(`-32700` parse error, `-32600` invalid request, `-32601` method not
+found, `-32602` unknown tool/prompt or missing prompt argument,
+`-32002` resource not found); tool failures are results with
+`isError: true`, per MCP convention. Batch arrays are handled
+element-wise.
 
 Tools — each takes exactly one of `source` (`.pds` text) or `path`
 (`.pds`/`.pd` file; package imports resolve against the nearest
@@ -641,63 +644,131 @@ Tools — each takes exactly one of `source` (`.pds` text) or `path`
 - `inspect` — counts, call limits, capabilities, function table.
 - `fmt` — format `source` (§13); formatted text + whether it changed.
 
+Resources (Phase 8) are bundled, read-only documents so a client can
+ground itself before writing `.pds` source; `resources/read` never
+reads arbitrary files from disk:
+
+- `pmd://spec` — this specification (SPEC.md, embedded).
+- `pmd://readme` — README.md (English + Vietnamese, embedded).
+- `pmd://opcodes` — the opcode table generated from the toolchain
+  (byte code, name, required capability for all 112 opcodes).
+- `pmd://examples/{hello,functions,closures,strings,arrays,json,
+  stdlib,loop}` — bundled example programs (also advertised as the
+  `pmd://examples/{name}` resource template).
+
+Prompts (Phase 8): `write-program` (required `task`, optional
+`capabilities`), `review-program` (`source`), `explain-program`
+(`source`), and `fix-program` (`source` + `error`). Each returns one
+user message that points the model at the spec/opcode/example
+resources and at the `check`/`run` tools for verification. Missing
+required arguments and unknown prompts are `-32602` errors.
+
 Security note: a stdio MCP server runs with the user's privileges and
-the `run` tool executes the program it is given, including any file
-I/O its capability declarations allow. Connect only trusted local
-clients, as with any local MCP server. There is no HTTP/SSE transport,
-no resources/prompts, and no sampling in this phase.
+the `run` tool executes the program it is given, including any
+file I/O its capability declarations allow. Connect only trusted
+local clients, as with any local MCP server. There is no HTTP/SSE
+transport and no sampling in this phase.
 
-## 12. Package manager (Phase 5)
+## 12. Package manager (Phase 5 path deps, Phase 8 registry + git)
 
-Local-path dependencies only; there is no network registry in this
-phase. A project declares them in `pmd.toml` (the same manifest the
-web and Lambda tooling read; each tool reads its own keys/sections):
+Dependencies are declared in `pmd.toml` (the same manifest the web
+and Lambda tooling read; each tool reads its own keys/sections) and
+come from three sources:
 
 ```toml
 name = "app"
 version = "0.1.0"
 entry = "src/main.pds"
+registry = "../registry"          # default registry directory
 
 [dependencies]
-mathlib = { path = "../mathlib" }
+mathlib = { path = "../mathlib" }                     # local path
+strlib  = { version = "0.1.0" }                       # registry, exact pin
+gitlib  = { git = "file:///srv/gitlib.git", rev = "main" }
 # flat form: mathlib = "../mathlib"
-# exact version pin: mathlib = { path = "../mathlib", version = "0.2.0" }
+# exact version pins also check path/git deps:
+#   mathlib = { path = "../mathlib", version = "0.2.0" }
+# a registry dep may override the location:
+#   strlib = { version = "0.1.0", registry = "../other-registry" }
 ```
 
-- `pmd resolve [dir]` and `pmd install [dir]` walk the graph
-  (transitive path dependencies included), detect cycles and
-  same-name/different-path conflicts, check exact version pins, and
-  write `pmd.lock`: per package its name, version (from its own
-  manifest, `0.0.0` when undeclared), path relative to the project
-  root, `source = "path+..."`, and a `sha256:` checksum over its
-  files (every regular file, sorted by relative path, except `.git/`,
-  `target/`, symlinks, and `pmd.lock` itself; SHA-256 is implemented
-  in-tree). Local paths need no downloading, so install is
-  resolve + lock + verify.
-- `pmd install [dir] --locked` verifies the existing lockfile against
-  a fresh resolution and writes nothing: a missing dependency, a
-  version/path change, or a checksum mismatch is an error naming the
-  package. When `pmd.lock` exists, `pmd check`/`run`/`build`/`serve`
-  of a program with imports verify it the same way before assembling;
-  without a lockfile the graph resolves in memory.
+- **Registry format**: a plain directory (disk, file share, or a git
+  checkout) with `index.toml` at its root — `version = 1` plus one
+  `[[package]]` entry per published version carrying `name`,
+  `version`, `checksum` (`sha256:<hex>` over the payload, same
+  algorithm as the lockfile), and `path` (payload directory relative
+  to the registry root, conventionally `packages/<name>/<version>`).
+  `pmd publish [dir] --registry <dir>` copies a package (manifest
+  name+version required) into that layout and updates the index;
+  published versions are immutable — re-publishing different contents
+  under the same name+version is an error, identical contents is
+  idempotent. Registry dependencies must pin an exact version (no
+  ranges); the registry location resolves from the dependency's
+  `registry` key, else the declaring manifest's `registry`, else the
+  project root's, else `$PMD_REGISTRY`. Before use, the payload's
+  checksum is verified against the index, and index paths that
+  escape the registry root (absolute, `..`, escaping symlinks) are
+  rejected.
+- **Git dependencies** are cloned/fetched with the system `git` CLI
+  (no git library is linked). `rev` may be a branch, tag, or commit;
+  without it the remote HEAD at install time is used. URLs may be
+  `file://`, `https://`, `http://`, `ssh://`, `git://`, scp-like
+  `git@host:path`, or a local path; URLs starting with `-` and the
+  `ext::` command transport are rejected, and git never prompts for
+  credentials (`GIT_TERMINAL_PROMPT=0`).
+- **Materialization**: git checkouts and registry payloads live
+  under `<project>/.pmd/packages/<name>` (a managed cache — do not
+  edit it; a `.pmd-source` marker records kind/url/commit or
+  name/version/checksum). Path dependencies are used in place.
+  Package copies reject symlinks and special files and skip `.git/`,
+  `target/`, the root `.pmd/` cache, `pmd.lock`, and `.pmd-source`.
+- `pmd install [dir]` resolves the graph (transitive deps included,
+  cycles and same-name/different-source conflicts detected), fetches
+  or refreshes git/registry copies, and writes `pmd.lock`: per
+  package its name, version (from its own manifest, `0.0.0` when
+  undeclared), path relative to the project root, `source`
+  (`path+<rel>`, `git+<url>#<resolved commit>`, or
+  `registry+<name>@<version>`), and a `sha256:` checksum over its
+  files (every regular file, sorted by relative path, except
+  `.git/`, `target/`, the root `.pmd/`, symlinks, `pmd.lock`, and
+  `.pmd-source`; SHA-256 is implemented in-tree). `pmd resolve` is
+  the same resolution without the refresh guarantee for existing
+  copies.
+- `pmd install [dir] --locked` verifies the existing lockfile and
+  writes nothing: existing git/registry copies are never refreshed
+  (a tampered `.pmd/` copy, a changed path dependency, or a registry
+  index checksum that no longer matches the lock is an error naming
+  the package), while a missing copy is re-fetched at exactly the
+  locked commit/version and then checksum-verified. When `pmd.lock`
+  exists, `pmd check`/`run`/`build`/`serve` of a program with imports
+  verify it the same way before assembling; without a lockfile the
+  graph resolves in memory (fetching missing git/registry copies).
 - Programs import with a top-level `use <package>` line. The
   dependency's entry (manifest `entry`, else `src/lib.pds`, `lib.pds`,
-  `src/main.pds`, `main.pds`) is included textually above the
-  importing program, transitively, each package once. A library entry
-  may contain comments, `cap`/`limit`/`arena`/`use` directives, and
-  `fn` definitions — no main code (checked, with a clear error). A
-  package may only `use` packages it declares. Function names share
-  one namespace, so two packages defining the same function is the
-  assembler's duplicate-function error. Dependency names must be
-  import identifiers (`[A-Za-z_][A-Za-z0-9_]*`); the manifest key is
-  the import name and may alias a differently-named directory.
-- `examples/packages/` is a checked-in example (`app` → `mathlib` →
-  `base`, with its `pmd.lock` verified by the test suite).
+  `src/main.pds`, `main.pds`) must stay inside the package directory
+  (traversal/escaping symlinks rejected) and is included textually
+  above the importing program, transitively, each package once. A
+  library entry may contain comments, `cap`/`limit`/`arena`/`use`
+  directives, and `fn` definitions — no main code (checked, with a
+  clear error). A package may only `use` packages it declares.
+  Function names share one namespace, so two packages defining the
+  same function is the assembler's duplicate-function error.
+  Dependency names must be import identifiers
+  (`[A-Za-z_][A-Za-z0-9_]*`); the manifest key is the import name and
+  may alias a differently-named directory/repository. Registry/git
+  packages should declare registry/git dependencies of their own (a
+  relative path dependency only makes sense inside the same payload
+  or repository).
+- Examples: `examples/packages/` (`app` → `mathlib` → `base`
+  local-path dependencies with a checked-in `pmd.lock`, plus
+  `registry-app` → `strlib`) and `examples/registry/` (the registry
+  directory `strlib 0.1.0` was published into).
 
-Not in this phase: a registry, version ranges (exact pins only),
-workspaces, publishing, or per-package namespacing of functions.
+Not in this phase: version ranges (exact pins only), a hosted
+registry service or registry authentication, workspaces, or
+per-package namespacing of functions.
 
-## 13. Formatter and LSP (Phase 5)
+## 13. Formatter and LSP (Phase 5, Phase 8 completion/hover/definition)
 
 `pmd fmt [file...] [--check]` formats `.pds` source in place (stdin →
 stdout with no file). The formatter is purely lexical — string
@@ -711,15 +782,37 @@ braces are an error, and `--check` reports without writing (nonzero
 exit when anything is unformatted). Every checked-in example is
 fmt-clean and the test suite enforces it.
 
-`pmd lsp` is a minimal Language Server Protocol server over stdio
-(`Content-Length`-framed JSON-RPC): `initialize` (full document sync
-+ document formatting capabilities), `textDocument/didOpen` /
-`didChange` / `didClose` with `publishDiagnostics` from
-assemble/verify (line taken from the assembler's `line N:` prefix
-when present), `textDocument/formatting` (one full-document edit),
-and the `shutdown`/`exit` lifecycle. Completion, hover,
-go-to-definition, rename, incremental sync, and workspace symbols
-are roadmap, not implemented; unknown requests get method-not-found.
+`pmd lsp` is a Language Server Protocol server over stdio
+(`Content-Length`-framed JSON-RPC; positions are UTF-16 code units):
+`initialize` (full document sync + formatting + completion + hover +
+definition capabilities), `textDocument/didOpen` / `didChange` /
+`didClose` with `publishDiagnostics` from assemble/verify (line taken
+from the assembler's `line N:` prefix when present; `use` imports
+resolve against the nearest `pmd.toml`), `textDocument/formatting`
+(one full-document edit), and the `shutdown`/`exit` lifecycle.
+
+Phase 8 adds, over the same document tracking:
+
+- `textDocument/completion` — keywords, capability names, type
+  lanes, all 112 opcodes (detail: byte code, short doc, required
+  capability), functions/globals/constants/labels/`%slots` defined in
+  the document, and functions from `use`d packages (detail names the
+  package). Package info is resolved through the project manifest
+  once per project root per server session and never fetches:
+  git/registry packages must already be installed (`pmd install`),
+  and the server should be restarted after dependencies change.
+- `textDocument/hover` — function signatures (document or package,
+  with provenance), opcode docs (byte code + required capability),
+  slot/global/constant/label definitions, and keyword/capability/
+  lane docs; `null` where nothing is known.
+- `textDocument/definition` — function definitions in the document
+  or in a package entry file, slot definitions (nearest at or before
+  the cursor), global/constant/label definitions, and `use
+  <package>` jumps to the package entry file.
+
+Rename, references, incremental sync, workspace symbols, and
+signature help are roadmap, not implemented; unknown requests get
+method-not-found.
 
 ## 14. Lambda runtime (Phase 5)
 
@@ -771,21 +864,57 @@ and the platform deadline. The runtime is verified against a mock
 Runtime API in the test suite (and a Python mock during development);
 it has not been deployed to real AWS in this environment.
 
-## 15. Overall status and roadmap
+## 15. Debugger and tracer (Phase 8)
 
-Phase 7 completes HTTP and the language core: format v1.2, 112
-opcodes, verifier, assembler, interpreter, AOT native codegen for
-**all 112 opcodes on x86_64 and AArch64** (60 inline + 52 via an
-embedded native runtime; static ELFs, dynamic only for FFI
+`pmd debug <file.pds|.pd>` runs the program in the interpreter with
+a per-frame hook and pauses before the first main frame, reading
+commands from stdin one per line — sessions are scriptable
+(`printf 'break fn fact\ncontinue\nslots\nquit\n' | pmd debug
+prog.pds`). `pmd trace <file>` prints every frame as it executes and
+never pauses. Program output is flushed as it is produced; both end
+with a status line (`Program finished.` / `Trace finished.` /
+`Debugger quit.` / `Program error: ...`, the last also exiting
+nonzero).
+
+Commands: `help`; `break <frame>`, `break fn <name>`, `break main`
+(breakpoints hit on every loop iteration / recursive entry);
+`breakpoints`; `delete <frame|name>`; `clear`; `step` (one frame,
+into calls); `next` (next frame at this call depth); `finish` (run
+until the current function returns); `continue`; `slots` (computed
+SSA slots of the current segment with values); `print %<frame>`;
+`globals`; `where` (call stack of segment names, plus args/captures);
+`frame`; `trace on|off` (print frames while running); `quit`. An
+empty line repeats the last step/next/continue; end of stdin means
+"continue to completion" with no more pauses, so piped scripts are
+safe. Values print in a short truncated form (lane included).
+
+Frames are the unit, exactly as in `pmd inspect` / `pmd decompile`
+output: there is no source-line mapping, no restart, no reverse
+execution, and no attaching to a running process or to AOT binaries
+(the debugger is interpreter-only). The hook itself is public API:
+`run_with_debug_hook` calls it before every frame with the pc,
+frame, enclosing function, depth, segment slots, args/captures,
+globals, output so far, and call stack; returning
+`DebugAction::Quit` aborts with `Err(DEBUG_QUIT)`. Normal `run` pays
+only an `Option` check per frame.
+
+## 16. Overall status and roadmap
+
+Phase 8 completes the ecosystem around the Phase 7 language core:
+format v1.2, 112 opcodes (no new opcodes in Phase 8, so AOT coverage
+stays **all 112 opcodes on x86_64 and AArch64** — 60 inline + 52 via
+an embedded native runtime; static ELFs, dynamic only for FFI
 programs), closures with captures, module globals/constants,
 `result_i64` with `result_try`, capability-gated C-ABI FFI, Pmd Web
 (HTTP/1.1 keep-alive, custom handler headers, chunked bodies both
-ways, gzip; TLS via reverse proxy), MCP server, local-path package
-manager with checksum lockfile, formatter + minimal LSP, and a
-Lambda custom runtime. Toolchain version 0.7.0; no external
-dependencies (the embedded runtime blobs are built from
-`runtime/pmd_rt.rs` with rustc and committed; building Pmd itself
-needs only cargo).
+ways, gzip; TLS via reverse proxy), MCP server with tools +
+resources + prompts, a package manager with path/registry/git
+dependencies and a checksum lockfile, formatter + LSP with
+diagnostics/formatting/completion/hover/definition, a frame
+debugger/tracer, and a Lambda custom runtime. Toolchain version
+0.8.0; no external crates (git dependencies use the system git CLI;
+the embedded runtime blobs are built from `runtime/pmd_rt.rs` with
+rustc and committed; building Pmd itself needs only cargo).
 
 Honest limits: closures have the fixed signature `fn(i64) -> i64`
 (captures themselves are fully typed); globals are i64/f64/bool/str
@@ -800,22 +929,23 @@ non-FFI AArch64 binaries run under qemu-aarch64 when present, not
 yet on physical ARM hardware). AOT vector codegen is scalar (no
 SIMD; measured slower than the interpreter on vector dataflow) and
 the AOT heap is a never-freeing 1 GiB bump allocator. Web serving,
-MCP, packages, and Lambda run on the interpreter/host runtime
-(their Pmd programs compile natively, the host loops are not
+MCP, packages, the debugger, and Lambda run on the interpreter/host
+runtime (their Pmd programs compile natively, the host loops are not
 AOT-compiled). HTTP has no built-in TLS (reverse-proxy samples
 provided), no HTTP/2/WebSockets/range requests, and handler bodies
-are UTF-8 text. Packages are local-path only with exact version
-pins and one shared function namespace; MCP is stdio-only with
-tools (no resources/prompts); LSP is diagnostics + formatting only;
-Lambda is JSON-text, 6 MiB, mock-verified only. There is no mutable
-aliasing (arrays/JSON are copy-on-write, captures are copies), and
-file access is capability-gated but not sandboxed to a directory.
-Pmd is a working language + toolchain core to build on, not yet a
-full replacement for a mature toolchain.
+are UTF-8 text. Packages pin exact versions only, registries are
+directories (no hosted service/auth), and functions share one
+namespace; MCP is stdio-only; the LSP has no rename/references/
+incremental sync and caches package info per session; the debugger
+is frame-level and interpreter-only; Lambda is JSON-text, 6 MiB,
+mock-verified only. There is no mutable aliasing (arrays/JSON are
+copy-on-write, captures are copies), and file access is
+capability-gated but not sandboxed to a directory. Pmd is a working
+language + toolchain core to build on, not yet a full replacement
+for a mature toolchain.
 
-Roadmap beyond Phase 7: generic closure/result signatures, SIMD
+Roadmap beyond Phase 8: generic closure/result signatures, SIMD
 vector codegen and a freeing allocator for AOT, AOT-compiled web
-serving, a package registry with version ranges, LSP
-completion/hover/definition, MCP resources/prompts and HTTP
-transport, Lambda streaming/binary payloads and real-AWS
-verification, HTTP/2 and WebSockets.
+serving, package version ranges and a hosted registry, LSP
+rename/references, MCP HTTP transport, Lambda streaming/binary
+payloads and real-AWS verification, HTTP/2 and WebSockets.

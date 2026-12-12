@@ -334,9 +334,16 @@ fn packages_errors_are_clear() {
     let err = load_program_file(&root.join("usebad/main.pds")).unwrap_err();
     assert!(err.contains("main code"), "{err}");
 
-    // Registry-style dependency (no path) is rejected with guidance.
-    let err = parse_manifest("[dependencies]\nfoo = { version = \"1.0\" }\n").unwrap_err();
-    assert!(err.contains("missing path"), "{err}");
+    // Phase 8: a version-only dependency is a registry dependency;
+    // resolving it without any registry configured is the error.
+    let manifest = parse_manifest("[dependencies]\nfoo = { version = \"1.0\" }\n").unwrap();
+    assert_eq!(manifest.dependencies.len(), 1);
+    write(
+        &root.join("regapp/pmd.toml"),
+        "name = \"regapp\"\n\n[dependencies]\nfoo = { version = \"1.0\" }\n",
+    );
+    let err = resolve_project(&root.join("regapp")).unwrap_err();
+    assert!(err.contains("no registry configured"), "{err}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -411,7 +418,7 @@ fn mcp_protocol_and_tools() {
     assert_eq!(get(get(result, "serverInfo"), "name").as_str(), Some("pmd"));
     assert_eq!(
         get(get(result, "serverInfo"), "version").as_str(),
-        Some("0.7.0")
+        Some("0.8.0")
     );
 
     // Notifications get no response.
@@ -506,8 +513,10 @@ fn mcp_protocol_and_tools() {
     // Unknown tool / method / malformed JSON: JSON-RPC errors.
     let resp = call(10, "nope", "{}");
     assert_eq!(get(get(&resp, "error"), "code"), &JsonValue::Num(-32602.0));
-    let resp =
-        json(&handle_message(r#"{"jsonrpc":"2.0","id":11,"method":"resources/list"}"#).unwrap());
+    // resources/list exists since Phase 8; sampling does not.
+    let resp = json(
+        &handle_message(r#"{"jsonrpc":"2.0","id":11,"method":"sampling/createMessage"}"#).unwrap(),
+    );
     assert_eq!(get(get(&resp, "error"), "code"), &JsonValue::Num(-32601.0));
     let resp = json(&handle_message("{not json").unwrap());
     assert_eq!(get(get(&resp, "error"), "code"), &JsonValue::Num(-32700.0));
@@ -612,9 +621,10 @@ fn lsp_diagnostics_formatting_lifecycle() {
         Some("cap stdio\n%x = const_i64 1\n%p = print_i %x\n")
     );
 
-    // Unknown request: method not found.
+    // Unknown request: method not found. (Hover exists since
+    // Phase 8; rename does not.)
     let (out, _) = server.handle(&json(
-        r#"{"jsonrpc":"2.0","id":3,"method":"textDocument/hover","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"textDocument/rename","params":{}}"#,
     ));
     assert_eq!(
         get(get(&out[0], "error"), "code"),
@@ -938,10 +948,10 @@ fn lambda_handler_validation() {
 }
 
 #[test]
-fn cli_version_is_phase7() {
+fn cli_version_is_phase8() {
     let out = Command::new(env!("CARGO_BIN_EXE_pmd"))
         .arg("--version")
         .output()
         .unwrap();
-    assert!(String::from_utf8_lossy(&out.stdout).contains("pmd 0.7.0"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("pmd 0.8.0"));
 }

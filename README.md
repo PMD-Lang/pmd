@@ -1,4 +1,4 @@
-# Pmd — Clean-Room Core (Phase 7)
+# Pmd — Clean-Room Core (Phase 8)
 
 A fixed-frame binary programming language for AI agents, designed and
 implemented from scratch.
@@ -30,15 +30,21 @@ cargo build --release
 ./target/release/pmd new --web myweb
 ./target/release/pmd serve myweb        # http://127.0.0.1:8080/
 
-# Packages (local-path dependencies + checksum lockfile)
+# Packages (path / registry / git dependencies + checksum lockfile)
 ./target/release/pmd install examples/packages/app
 ./target/release/pmd install examples/packages/app --locked
 ./target/release/pmd run examples/packages/app/src/main.pds
+./target/release/pmd install examples/packages/registry-app   # strlib from examples/registry
+./target/release/pmd run examples/packages/registry-app/src/main.pds
+# publish a package version into a registry directory:
+# ./target/release/pmd publish mylib --registry examples/registry
 
-# Formatter / LSP / MCP
+# Formatter / LSP / MCP / debugger
 ./target/release/pmd fmt examples/functions.pds --check
-./target/release/pmd lsp                # minimal LSP over stdio
-./target/release/pmd mcp                # MCP server over stdio
+./target/release/pmd lsp                # LSP over stdio (diagnostics, fmt, completion, hover, definition)
+./target/release/pmd mcp                # MCP server over stdio (tools, resources, prompts)
+./target/release/pmd debug examples/functions.pds   # frame debugger (stdin commands, scriptable)
+./target/release/pmd trace examples/functions.pds   # print every frame
 
 # AWS Lambda custom runtime
 ./target/release/pmd new --lambda myfn
@@ -55,10 +61,12 @@ against libc, Phase 7), `web_server/` (a full Pmd Web project:
 handler + static site), `tls-proxy/` (Nginx/Caddy/LiteSpeed TLS
 termination samples),
 `packages/` (`app` → `mathlib` → `base` local-path dependencies with
-a checked-in `pmd.lock`), and `lambda/` (bootstrap + handler for the
-AWS Lambda custom runtime).
+a checked-in `pmd.lock`, plus `registry-app` depending on `strlib`
+from the local registry), `registry/` (a Phase 8 registry directory:
+`index.toml` + published payloads), and `lambda/` (bootstrap +
+handler for the AWS Lambda custom runtime).
 
-## Status — Phase 7
+## Status — Phase 8
 
 Working today: original `.pd` binary format v1.2 (v1.0/v1.1 files
 still decode and run), 112 opcodes, verifier, assembler, interpreter,
@@ -123,20 +131,46 @@ vector dataflow, and CLI (`new`, `check`, `build`, `run`, `inspect`,
 - **MCP server**: `pmd mcp` speaks the Model Context Protocol over
   stdio (JSON-RPC 2.0, one message per line) with tools `check`,
   `run`, `inspect`, and `fmt` — each takes `source` (.pds text) or
-  `path`, and returns text plus structured content. Tool failures are
-  `isError` results; protocol failures are standard JSON-RPC errors.
-- **Package manager**: local-path dependencies declared in `pmd.toml`
-  `[dependencies]` (`mathlib = { path = "../mathlib" }`, flat form and
-  exact version pins also work), imported with `use mathlib`.
-  `pmd resolve` / `pmd install` write `pmd.lock` (name, version, path,
-  SHA-256 checksum per package, transitive deps included, cycles and
-  conflicts detected); `pmd install --locked` verifies checksums, and
+  `path`, and returns text plus structured content — plus Phase 8
+  **resources** (`pmd://spec`, `pmd://readme`, `pmd://opcodes`, and
+  `pmd://examples/*`, via `resources/list` / `resources/read` /
+  `resources/templates/list`) and **prompts** (`write-program`,
+  `review-program`, `explain-program`, `fix-program`). Tool failures
+  are `isError` results; protocol failures are standard JSON-RPC
+  errors (unknown resource: `-32002`).
+- **Package manager**: dependencies declared in `pmd.toml`
+  `[dependencies]` come from a local path
+  (`mathlib = { path = "../mathlib" }`), a **registry**
+  (`strlib = { version = "0.1.0" }` — exact pin, registry directory
+  from `registry = "..."` in the manifest or `$PMD_REGISTRY`), or
+  **git** (`gitlib = { git = "file:///srv/gitlib.git", rev = "main" }`,
+  cloned with the system git), imported with `use mathlib`. A
+  registry is a plain directory: `index.toml` (name/version/SHA-256
+  checksum/payload path per published version) plus payloads under
+  `packages/<name>/<version>/`; `pmd publish --registry <dir>`
+  publishes immutably. `pmd install` fetches git/registry packages
+  into `.pmd/packages/` (payload checksums verified against the
+  index, index/entry path traversal rejected) and writes `pmd.lock`
+  (name, version, path, source — `path+…`, `git+<url>#<commit>`,
+  `registry+<name>@<version>` — and checksum; transitive deps,
+  cycles, and conflicts handled). `pmd install --locked` verifies
+  checksums without refreshing (tampering is an error; a missing
+  copy is re-fetched at exactly the locked commit/version), and
   programs with imports verify an existing lockfile before running.
 - **Formatter + LSP**: `pmd fmt [file...] [--check]` is a lexical,
   idempotent formatter (comments and string literals preserved
-  byte-for-byte; every example is fmt-clean). `pmd lsp` is a minimal
-  LSP server over stdio: diagnostics from assemble/verify and
-  document formatting.
+  byte-for-byte; every example is fmt-clean). `pmd lsp` is an LSP
+  server over stdio: diagnostics from assemble/verify (package
+  imports resolved), document formatting, and Phase 8
+  **completion** (keywords, capabilities, lanes, all opcodes,
+  document and package functions, slots), **hover** (signatures,
+  opcode docs), and **definition** (document, package entry files,
+  slots, `use` lines).
+- **Debugger**: `pmd debug <file>` pauses before main and reads
+  scriptable stdin commands — `break <frame>` / `break fn <name>`,
+  `step`, `next`, `finish`, `continue`, `slots`, `print %N`,
+  `globals`, `where`, `quit` (EOF continues to completion);
+  `pmd trace <file>` prints every frame as it executes.
 - **Lambda runtime**: `pmd new --lambda` scaffolds `bootstrap` +
   `src/handler.pds` (`fn handle(event, context) -> str`, JSON text in
   and out); `pmd lambda-run` implements the Lambda Runtime API loop
@@ -150,28 +184,29 @@ callbacks, AOT-compiled web *serving* (handler programs compile
 natively like any program, but `pmd serve`, MCP, packages, and
 Lambda run on the interpreter/host runtime), SIMD vector codegen,
 built-in TLS (reverse-proxy samples provided), HTTP/2/WebSockets,
-binary handler bodies, a package registry or version ranges (local
-paths + exact pins only, one shared function namespace), MCP
-resources/prompts or HTTP transport, LSP completion/hover/
-definition, Lambda binary/streaming payloads. AArch64 binaries are
+binary handler bodies, package version ranges or a hosted registry
+service (registries are directories; exact pins only, one shared
+function namespace), MCP HTTP transport, LSP rename/references/
+incremental sync, a source-level debugger (frames are the unit; no
+restart or reverse execution), Lambda binary/streaming payloads. AArch64 binaries are
 executed under qemu-aarch64 in tests when available (FFI ones also
 need an AArch64 dynamic linker); they have not yet run on physical
 ARM hardware in this environment. File access is capability-gated
-but not sandboxed to a directory. See `SPEC.md`. Phase 7 is a
+but not sandboxed to a directory. See `SPEC.md`. Phase 8 is a
 complete language + toolchain core to build on, not yet a full
 replacement for a mature toolchain.
 
 ## Roadmap
 
-Beyond Phase 7: generic closure/result signatures, SIMD vector
-codegen and a freeing allocator for AOT, a package registry with
-version ranges, LSP completion/hover/definition, MCP
-resources/prompts and HTTP transport, Lambda streaming/binary
-payloads and real-AWS verification, HTTP/2 and WebSockets.
+Beyond Phase 8: generic closure/result signatures, SIMD vector
+codegen and a freeing allocator for AOT, package version ranges and
+a hosted registry, LSP rename/references, MCP HTTP transport,
+Lambda streaming/binary payloads and real-AWS verification,
+HTTP/2 and WebSockets.
 
 ---
 
-# Pmd — Lõi Clean-Room (Giai đoạn 7)
+# Pmd — Lõi Clean-Room (Giai đoạn 8)
 
 Ngôn ngữ lập trình nhị phân frame cố định cho AI agent, được thiết kế và
 viết mới hoàn toàn từ đầu.
@@ -201,15 +236,21 @@ cargo build --release
 ./target/release/pmd new --web myweb
 ./target/release/pmd serve myweb        # http://127.0.0.1:8080/
 
-# Package (dependency đường dẫn local + lockfile checksum)
+# Package (dependency path / registry / git + lockfile checksum)
 ./target/release/pmd install examples/packages/app
 ./target/release/pmd install examples/packages/app --locked
 ./target/release/pmd run examples/packages/app/src/main.pds
+./target/release/pmd install examples/packages/registry-app   # strlib từ examples/registry
+./target/release/pmd run examples/packages/registry-app/src/main.pds
+# publish một version package vào thư mục registry:
+# ./target/release/pmd publish mylib --registry examples/registry
 
-# Formatter / LSP / MCP
+# Formatter / LSP / MCP / debugger
 ./target/release/pmd fmt examples/functions.pds --check
-./target/release/pmd lsp                # LSP tối thiểu qua stdio
-./target/release/pmd mcp                # MCP server qua stdio
+./target/release/pmd lsp                # LSP qua stdio (diagnostics, fmt, completion, hover, definition)
+./target/release/pmd mcp                # MCP server qua stdio (tools, resources, prompts)
+./target/release/pmd debug examples/functions.pds   # debugger theo frame (lệnh stdin, script được)
+./target/release/pmd trace examples/functions.pds   # in mọi frame khi chạy
 
 # AWS Lambda custom runtime
 ./target/release/pmd new --lambda myfn
@@ -225,10 +266,12 @@ xác định + thời gian), `file_io` (đọc/ghi file theo capability),
 libc, giai đoạn 7), `web_server/` (project Pmd Web đầy đủ: handler +
 trang tĩnh), `tls-proxy/` (mẫu Nginx/Caddy/LiteSpeed kết thúc TLS),
 `packages/` (dependency local `app` → `mathlib` → `base` kèm
-`pmd.lock` đã commit), và `lambda/` (bootstrap + handler cho AWS
-Lambda custom runtime).
+`pmd.lock` đã commit, và `registry-app` phụ thuộc `strlib` từ
+registry local), `registry/` (thư mục registry giai đoạn 8:
+`index.toml` + payload đã publish), và `lambda/` (bootstrap +
+handler cho AWS Lambda custom runtime).
 
-## Trạng thái — Giai đoạn 7
+## Trạng thái — Giai đoạn 8
 
 Đã chạy được: format nhị phân `.pd` v1.2 tự thiết kế (file v1.0/v1.1
 vẫn đọc và chạy được), 112 opcode, verifier, assembler, interpreter,
@@ -282,20 +325,46 @@ vector, và CLI đầy đủ lệnh cơ bản (decompile ra mã assemble lại �
 - **MCP server**: `pmd mcp` nói giao thức Model Context Protocol qua
   stdio (JSON-RPC 2.0, mỗi dòng một message) với các tool `check`,
   `run`, `inspect`, `fmt` — mỗi tool nhận `source` (mã .pds) hoặc
-  `path`, trả về text kèm structured content. Lỗi của tool là result
-  `isError`; lỗi giao thức là JSON-RPC error chuẩn.
-- **Package manager**: dependency đường dẫn local khai báo trong
-  `pmd.toml` mục `[dependencies]`
-  (`mathlib = { path = "../mathlib" }`, dạng flat và pin version chính
-  xác cũng dùng được), import bằng `use mathlib`. `pmd resolve` /
-  `pmd install` ghi `pmd.lock` (tên, version, path, checksum SHA-256
-  cho từng package, gồm dependency transitive, phát hiện cycle và
-  xung đột tên); `pmd install --locked` kiểm chứng checksum, và chương
-  trình có import sẽ kiểm chứng lockfile sẵn có trước khi chạy.
+  `path`, trả về text kèm structured content — cùng **resources**
+  giai đoạn 8 (`pmd://spec`, `pmd://readme`, `pmd://opcodes`,
+  `pmd://examples/*` qua `resources/list` / `resources/read` /
+  `resources/templates/list`) và **prompts** (`write-program`,
+  `review-program`, `explain-program`, `fix-program`). Lỗi của tool
+  là result `isError`; lỗi giao thức là JSON-RPC error chuẩn
+  (resource không tồn tại: `-32002`).
+- **Package manager**: dependency khai báo trong `pmd.toml` mục
+  `[dependencies]` lấy từ đường dẫn local
+  (`mathlib = { path = "../mathlib" }`), **registry**
+  (`strlib = { version = "0.1.0" }` — pin version chính xác, thư mục
+  registry khai báo bằng `registry = "..."` trong manifest hoặc
+  `$PMD_REGISTRY`), hoặc **git**
+  (`gitlib = { git = "file:///srv/gitlib.git", rev = "main" }`, clone
+  bằng git hệ thống), import bằng `use mathlib`. Registry là một thư
+  mục thường: `index.toml` (tên/version/checksum SHA-256/đường dẫn
+  payload cho từng version đã publish) và payload dưới
+  `packages/<name>/<version>/`; `pmd publish --registry <dir>` publish
+  bất biến (không ghi đè version đã có). `pmd install` tải package
+  git/registry vào `.pmd/packages/` (kiểm chứng checksum payload với
+  index, chặn path traversal ở index/entry) và ghi `pmd.lock` (tên,
+  version, path, source — `path+…`, `git+<url>#<commit>`,
+  `registry+<name>@<version>` — và checksum; gồm dependency
+  transitive, phát hiện cycle và xung đột). `pmd install --locked`
+  kiểm chứng checksum mà không làm mới (sửa tay bị báo lỗi; thiếu bản
+  copy thì tải lại đúng commit/version đã khóa), và chương trình có
+  import kiểm chứng lockfile sẵn có trước khi chạy.
 - **Formatter + LSP**: `pmd fmt [file...] [--check]` là formatter
   lexical, idempotent (giữ nguyên comment và chuỗi byte-for-byte; mọi
-  ví dụ đều fmt-clean). `pmd lsp` là LSP server tối thiểu qua stdio:
-  diagnostics từ assemble/verify và format tài liệu.
+  ví dụ đều fmt-clean). `pmd lsp` là LSP server qua stdio:
+  diagnostics từ assemble/verify (resolve cả import package), format
+  tài liệu, và giai đoạn 8 thêm **completion** (keyword, capability,
+  lane, toàn bộ opcode, hàm trong file và trong package, slot),
+  **hover** (chữ ký hàm, tài liệu opcode), **definition** (trong
+  file, file entry của package, slot, dòng `use`).
+- **Debugger**: `pmd debug <file>` dừng trước main và đọc lệnh từ
+  stdin, script được — `break <frame>` / `break fn <name>`, `step`,
+  `next`, `finish`, `continue`, `slots`, `print %N`, `globals`,
+  `where`, `quit` (EOF thì chạy tiếp đến hết); `pmd trace <file>` in
+  mọi frame khi thực thi.
 - **Lambda runtime**: `pmd new --lambda` tạo `bootstrap` +
   `src/handler.pds` (`fn handle(event, context) -> str`, JSON text vào
   và ra); `pmd lambda-run` triển khai vòng lặp Lambda Runtime API
@@ -309,20 +378,21 @@ callback, phục vụ web bằng bản AOT (chương trình handler vẫn biên 
 native như mọi chương trình, nhưng `pmd serve`, MCP, package và Lambda
 chạy bằng interpreter/host runtime), codegen vector SIMD, TLS tích
 hợp (có mẫu reverse proxy), HTTP/2/WebSocket, body nhị phân cho
-handler, registry package hay version range (chỉ đường dẫn local +
-pin chính xác, dùng chung một namespace hàm), MCP resources/prompts
-hay HTTP transport, LSP completion/hover/definition, payload nhị
-phân/streaming cho Lambda. Binary AArch64 chạy dưới qemu-aarch64 trong
+handler, version range cho package hay dịch vụ registry hosted
+(registry là thư mục; chỉ pin chính xác, dùng chung một namespace
+hàm), MCP HTTP transport, LSP rename/references/incremental sync,
+debugger theo dòng nguồn (đơn vị là frame; không restart/chạy
+ngược), payload nhị phân/streaming cho Lambda. Binary AArch64 chạy dưới qemu-aarch64 trong
 test khi có sẵn (bản FFI còn cần dynamic linker AArch64); chưa chạy
 trên phần cứng ARM vật lý trong môi trường này. Truy cập file được
 kiểm soát bằng capability nhưng chưa sandbox theo thư mục. Xem
-`SPEC.md`. Giai đoạn 7 là lõi ngôn ngữ + toolchain hoàn chỉnh để phát
+`SPEC.md`. Giai đoạn 8 là lõi ngôn ngữ + toolchain hoàn chỉnh để phát
 triển tiếp, chưa thay thế hoàn toàn một toolchain trưởng thành.
 
 ## Lộ trình
 
-Sau giai đoạn 7: chữ ký closure/result tổng quát, codegen vector SIMD
-và allocator có giải phóng cho AOT, registry package với version
-range, LSP completion/hover/definition, MCP resources/prompts và HTTP
-transport, payload streaming/nhị phân cho Lambda và kiểm chứng trên
-AWS thật, HTTP/2 và WebSocket.
+Sau giai đoạn 8: chữ ký closure/result tổng quát, codegen vector SIMD
+và allocator có giải phóng cho AOT, version range cho package và
+registry hosted, LSP rename/references, MCP HTTP transport, payload
+streaming/nhị phân cho Lambda và kiểm chứng trên AWS thật, HTTP/2 và
+WebSocket.
