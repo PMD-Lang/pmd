@@ -9,8 +9,8 @@ want to hear about it privately first.
 
 | Version | Supported |
 | --- | --- |
-| 1.0.14 | Windows PE/SQLite fixes, `.well-known` serving, interpreter/native performance. |
-| 1.0.13 | Yes |
+| 1.0.15 | Technical-review fixes: repair capability policy, static bounds, certificate scope, SQLite diagnostics. |
+| 1.0.14 | Yes |
 | Older than 1.0.14 | No |
 
 Security fixes are released as new versions of the `pmd` binary. Please

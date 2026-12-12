@@ -1361,7 +1361,17 @@ pub fn diagnose_error(message: &str) -> Diagnostic {
         })
     });
     let has = |needle: &str| message.contains(needle);
-    let (code, hint): (&'static str, Option<String>) = if has("requires capability") {
+    let (code, hint): (&'static str, Option<String>) = if has("capability policy") {
+        (
+            "PMD_POLICY",
+            Some(
+                "repair does not widen capabilities by default; approve with \
+                 --allow-capability-escalation or --allow <cap>, or remove the \
+                 denied/non-allowed capability (denylist always wins)"
+                    .into(),
+            ),
+        )
+    } else if has("requires capability") {
         // `frame N: print_i requires capability ["stdio"], not granted...`
         let caps = message
             .split("capability [")
@@ -1371,7 +1381,7 @@ pub fn diagnose_error(message: &str) -> Diagnostic {
             .unwrap_or_default();
         let hint = if caps.is_empty() {
             "declare the missing capability with a top-level `cap ...` line \
-             (stdio, fs_read, fs_write, net, clock, random, ffi)"
+             (stdio, fs_read, fs_write, net, clock, random, ffi, db)"
                 .to_string()
         } else {
             format!(
@@ -1386,7 +1396,7 @@ pub fn diagnose_error(message: &str) -> Diagnostic {
             "PMD_CAPABILITY",
             Some(
                 "valid capabilities are: stdio, fs_read, fs_write, net, \
-                 clock, random, ffi"
+                 clock, random, ffi, db"
                     .into(),
             ),
         )
@@ -1602,7 +1612,13 @@ fn enrich_error(message: &str, prog: Option<&Program>) -> String {
 /// Static verifier. Checks, in one forward pass:
 /// - SSA order within each segment (function body or main): operands only
 ///   reference earlier frames of the same segment
-/// - bounds: constant / string / arena / function / jump / loop indices
+/// - bounds: constant / string / arena / function / jump / loop indices,
+///   plus statically proven array index errors (1.0.15, PMD-003): when
+///   constant propagation knows both the index and the array length
+///   (or the index is a negative constant, which is out of bounds for
+///   every array), the program is rejected here instead of failing at
+///   run time. Anything not provable statically keeps its runtime
+///   bounds check in the interpreter and native code, unchanged.
 /// - capabilities: every frame's required capability is granted
 /// - type lanes: operand lanes match the opcode, scalar broadcast allowed;
 ///   call argument lanes match the callee signature; `param`/`return`
@@ -1826,6 +1842,17 @@ fn verify_inner(prog: &Program) -> Result<Vec<Lane>, String> {
     let mut lanes: Vec<Lane> = Vec::with_capacity(n);
     // For frames producing an argument list, the lanes of its entries.
     let mut arg_types: Vec<Option<Vec<Lane>>> = Vec::with_capacity(n);
+    // PMD-003 static bounds analysis: the constant i64 value of each
+    // frame when constant propagation can prove it, and the known
+    // length of each array-valued frame. `None` means "not provable
+    // statically" and the runtime check decides, exactly as before.
+    // Soundness: array lengths never change (set is copy-on-write and
+    // returns an array of the same length), constants are immutable
+    // SSA values, and every propagation rule below only fires on
+    // operands whose values are already proven. Overflow in a folded
+    // operation yields `None`, never a wrapped "constant".
+    let mut const_i64: Vec<Option<i64>> = Vec::with_capacity(n);
+    let mut array_len_known: Vec<Option<i64>> = Vec::with_capacity(n);
 
     for (pc, f) in prog.frames.iter().enumerate() {
         let (seg_start, seg_end, seg_fn) = segment_of(pc);
@@ -2545,6 +2572,68 @@ fn verify_inner(prog: &Program) -> Result<Vec<Lane>, String> {
                 Lane::Bool
             }
         };
+        // PMD-003: reject an array access whose index is provably
+        // out of bounds. A negative constant index is out of bounds
+        // for every array; a non-negative constant index needs the
+        // array's known length. Dynamic indices are untouched.
+        if matches!(
+            f.op,
+            Op::ArrayI64Get | Op::ArrayI64Set | Op::ArrayF64Get | Op::ArrayF64Set
+        ) {
+            if let Some(idx) = const_i64[f.b as usize] {
+                let len = array_len_known[f.a as usize];
+                if idx < 0 || len.is_some_and(|len| idx >= len) {
+                    return Err(match len {
+                        Some(len) => format!(
+                            "frame {pc}: array index {idx} out of bounds (length {len}); \
+                             statically proven out of bounds, so the verifier rejects \
+                             this program instead of failing at run time"
+                        ),
+                        None => format!(
+                            "frame {pc}: array index {idx} out of bounds \
+                             (negative index); statically proven out of bounds, \
+                             so the verifier rejects this program instead of \
+                             failing at run time"
+                        ),
+                    });
+                }
+            }
+        }
+        let known_const: Option<i64> = match f.op {
+            Op::ConstI64 => prog.consts.get(f.imm as usize).map(|bits| *bits as i64),
+            Op::AddI => match (const_i64[f.a as usize], const_i64[f.b as usize]) {
+                (Some(x), Some(y)) => x.checked_add(y),
+                _ => None,
+            },
+            Op::SubI => match (const_i64[f.a as usize], const_i64[f.b as usize]) {
+                (Some(x), Some(y)) => x.checked_sub(y),
+                _ => None,
+            },
+            Op::MulI => match (const_i64[f.a as usize], const_i64[f.b as usize]) {
+                (Some(x), Some(y)) => x.checked_mul(y),
+                _ => None,
+            },
+            Op::ArrayLen => array_len_known[f.a as usize],
+            Op::Select => match (const_i64[f.b as usize], const_i64[f.imm as usize]) {
+                (Some(x), Some(y)) if x == y => Some(x),
+                _ => None,
+            },
+            _ => None,
+        };
+        let known_len: Option<i64> = match f.op {
+            Op::ArrayI64New | Op::ArrayF64New => const_i64[f.a as usize].filter(|len| *len >= 0),
+            Op::ArrayI64Set | Op::ArrayF64Set => array_len_known[f.a as usize],
+            Op::Select => match (
+                array_len_known[f.b as usize],
+                array_len_known[f.imm as usize],
+            ) {
+                (Some(x), Some(y)) if x == y => Some(x),
+                _ => None,
+            },
+            _ => None,
+        };
+        const_i64.push(known_const);
+        array_len_known.push(known_len);
         lanes.push(lane);
         arg_types.push(this_arg_types);
     }
@@ -4323,6 +4412,88 @@ struct LoopState {
 const MAX_STEPS: u64 = 100_000_000;
 const MAX_LOOP_ITERATIONS: i64 = 10_000_000;
 
+/// Upper bound on frames executed by one activation of the segment
+/// `[start, end)`, capped at `MAX_STEPS + 1`. Straight-line frames
+/// count once (forward jumps only skip, so counting every frame is
+/// a sound overestimate); a counted loop multiplies its body (plus
+/// the loop_end frame) by its iteration bound — the constant count
+/// when the count operand is a `const_i64` in range, 0 when that
+/// constant is out of range (loop_start errors before the body),
+/// and `MAX_LOOP_ITERATIONS` otherwise (loop_start enforces it).
+/// Callee frames are not counted here; they belong to the callee's
+/// activation. Returns `MAX_STEPS + 1` on any malformed shape.
+fn segment_frame_bound(prog: &Program, start: usize, end: usize, depth: usize) -> u128 {
+    const CAP: u128 = MAX_STEPS as u128 + 1;
+    if depth > 512 || start > end || end > prog.frames.len() {
+        return CAP;
+    }
+    let mut total: u128 = 0;
+    let mut pc = start;
+    while pc < end {
+        let f = prog.frames[pc];
+        if f.op == Op::LoopStart {
+            let loop_end = f.imm as usize;
+            if f.imm < 0 || loop_end <= pc || loop_end >= end {
+                return CAP;
+            }
+            let count: u128 = if f.a >= start as i32 && (f.a as usize) < pc {
+                let def = prog.frames[f.a as usize];
+                if def.op == Op::ConstI64 && def.imm >= 0 && (def.imm as usize) < prog.consts.len()
+                {
+                    let v = prog.consts[def.imm as usize] as i64;
+                    if (0..=MAX_LOOP_ITERATIONS).contains(&v) {
+                        v as u128
+                    } else {
+                        0
+                    }
+                } else {
+                    MAX_LOOP_ITERATIONS as u128
+                }
+            } else {
+                MAX_LOOP_ITERATIONS as u128
+            };
+            let body = segment_frame_bound(prog, pc + 1, loop_end, depth + 1);
+            // loop_start once, then body + loop_end per iteration.
+            total = total
+                .saturating_add(1)
+                .saturating_add(count.saturating_mul(body.saturating_add(1)));
+            if total > CAP {
+                return CAP;
+            }
+            pc = loop_end + 1;
+        } else {
+            total += 1;
+            if total > CAP {
+                return CAP;
+            }
+            pc += 1;
+        }
+    }
+    total
+}
+
+/// Whether the 100M step limit provably cannot trigger for this
+/// program, so per-frame step counting can be elided (interpreter
+/// and x86_64 AOT). Total executed frames are at most the entry
+/// segment's bound (main, or a host-called function) plus
+/// `call_budget` callee activations (the call/closure budget check
+/// errors before entering a callee past the budget), each bounded
+/// by the largest function segment bound. Conservative: any doubt
+/// (malformed ranges, unknown loop counts, large budgets) keeps
+/// the checks.
+pub(crate) fn step_limit_unreachable(prog: &Program) -> bool {
+    let main_bound = segment_frame_bound(prog, prog.main_entry, prog.frames.len(), 0);
+    let mut func_bound: u128 = 0;
+    for f in &prog.functions {
+        let entry = f.entry as usize;
+        let bound = segment_frame_bound(prog, entry, entry + f.len as usize, 0);
+        func_bound = func_bound.max(bound);
+    }
+    let entry_bound = main_bound.max(func_bound);
+    let total = entry_bound.saturating_add((prog.call_budget as u128).saturating_mul(func_bound));
+    total <= MAX_STEPS as u128
+}
+
 fn get(slots: &[Option<Value>], seg_start: usize, idx: i32, pc: usize) -> Result<Value, String> {
     if idx < seg_start as i32 {
         return Err(format!("frame {pc}: value %{idx} is outside this segment"));
@@ -4631,7 +4802,16 @@ impl<'a> Executor<'a> {
         Executor {
             prog,
             out: RunOutput::default(),
-            steps: 0,
+            // Step countdown: starts at MAX_STEPS and underflows
+            // on the frame past the limit, or at a huge value
+            // when the limit provably cannot trigger
+            // (`step_limit_unreachable`), so the per-frame check
+            // is one decrement and one compare either way.
+            steps: if step_limit_unreachable(prog) {
+                1 << 62
+            } else {
+                MAX_STEPS
+            },
             calls: 0,
             rng_state: 0,
             globals: prog.global_inits(),
@@ -4906,8 +5086,8 @@ impl<'a> Executor<'a> {
         };
 
         while pc < end {
-            self.steps += 1;
-            if self.steps > MAX_STEPS {
+            self.steps = self.steps.wrapping_sub(1);
+            if self.steps == u64::MAX {
                 return Err("step limit exceeded".into());
             }
             let f = prog.frames[pc];
@@ -6202,6 +6382,13 @@ fn ffi_call(_spec: &FfiSpec, _args: &[Value], pc: usize) -> Result<Value, String
 /// prefixed `blob:`). Library names tried, in order:
 /// libsqlite3.so.0, libsqlite3.so, libsqlite3.dylib,
 /// /usr/lib/libsqlite3.dylib, winsqlite3.dll, sqlite3.dll.
+/// Setting `PMD_SQLITE_LIBRARY` to a name or path overrides the
+/// search list with exactly that library (1.0.15, PMD-001/009):
+/// loader failures then name the library/path tried, the operating
+/// system loader error for each candidate (`dlerror` /
+/// `GetLastError`), and the first missing `sqlite3_*` symbol when a
+/// library loads but is not (a complete) SQLite. The same report is
+/// available programmatically via [`sqlite_loader_report`].
 #[cfg(any(unix, windows))]
 mod sqlite {
     use std::collections::HashMap;
@@ -6212,11 +6399,13 @@ mod sqlite {
     extern "C" {
         fn dlopen(filename: *const c_char, flag: i32) -> *mut c_void;
         fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        fn dlerror() -> *mut c_char;
     }
     #[cfg(windows)]
     extern "system" {
         fn LoadLibraryA(filename: *const c_char) -> *mut c_void;
         fn GetProcAddress(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        fn GetLastError() -> u32;
     }
     #[cfg(unix)]
     const RTLD_NOW: i32 = 2;
@@ -6254,55 +6443,114 @@ mod sqlite {
         pub busy_timeout: unsafe extern "C" fn(*mut c_void, i32) -> i32,
     }
 
-    #[allow(clippy::missing_transmute_annotations)]
-    pub fn api(pc: usize) -> Result<&'static Api, String> {
-        static API: OnceLock<Option<Api>> = OnceLock::new();
-        let api = API.get_or_init(|| unsafe {
-            #[cfg(unix)]
-            let names = [
-                "libsqlite3.so.0",
-                "libsqlite3.so",
-                "libsqlite3.dylib",
-                "/usr/lib/libsqlite3.dylib",
-            ];
-            // winsqlite3.dll ships with Windows 10/11; a bare
-            // sqlite3.dll next to the executable / on PATH is the
-            // usual user-installed fallback (1.0.14).
-            #[cfg(windows)]
-            let names = ["winsqlite3.dll", "sqlite3.dll"];
-            let mut handle: *mut c_void = std::ptr::null_mut();
-            for name in names {
-                if let Ok(cs) = CString::new(name) {
-                    #[cfg(unix)]
-                    {
-                        handle = dlopen(cs.as_ptr(), RTLD_NOW);
-                    }
-                    #[cfg(windows)]
-                    {
-                        handle = LoadLibraryA(cs.as_ptr());
-                    }
-                    if !handle.is_null() {
-                        break;
-                    }
-                }
+    /// Candidate library names/paths, in order. An explicit
+    /// `PMD_SQLITE_LIBRARY` replaces the whole list so a deployment
+    /// can pin (or a test can break) exactly one library.
+    fn candidates() -> Vec<String> {
+        if let Ok(explicit) = std::env::var("PMD_SQLITE_LIBRARY") {
+            if !explicit.trim().is_empty() {
+                return vec![explicit];
             }
+        }
+        #[cfg(unix)]
+        let names = [
+            "libsqlite3.so.0",
+            "libsqlite3.so",
+            "libsqlite3.dylib",
+            "/usr/lib/libsqlite3.dylib",
+        ];
+        // winsqlite3.dll ships with Windows 10/11; a bare
+        // sqlite3.dll next to the executable / on PATH is the
+        // usual user-installed fallback (1.0.14).
+        #[cfg(windows)]
+        let names = ["winsqlite3.dll", "sqlite3.dll"];
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    /// The loader's own explanation for the last failed load.
+    /// # Safety: call immediately after a failed dlopen/LoadLibraryA.
+    unsafe fn loader_error() -> String {
+        #[cfg(unix)]
+        {
+            let err = dlerror();
+            if err.is_null() {
+                "unknown dlopen error".to_string()
+            } else {
+                CStr::from_ptr(err).to_string_lossy().into_owned()
+            }
+        }
+        #[cfg(windows)]
+        {
+            format!("LoadLibraryA failed, Windows error {}", GetLastError())
+        }
+    }
+
+    struct Loaded {
+        api: Api,
+        library: String,
+    }
+
+    #[allow(clippy::missing_transmute_annotations)]
+    fn load() -> Result<Loaded, String> {
+        let explicit = std::env::var("PMD_SQLITE_LIBRARY")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false);
+        let mut attempts: Vec<String> = Vec::new();
+        for name in candidates() {
+            let cs = match CString::new(name.as_str()) {
+                Ok(cs) => cs,
+                Err(_) => {
+                    attempts.push(format!("{name:?}: name contains an interior NUL"));
+                    continue;
+                }
+            };
+            // SAFETY: cs is a valid NUL-terminated string; the
+            // loader only reads it. The handle is never closed, so
+            // resolved symbols stay valid for the process lifetime.
+            let handle = unsafe {
+                #[cfg(unix)]
+                {
+                    dlopen(cs.as_ptr(), RTLD_NOW)
+                }
+                #[cfg(windows)]
+                {
+                    LoadLibraryA(cs.as_ptr())
+                }
+            };
             if handle.is_null() {
-                return None;
+                attempts.push(format!("{name:?}: {}", unsafe { loader_error() }));
+                continue;
             }
             macro_rules! sym {
-                ($name:literal) => {{
-                    let cs = CString::new($name).unwrap();
-                    #[cfg(unix)]
-                    let addr = dlsym(handle, cs.as_ptr());
-                    #[cfg(windows)]
-                    let addr = GetProcAddress(handle, cs.as_ptr());
+                ($symbol:literal) => {{
+                    let cs = CString::new($symbol).unwrap();
+                    // SAFETY: handle came from a successful load.
+                    let addr = unsafe {
+                        #[cfg(unix)]
+                        {
+                            dlsym(handle, cs.as_ptr())
+                        }
+                        #[cfg(windows)]
+                        {
+                            GetProcAddress(handle, cs.as_ptr())
+                        }
+                    };
                     if addr.is_null() {
-                        return None;
+                        return Err(format!(
+                            "sqlite: library {name:?} loaded but symbol \
+                             {:?} is missing ({}); it is not a complete \
+                             libsqlite3 for this platform/architecture",
+                            $symbol,
+                            unsafe { loader_error() }
+                        ));
                     }
-                    std::mem::transmute::<usize, _>(addr as usize)
+                    // SAFETY: the address came from dlsym/GetProcAddress
+                    // for this exact symbol and the library is never
+                    // unloaded.
+                    unsafe { std::mem::transmute::<usize, _>(addr as usize) }
                 }};
             }
-            Some(Api {
+            let api = Api {
                 open: sym!("sqlite3_open"),
                 exec: sym!("sqlite3_exec"),
                 prepare: sym!("sqlite3_prepare_v2"),
@@ -6321,15 +6569,45 @@ mod sqlite {
                 free: sym!("sqlite3_free"),
                 changes: sym!("sqlite3_changes"),
                 busy_timeout: sym!("sqlite3_busy_timeout"),
-            })
-        });
-        api.as_ref().ok_or_else(|| {
-            #[cfg(windows)]
-            let tried = "winsqlite3.dll, sqlite3.dll";
-            #[cfg(unix)]
-            let tried = "libsqlite3.so.0, libsqlite3.so, libsqlite3.dylib";
-            format!("frame {pc}: sqlite: system libsqlite3 not found (tried {tried})")
-        })
+            };
+            return Ok(Loaded { api, library: name });
+        }
+        Err(format!(
+            "sqlite: system libsqlite3 not found; tried {}{}. Install \
+             libsqlite3 for this platform/architecture, or set \
+             PMD_SQLITE_LIBRARY to the library name/path to load",
+            attempts.join("; "),
+            if explicit {
+                " (PMD_SQLITE_LIBRARY override)"
+            } else {
+                ""
+            }
+        ))
+    }
+
+    fn loaded() -> &'static Result<Loaded, String> {
+        static LOADED: OnceLock<Result<Loaded, String>> = OnceLock::new();
+        LOADED.get_or_init(load)
+    }
+
+    pub fn api(pc: usize) -> Result<&'static Api, String> {
+        match loaded() {
+            Ok(loaded) => Ok(&loaded.api),
+            Err(message) => Err(format!("frame {pc}: {message}")),
+        }
+    }
+
+    /// Human-readable loader report (PMD-009 dependency doctor):
+    /// which library loaded, or every candidate tried with the
+    /// loader error / missing symbol that rejected it.
+    pub fn report() -> String {
+        match loaded() {
+            Ok(loaded) => format!(
+                "sqlite: loaded {:?} (all required sqlite3_* symbols resolved)",
+                loaded.library
+            ),
+            Err(message) => message.clone(),
+        }
     }
 
     pub fn table() -> &'static Mutex<HashMap<i64, usize>> {
@@ -6347,6 +6625,24 @@ mod sqlite {
             }
         }
     }
+}
+
+/// Report how the system SQLite library loads in this process
+/// (1.0.15, PMD-001/009): the library name/path that loaded with all
+/// required symbols, or every candidate tried with its loader error
+/// / missing symbol. Honours `PMD_SQLITE_LIBRARY`. This is the
+/// dependency-doctor answer for "SQLite does not load here": it
+/// distinguishes a missing library, a wrong-architecture library, a
+/// missing transitive dependency (named by the loader error), and a
+/// library that loads but lacks `sqlite3_*` symbols.
+#[cfg(any(unix, windows))]
+pub fn sqlite_loader_report() -> String {
+    sqlite::report()
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn sqlite_loader_report() -> String {
+    "sqlite: system libsqlite3 not found (unsupported platform in this build)".to_string()
 }
 
 #[cfg(any(unix, windows))]

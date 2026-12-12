@@ -56,7 +56,7 @@ cargo build --release
 
 ## Status
 
-Version 1.0.14 (Phase 9). The full specification is SPEC.md (English); this page is a summary.
+Version 1.0.15 (Phase 9). The full specification is SPEC.md (English); this page is a summary.
 
 ## Known limits
 
@@ -75,3 +75,7 @@ Pmd targets the AI-native secure execution runtime segment: humans set requireme
 ## Windows fixes, `.well-known`, and performance (1.0.14)
 
 The Windows PE writer now emits the SIB byte for `[rsp+disp]` locals in its `write_all` helper (without it the displacement decoded as a bogus SIB), the core-subset factorial test defines `%one` before the jump and asserts interpreter output on every host, and the interpreter loads SQLite on Windows via `LoadLibraryA` (`winsqlite3.dll`, then `sqlite3.dll`; a missing library is still the named `libsqlite3 not found` error). `pmd serve` serves a first path segment of exactly `.well-known` (e.g. `/.well-known/mcp.json`); all other dot-segments stay 403. The interpreter no longer allocates a segment name/call-stack entry or slot buffer per call, indexes its dead-source cache by segment, and peeks string/JSON/vector operands instead of cloning them; x86_64 native code skips materializing `const_i64` values whose uses all fold into immediates and caches argument-list pointers in rax through `arg`/`arg_push`/`call`. Binary format 1.2, 116 opcodes, 16 MCP tools unchanged. Native Windows execution still needs the windows-2025 CI job to confirm.
+
+## Technical-review fixes (1.0.15)
+
+Repair never adds a capability by default: approve escalation with `--allow-capability-escalation` or `--allow a,b` (`--deny` always wins), and every capability decision is in the audit trail. Repair patches are type-aware and verified by re-assembling before they are returned (`add_i` on i64+str no longer suggests `add_f`); undefined variables are auto-fixed only for a unique verified candidate. The verifier now rejects statically proven out-of-bounds array indices (constant index + known length, negative index, empty array); dynamic indices keep the runtime check. Proof certificates embed their scope/TCB and reject stale versions, edited bytes, changed capabilities, unknown fields, and mismatched programs. SQLite loader failures name every candidate tried, the OS loader error, and any missing `sqlite3_*` symbol (`PMD_SQLITE_LIBRARY` pins a library). Seeded differential/fuzz tests compare interpreter, oracle, and native. Honest limits (syntax verbosity, large programs, unproven token savings, native HTTP, repair intent) are documented in `docs/LIMITATIONS.md` — no token-saving figure is claimed. Binary format 1.2, 116 opcodes, 16 MCP tools unchanged.

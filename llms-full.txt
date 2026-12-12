@@ -1,6 +1,6 @@
 # Pmd — full reference for AI agents
 
-> Pmd (`.pd`) 1.0.14: a general-purpose programming language designed
+> Pmd (`.pd`) 1.0.15: a general-purpose programming language designed
 > for AI agents to write software in. Fixed 16-byte (128-bit) binary
 > instruction frames in SSA form, 116 opcodes, typed lanes, declared
 > capabilities, bounded recursion, single-pass static verification,
@@ -348,18 +348,23 @@ MCP tools. None executes the analyzed program.
 - `repair` — input `.pds` source (`.pd` is decompiled first). Each
   round assembles + verifies; on failure it returns the diagnostic
   plus concrete patches (`kind`, `description`, `line`,
-  `before`/`after`, `applied`) and applies at most one safe patch,
-  then re-checks (default 8 rounds, max 32). Safe = unambiguous:
-  `add_capability` (declare a required capability — this widens
-  what the program may do; gate with `audit` if untrusted),
-  `fix_opcode` / `fix_capability_name` (unique closest name within
-  edit distance 2; `prnt_i` → `print_i`, but ambiguous `add` is
-  only suggested). Suggestions you apply yourself:
-  `swap_lane_opcode` (`add_f` → `add_i`), `insert_conversion`
-  (`%converted = i64_to_f64 %operand`), `fix_value_name`,
-  `clamp_limit`, `manual`. `--write`/`--out` save only a verifying
-  result; exit 1 when not repaired. MCP: `source`/`path` +
-  `maxRounds`; returns `ok`, `steps`, `repairedSource`.
+  `before`/`after`, `applied`, `verified`) and applies at most one
+  safe patch, then re-checks (default 8 rounds, max 32). Patches
+  are type-aware and verified by re-assembling before being
+  returned (`add_i` on i64+str never suggests `add_f`). Safe =
+  unambiguous + verified: `fix_opcode` (single type-compatible
+  candidate; ambiguous `add` is only suggested), `fix_value_name`
+  (unique close candidate defined earlier in the same segment).
+  **Capabilities are never added by default (1.0.15):**
+  `add_capability` / `fix_capability_name` apply only with
+  `--allow-capability-escalation` or `--allow a,b`; `--deny a,b`
+  always wins; every decision is in `auditTrail`. Suggestions you
+  apply yourself: `swap_lane_opcode`, `insert_conversion`
+  (concrete inserted frame), `clamp_limit`, `manual`.
+  `--write`/`--out` save only a verifying, in-policy result; exit 1
+  when not repaired. MCP: `source`/`path` + `maxRounds` +
+  `allowCapabilityEscalation`/`allow`/`deny`; returns `ok`,
+  `steps`, `auditTrail`, `policyViolations`, `repairedSource`.
 - `audit` — declared vs used capabilities (`net` used when a
   5-str `handle` exists), unused declarations, used-but-undeclared
   (never-verified `.pd` only), and every effect site (frame,

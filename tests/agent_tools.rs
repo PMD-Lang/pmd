@@ -7,8 +7,21 @@ use std::process::Command;
 
 use pmd::agent::{
     audit_program, diff_programs, estimate_budget, fingerprint, parse_capability_list,
-    repair_source, sha256_hex, AuditPolicy, BudgetLimits,
+    repair_source, repair_source_with_policy, sha256_hex, AuditPolicy, BudgetLimits, RepairPolicy,
 };
+
+/// Repair with capability escalation explicitly approved (the
+/// pre-1.0.15 default behaviour; PMD-002 made it opt-in).
+fn repair_approved(source: &str, max_rounds: usize) -> pmd::agent::RepairReport {
+    repair_source_with_policy(
+        source,
+        max_rounds,
+        &RepairPolicy {
+            allow_capability_escalation: true,
+            ..RepairPolicy::default()
+        },
+    )
+}
 use pmd::mcp::handle_message;
 use pmd::{assemble, parse_json, run, stringify_json, JsonValue, Program};
 
@@ -101,7 +114,17 @@ fn repair_fixes_opcode_typo_and_missing_capability_to_pass() {
 %sum = add_i %x %y
 %p = prnt_i %sum
 ";
-    let report = repair_source(broken, 8);
+    // Default policy (PMD-002): the opcode typo is fixed, but
+    // adding `cap stdio` is blocked without explicit approval.
+    let blocked = repair_source(broken, 8);
+    assert!(!blocked.ok, "{}", blocked.to_human());
+    assert_eq!(blocked.applied_patches(), 1);
+    assert!(!blocked.repaired_source.starts_with("cap stdio"));
+    assert!(blocked
+        .audit_trail
+        .iter()
+        .any(|e| e.action == "add_capability" && e.decision == "blocked"));
+    let report = repair_approved(broken, 8);
     assert!(report.ok, "{}", report.to_human());
     assert_eq!(report.steps.len(), 2);
     assert_eq!(report.applied_patches(), 2);
@@ -122,7 +145,11 @@ fn repair_fixes_opcode_typo_and_missing_capability_to_pass() {
 #[test]
 fn repair_fixes_capability_name_typo() {
     let broken = "cap stdi\n%x = const_i64 1\n%p = print_i %x\n";
-    let report = repair_source(broken, 8);
+    assert!(
+        !repair_source(broken, 8).ok,
+        "capability grant needs approval"
+    );
+    let report = repair_approved(broken, 8);
     assert!(report.ok, "{}", report.to_human());
     assert_eq!(report.steps[0].patches[0].kind, "fix_capability_name");
     assert!(report.repaired_source.contains("cap stdio"));
@@ -179,10 +206,10 @@ fn repair_already_valid_and_unrepairable() {
 fn repair_respects_max_rounds() {
     // Needs two rounds (typo, then capability); one round is not enough.
     let broken = "%x = const_i64 1\n%p = prnt_i %x\n";
-    let report = repair_source(broken, 1);
+    let report = repair_approved(broken, 1);
     assert!(!report.ok);
     assert_eq!(report.steps.len(), 1);
-    assert!(repair_source(broken, 2).ok);
+    assert!(repair_approved(broken, 2).ok);
 }
 
 // ---------------------------------------------------------------------
@@ -599,9 +626,18 @@ fn mcp_tools_list_has_sixteen_tools() {
 
 #[test]
 fn mcp_repair_audit_diff_budget() {
+    // Default MCP repair policy blocks capability escalation.
     let structured = mcp_call(
         "repair",
         obj(vec![("source", text("%x = const_i64 1\n%p = prnt_i %x\n"))]),
+    );
+    assert_eq!(structured.get("ok"), Some(&JsonValue::Bool(false)));
+    let structured = mcp_call(
+        "repair",
+        obj(vec![
+            ("source", text("%x = const_i64 1\n%p = prnt_i %x\n")),
+            ("allowCapabilityEscalation", JsonValue::Bool(true)),
+        ]),
     );
     assert_eq!(structured.get("ok"), Some(&JsonValue::Bool(true)));
     assert_eq!(structured.get("appliedPatches"), Some(&JsonValue::Num(2.0)));
@@ -672,13 +708,24 @@ fn cli_repair_audit_diff_budget() {
     std::fs::write(&broken, "%x = const_i64 42\n%p = prnt_i %x\n").unwrap();
     let broken = broken.to_str().unwrap().to_string();
 
+    // Default CLI policy: capability escalation is blocked (exit 1).
     let (code, stdout, _) = cli(&["repair", &broken, "--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    let report = parse_json(stdout.trim()).unwrap();
+    assert_eq!(report.get("ok"), Some(&JsonValue::Bool(false)));
+    assert!(report.get("auditTrail").is_some());
+    let (code, stdout, _) = cli(&["repair", &broken, "--json", "--allow-capability-escalation"]);
     assert_eq!(code, 0, "{stdout}");
     let report = parse_json(stdout.trim()).unwrap();
     assert_eq!(report.get("ok"), Some(&JsonValue::Bool(true)));
 
     // --write saves the repaired source; then it runs.
-    let (code, _, _) = cli(&["repair", &broken, "--write"]);
+    let (code, _, _) = cli(&[
+        "repair",
+        &broken,
+        "--write",
+        "--allow-capability-escalation",
+    ]);
     assert_eq!(code, 0);
     let (code, stdout, _) = cli(&["run", &broken]);
     assert_eq!(code, 0);

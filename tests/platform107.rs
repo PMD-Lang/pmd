@@ -130,6 +130,41 @@ fn pe_structure_and_imports() {
             "PE contains SIB-encoded {seq:02x?}"
         );
     }
+    // REX.R regression: the WriteFile argument setup in the
+    // Windows write_all helper must be one contiguous block
+    //   mov rcx, [rsp+56]   ; handle
+    //   mov rdx, [rsp+64]   ; ptr
+    //   mov r8,  [rsp+72]   ; len
+    //   lea r9,  [rsp+48]   ; &written (4c = REX.W+R)
+    //   xor rax, rax
+    //   mov [rsp+32], rax   ; overlapped = NULL
+    //   call *WriteFile
+    // Without REX.R the lea decodes as lea rcx,[rsp+48],
+    // clobbering the handle with a stack address and leaving r9
+    // unset: WriteFile returns FALSE, the helper jumps to
+    // exit_fail, and the process exits 1 with no output (the
+    // Windows CI failure through 1.0.14, after the SIB fix).
+    let writefile_setup: &[u8] = &[
+        0x48, 0x8b, 0x8c, 0x24, 56, 0, 0, 0, // mov rcx,[rsp+56]
+        0x48, 0x8b, 0x94, 0x24, 64, 0, 0, 0, // mov rdx,[rsp+64]
+        0x4c, 0x8b, 0x84, 0x24, 72, 0, 0, 0, // mov r8,[rsp+72]
+        0x4c, 0x8d, 0x4c, 0x24, 48, // lea r9,[rsp+48]
+        0x48, 0x31, 0xc0, // xor rax,rax
+        0x48, 0x89, 0x84, 0x24, 32, 0, 0, 0, // mov [rsp+32],rax
+        0xff, 0x15, // call qword [rip+WriteFile IAT slot]
+    ];
+    assert!(
+        bytes
+            .windows(writefile_setup.len())
+            .any(|w| w == writefile_setup),
+        "PE contains the WriteFile argument setup with lea r9,[rsp+48]"
+    );
+    // And the buggy lea rcx,[rsp+48] encoding must not appear.
+    let buggy_lea: &[u8] = &[0x48, 0x8d, 0x4c, 0x24, 48];
+    assert!(
+        !bytes.windows(buggy_lea.len()).any(|w| w == buggy_lea),
+        "PE must not contain lea rcx,[rsp+48] (missing REX.R for r9)"
+    );
     // Deterministic.
     let again = compile_aot(&prog, AotTarget::WindowsX86_64).unwrap();
     assert_eq!(bytes, again);

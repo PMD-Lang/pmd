@@ -434,9 +434,12 @@ fn runtime_errors_exit_1_with_message() {
         "cap stdio\n%a = const_f64 1.0\n%b = const_f64 0.0\n%c = div_f %a %b\n%d = assert_finite %c\n%p = print_f %d\n",
         "assert_finite contract violated",
     );
+    // Dynamic index (parsed at run time): the native runtime
+    // bounds check still fires. A constant index 10 into a
+    // length-3 array is now rejected by the verifier (PMD-003).
     assert_native_error(
         "array_bounds",
-        "cap stdio\n%len = const_i64 3\n%fill = const_i64 7\n%arr = array_i64_new %len %fill\n%idx = const_i64 10\n%v = array_i64_get %arr %idx\n%p = print_i %v\n",
+        "cap stdio\n%len = const_i64 3\n%fill = const_i64 7\n%arr = array_i64_new %len %fill\n%s = const_str \"10\"\n%idx = str_to_i64 %s\n%v = array_i64_get %arr %idx\n%p = print_i %v\n",
         "array index out of bounds",
     );
     assert_native_error(

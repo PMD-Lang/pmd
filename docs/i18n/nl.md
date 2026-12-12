@@ -56,7 +56,7 @@ cargo build --release
 
 ## Status
 
-Versie 1.0.14 (fase 9). De volledige specificatie is SPEC.md (Engels); deze pagina is een samenvatting.
+Versie 1.0.15 (fase 9). De volledige specificatie is SPEC.md (Engels); deze pagina is een samenvatting.
 
 ## Bekende grenzen
 
@@ -77,3 +77,7 @@ Pmd richt zich op het segment AI-native secure execution runtime: mensen stellen
 ## Windows-fixes, `.well-known` en prestaties (1.0.14)
 
 De Windows-PE-schrijver emitteert nu de SIB-byte voor `[rsp+disp]`-locals in zijn `write_all`-helper (zonder die werd de displacement als een valse SIB gedecodeerd), de faculteitstest van de kernset definieert `%one` vóór de sprong en controleert de interpreteruitvoer op elke host, en de interpreter laadt SQLite op Windows via `LoadLibraryA` (`winsqlite3.dll`, daarna `sqlite3.dll`; een ontbrekende bibliotheek blijft de benoemde fout `libsqlite3 not found`). `pmd serve` bedient een eerste padsegment dat exact `.well-known` is (bijv. `/.well-known/mcp.json`); alle andere puntsegmenten blijven 403. De interpreter alloceert niet langer per aanroep segmentnaam/call-stack-item of slotbuffer, indexeert zijn dead-source-cache per segment en peekt string-/JSON-/vectoroperanden in plaats van ze te klonen; native x86_64-code slaat het materialiseren over van `const_i64`-waarden waarvan alle gebruiken tot immediates vouwen en cachet de argumentlijstpointer in rax door `arg`/`arg_push`/`call`. Binair formaat 1.2, 116 opcodes, 16 MCP-tools ongewijzigd. Native Windows-uitvoering moet nog worden bevestigd door de windows-2025-CI-job.
+
+## Fixes uit de technische review (1.0.15)
+
+Repair voegt standaard nooit een capability toe: keur goed met `--allow-capability-escalation` of `--allow a,b` (`--deny` wint altijd); elke capability-beslissing staat in het audittrail. Repair-patches zijn typebewust en worden vóór teruggave geverifieerd door opnieuw te assembleren (`add_i` bij i64+str stelt geen `add_f` meer voor); ongedefinieerde variabelen worden alleen automatisch hersteld bij één unieke geverifieerde kandidaat. De verifier weigert nu statisch bewijsbaar ongeldige array-indexen (constante index + bekende lengte, negatieve index, lege array); dynamische indexen behouden de runtime-controle. Proof-certificaten bevatten hun reikwijdte/TCB en weigeren oude versies, gewijzigde bytes, gewijzigde capabilities, onbekende velden en niet-overeenkomende programma's. SQLite-laadfouten noemen elke geprobeerde kandidaat, de OS-loaderfout en ontbrekende `sqlite3_*`-symbolen (`PMD_SQLITE_LIBRARY` pint een bibliotheek). Geseede differentiële/fuzz-tests vergelijken interpreter, oracle en native. Eerlijke grenzen (breedsprakige syntaxis, grote programma's, onbewezen tokenbesparing, native HTTP, intentiebegrip van repair) staan in `docs/LIMITATIONS.md`; er wordt geen tokenbesparingscijfer geclaimd. Binair formaat 1.2, 116 opcodes, 16 MCP-tools ongewijzigd.

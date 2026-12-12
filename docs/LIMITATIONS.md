@@ -1,0 +1,139 @@
+# Pmd — known limitations and honest scope (1.0.15)
+
+This page states what Pmd does **not** do, or has not proven, as of
+1.0.15. It exists so nobody has to infer guarantees from marketing
+copy. Items are keyed to the v1.0.13 technical review IDs
+(PMD-001..013) where applicable. The normative specification is
+`SPEC.md`; measured performance is in `benchmarks/RESULTS.md`.
+
+## Syntax verbosity (PMD-006)
+
+`.pds` source is flat SSA: one `%name = opcode operands` per line,
+every value named, no expressions, no implicit conversion, no
+`if`/`while` keywords. That is deliberate — the verifier and the
+repair loop work on exactly this shape — but it is more verbose
+than Python/Go for the same logic, and there is currently **no**
+higher-level authoring DSL, macro system, or expression syntax
+that lowers to it. If you write Pmd by hand, expect more lines.
+A DSL prototype is a roadmap idea, not a shipped feature; no
+verbosity ratio is claimed because none has been measured
+like-for-like.
+
+## Large programs (PMD-007)
+
+A large application is many instruction frames. Functions,
+closures (fixed `fn(i64) -> i64` signature), globals, packages
+(path/registry-directory/git with exact version pins and a
+checksum lockfile), `diff`, and MCP tools that return only the
+relevant diagnostic/patch exist and help, but there is **no**
+measured evidence yet for very large programs: no published
+frame counts / build times / context sizes for a large real
+codebase, no incremental compilation, no package version ranges,
+no hosted registry. The verifier is a single forward pass and
+checked a 100k-frame program in ~171 ms in the 1.0.6 record, but
+that is one synthetic data point, not a scalability guarantee.
+
+## Token / cost savings for AI agents (PMD-008)
+
+**Unproven.** Pmd's binary frame format (16 bytes/frame) does not
+by itself save LLM tokens: models emit text (`.pds` source, tool
+calls), not frames. No controlled benchmark has yet compared
+input/output tokens, retries, latency, cost per successful task,
+or pass rate for the same model solving the same tasks in Pmd vs
+Python/Rust/Go, with and without `repair`/MCP. The agent harness
+in `benchmarks/agent_harness.py` is a pipeline check with a
+simulated agent, not model evidence. Do not quote a token-saving
+percentage for Pmd; there isn't a measured one. The honest claim
+is narrower: structured diagnostics, verified repair patches, and
+capability audit are designed to shorten the fix loop, and that
+effect still has to be measured.
+
+## System library compatibility (PMD-001/009)
+
+SQLite (`cap db`) and TLS load **system** libraries at run time
+(`libsqlite3`, OpenSSL); nothing is bundled. Compatibility
+therefore depends on the host: library presence, architecture,
+ABI, and transitive dependencies. Since 1.0.15 the loader
+diagnostics name every candidate tried, the OS loader error for
+each (`dlerror`/`GetLastError`), and the first missing
+`sqlite3_*` symbol when a library loads but is not a complete
+SQLite; `PMD_SQLITE_LIBRARY` pins an explicit name/path, and
+`pmd::sqlite_loader_report()` exposes the same report. That makes
+failures diagnosable, but it is not a compatibility matrix: Pmd
+has not been smoke-tested on every distro/ABI (Alpine/musl,
+Amazon Linux, …), AArch64 execution is verified in CI/emulation
+rather than on physical ARM hardware in this environment, and
+Windows/macOS AOT remains the 59-opcode core subset without
+SQLite. There is no SBOM or reproducible-build attestation yet;
+release artifacts carry `SHA256SUMS` checksums only.
+
+## Compiler correctness evidence (PMD-010)
+
+Evidence is growing but finite. As of 1.0.15 the test suite
+includes seeded differential testing (240 generated programs
+against an independent Rust oracle in the interpreter, 48 of them
+also compiled natively and compared; seeds are fixed constants
+printed on failure), parser/decoder fuzzing (600 mutated sources,
+300 random `.pd` inputs, every truncation and single-byte flip of
+a valid `.pd` — all must fail cleanly, never panic), plus the
+pre-existing phase/platform/proof suites. That is a CI-sized
+sample, not a proof: it does not cover 10,000 generated programs
+or 100,000 fuzz inputs, concurrency, every floating-point edge
+(NaN/Inf paths are tested selectively), or formal verification of
+code generation. Treat "tests pass" as regression evidence, not
+as a correctness certificate for arbitrary programs.
+
+## Native HTTP (PMD-011)
+
+`pmd serve` is a host (Rust) HTTP/1.1 server; the request handler
+is a Pmd program executed by the **interpreter** per request.
+There is no AOT-compiled native HTTP server, no HTTP/2, no
+programmable WebSocket handlers (`/ws` is an echo endpoint), and
+TLS terminates via the system OpenSSL. Published throughput
+numbers are loopback, single-host, recorded runs (see
+`docs/PROOF_PACK.md` and `benchmarks/RESULTS.md`) — re-run before
+quoting. Sustained-load behaviour (p99 under concurrency, memory
+growth, slow clients, shutdown under load) has only the recorded
+proof-pack load test behind it, not a long soak test.
+
+## Repair does not understand intent (PMD-012)
+
+`repair` is rule-based over verifier diagnostics. Since 1.0.15 it
+is type-aware (a wrong-type patch such as `add_f` for
+`i64 + str` is filtered out), every patch is verified by
+re-assembling the patched source before it is returned, undefined
+variables are auto-fixed only for a unique verified candidate,
+and capabilities are never added without explicit policy
+approval (allow/deny, denylist wins, audit trail). None of that
+means the repaired program does what you *meant*: repair cannot
+infer business rules, and "verifies" ≠ "correct". Keep a human or
+agent review step plus real tests (ideally hidden/acceptance
+tests) in the loop, and bound the number of repair rounds.
+
+## Proof certificates (PMD-013)
+
+A certificate guarantees only that the exact program identified
+by its semantic fingerprint + `.pd` SHA-256 passes the Pmd
+verifier at the named `verifierVersion`, declares/uses exactly
+the listed capabilities and effect sites, and carries the listed
+call limits and budget summary. The full scope — guarantees,
+non-guarantees, trusted computing base (verifier + fingerprint
+code, SHA-256 seal, host runtime), and assumptions — is embedded
+in every certificate as the `scope` object and recomputed during
+verification. It is **not** a cryptographic signature (anyone can
+certify a program that truly verifies), not a formal proof, not
+an approval by a trusted party, and not an OS sandbox: file
+paths and `ffi` run with host-process trust. Certificates from
+another toolchain version, with edited bytes, changed
+capabilities, unknown fields, or a mismatched program fail
+verification; re-certify with the current toolchain.
+
+## Capabilities are a manifest, not a sandbox
+
+Capability declarations are verified before execution and bound
+which effect opcodes a program may use, but they do not isolate
+the process: file paths resolve with the host process's
+permissions, `ffi` is full native-code trust, and there are no
+CPU/RAM/I/O quotas beyond call depth/budget and loop bounds.
+Run untrusted Pmd the way you would run untrusted native code:
+in an OS-level sandbox you control.

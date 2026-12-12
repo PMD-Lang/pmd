@@ -13,7 +13,7 @@
 **Pmd 是为 AI 智能体编写、验证和运行而设计的二进制编程语言。** 程序是由固定 16 字节指令帧组成的图。静态验证器在运行前检查结构、边界、类型、调用限制和能力授权；符号汇编形式（`.pds`）使程序对人类和智能体都易于阅读。
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.14](https://img.shields.io/badge/Version-1.0.14-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.15](https://img.shields.io/badge/Version-1.0.15-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -43,6 +43,7 @@
 
 | 版本 | 主要变化 |
 |---|---|
+| 1.0.15 | Technical-review fixes (PMD-001..013): repair capability policy + audit trail, static bounds analysis, type-aware verified repair, certificate scope/tamper tests, SQLite loader diagnostics, seeded differential/fuzz tests, honest limitations doc (`docs/LIMITATIONS.md`). |
 | 1.0.14 | Windows 修复（PE SIB 编码、通过 winsqlite3.dll 使用 SQLite）、`.well-known` 静态服务、解释器/原生性能。 |
 | 1.0.13 | 证明包：干净源码构建、由 Pmd 提供网站服务、Pmd + SQLite API、已记录的 HTTP 负载测试；修复 macOS/Windows CI。 |
 | 1.0.12 | 原生性能：x86_64 代码生成与字符串/JSON 操作内联；同会话测量中 fib、字符串、JSON 与小数组均更快。 |
@@ -60,7 +61,7 @@
 
 ## 安装
 
-从 [GitHub Releases](https://github.com/PMD-Lang/pmd/releases) 下载 Pmd 1.0.14：Linux x86_64 与 AArch64 的 tar 包，或 Debian 软件包，并用 `SHA256SUMS` 校验。
+从 [GitHub Releases](https://github.com/PMD-Lang/pmd/releases) 下载 Pmd 1.0.15：Linux x86_64 与 AArch64 的 tar 包，或 Debian 软件包，并用 `SHA256SUMS` 校验。
 
 ```sh
 ./install.sh
@@ -70,6 +71,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-当前稳定版本为 1.0.14。完整规范见 [SPEC.md](SPEC.md)（英文）；本页为摘要。
+当前稳定版本为 1.0.15。完整规范见 [SPEC.md](SPEC.md)（英文）；本页为摘要。
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

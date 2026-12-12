@@ -56,7 +56,7 @@ cargo build --release
 
 ## Status
 
-Version 1.0.14 (Phase 9). Die vollständige Spezifikation ist SPEC.md (Englisch); diese Seite ist eine Zusammenfassung.
+Version 1.0.15 (Phase 9). Die vollständige Spezifikation ist SPEC.md (Englisch); diese Seite ist eine Zusammenfassung.
 
 ## Bekannte Grenzen
 
@@ -77,3 +77,7 @@ Pmd zielt auf das Segment AI-native Secure Execution Runtime: Menschen setzen An
 ## Windows-Fixes, `.well-known` und Performance (1.0.14)
 
 Der Windows-PE-Writer emittiert jetzt das SIB-Byte für `[rsp+disp]`-Lokale in seinem `write_all`-Helper (ohne es wurde das Displacement als falsches SIB dekodiert), der Fakultätstest der Kernmenge definiert `%one` vor dem Sprung und prüft die Interpreter-Ausgabe auf jedem Host, und der Interpreter lädt SQLite unter Windows per `LoadLibraryA` (`winsqlite3.dll`, dann `sqlite3.dll`; eine fehlende Bibliothek bleibt der benannte Fehler `libsqlite3 not found`). `pmd serve` liefert ein erstes Pfadsegment, das exakt `.well-known` ist (z. B. `/.well-known/mcp.json`); alle anderen Punktsegmente bleiben 403. Der Interpreter allokiert nicht mehr pro Aufruf Segmentname/Call-Stack-Eintrag oder Slot-Puffer, indiziert seinen Dead-Source-Cache nach Segment und peekt String-/JSON-/Vektor-Operanden statt sie zu klonen; nativer x86_64-Code überspringt die Materialisierung von `const_i64`-Werten, deren Verwendungen alle zu Immediates falten, und cacht Argumentlisten-Zeiger in rax über `arg`/`arg_push`/`call`. Binärformat 1.2, 116 Opcodes, 16 MCP-Tools unverändert. Native Windows-Ausführung muss weiterhin der windows-2025-CI-Job bestätigen.
+
+## Fixes aus dem technischen Review (1.0.15)
+
+Repair fügt standardmäßig keine Capability hinzu: genehmigen Sie mit `--allow-capability-escalation` oder `--allow a,b` (`--deny` gewinnt immer); jede Capability-Entscheidung steht im Audit-Trail. Repair-Patches sind typbewusst und werden vor der Rückgabe durch erneutes Assemblieren verifiziert (`add_i` bei i64+str schlägt kein `add_f` mehr vor); undefinierte Variablen werden nur bei einem eindeutigen verifizierten Kandidaten automatisch korrigiert. Der Verifier lehnt nun statisch beweisbar ungültige Array-Indizes ab (konstanter Index + bekannte Länge, negativer Index, leeres Array); dynamische Indizes behalten die Laufzeitprüfung. Proof Certificates betten ihren Geltungsbereich/TCB ein und lehnen alte Versionen, geänderte Bytes, geänderte Capabilities, unbekannte Felder und nicht übereinstimmende Programme ab. SQLite-Ladefehler nennen jeden versuchten Kandidaten, den OS-Loader-Fehler und fehlende `sqlite3_*`-Symbole (`PMD_SQLITE_LIBRARY` fixiert eine Bibliothek). Geseedete Differential-/Fuzz-Tests vergleichen Interpreter, Oracle und Native. Ehrliche Grenzen (ausführliche Syntax, große Programme, unbewiesene Token-Einsparung, natives HTTP, Absichtsverständnis von Repair) stehen in `docs/LIMITATIONS.md`; es wird keine Token-Einsparungszahl behauptet. Binärformat 1.2, 116 Opcodes, 16 MCP-Tools unverändert.

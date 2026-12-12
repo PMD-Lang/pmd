@@ -8,12 +8,19 @@
 //!   the structured diagnostic for each failure round plus concrete
 //!   patches (add a capability, fix an opcode typo, swap a lane
 //!   opcode, insert a conversion, ...). Patches that are safe and
-//!   unambiguous (a missing capability declaration, a capability-name
-//!   typo, an opcode typo with a single closest match) are applied
-//!   automatically and the loop repeats until the program verifies
-//!   or no safe patch remains. Everything else is reported as a
-//!   suggestion patch for the agent to apply itself; repair never
-//!   guesses at program logic.
+//!   unambiguous (an opcode/value typo with a single verified
+//!   candidate) are applied automatically and the loop repeats
+//!   until the program verifies or no safe patch remains. Repair
+//!   never widens capabilities by default (1.0.15, PMD-002): adding
+//!   a capability needs explicit policy approval
+//!   ([`RepairPolicy`], CLI `--allow-capability-escalation` /
+//!   `--allow` / `--deny`, denylist wins) and every capability
+//!   decision is recorded in the report's audit trail. Every patch
+//!   is type-aware and verified by re-assembling the patched source
+//!   before it is returned (PMD-004/005), so a wrong-type suggestion
+//!   (e.g. `add_f` for `i64 + str`) is filtered out, not offered.
+//!   Everything else is a suggestion patch for the agent to apply
+//!   itself; repair never guesses at program logic.
 //! - [`audit_program`] — which capabilities a program declares vs.
 //!   actually uses, every effect site (file / clock / random / FFI /
 //!   stdio) with its frame, and a policy verdict against an
@@ -223,8 +230,8 @@ fn closest<'a>(name: &str, candidates: &[&'a str]) -> Option<(&'a str, usize, bo
     best.map(|(cand, d)| (cand, d, unique))
 }
 
-pub const CAPABILITY_NAMES: [&str; 7] = [
-    "stdio", "fs_read", "fs_write", "net", "clock", "random", "ffi",
+pub const CAPABILITY_NAMES: [&str; 8] = [
+    "stdio", "fs_read", "fs_write", "net", "clock", "random", "ffi", "db",
 ];
 
 /// Parse a comma-separated capability list (`stdio,fs_read`),
@@ -264,9 +271,138 @@ fn cap_name_list(mask: u64) -> Vec<String> {
 // 1. Repair loop
 // ---------------------------------------------------------------------
 
+/// Capability policy for the repair loop (1.0.15, PMD-002).
+///
+/// Repair must never silently widen what a program may do. By
+/// default (`RepairPolicy::default()`) a missing-capability patch is
+/// only *suggested*, never applied: the caller has to approve the
+/// escalation explicitly, either wholesale
+/// (`allow_capability_escalation`, CLI `--allow-capability-escalation`)
+/// or per capability (`allow`, CLI `--allow stdio,db` — naming a
+/// capability in the allow list pre-approves adding exactly it).
+/// The deny list always wins: a denied capability is never added,
+/// even with escalation enabled and even if it is also allowed, and
+/// a program that already declares a denied (or non-allowed)
+/// capability fails the policy check even when it verifies.
+/// Declaring a capability in the source is not the same as the host
+/// granting it — `audit` remains the CI gate for the final program.
+#[derive(Clone, Debug, Default)]
+pub struct RepairPolicy {
+    /// Pre-approved capabilities. When set, repair may add a
+    /// capability only if it is listed here, and a final program
+    /// declaring anything outside the list violates the policy.
+    pub allow: Option<Vec<String>>,
+    /// Capabilities repair must never add and the final program
+    /// must not declare. Wins over `allow` and over
+    /// `allow_capability_escalation`.
+    pub deny: Vec<String>,
+    /// Approve adding any missing capability (except denied /
+    /// non-allowed ones) without per-capability approval.
+    pub allow_capability_escalation: bool,
+}
+
+impl RepairPolicy {
+    /// May repair add `capability` to the program? `Ok(())` when
+    /// approved, otherwise the reason it is blocked (for the audit
+    /// trail and the patch description).
+    pub fn permits_adding(&self, capability: &str) -> Result<(), String> {
+        if self.deny.iter().any(|c| c == capability) {
+            return Err(format!(
+                "capability {capability} is on the deny list (denylist wins)"
+            ));
+        }
+        if let Some(allow) = &self.allow {
+            if allow.iter().any(|c| c == capability) {
+                return Ok(());
+            }
+            return Err(format!(
+                "capability {capability} is not in the allow list [{}]",
+                allow.join(", ")
+            ));
+        }
+        if self.allow_capability_escalation {
+            return Ok(());
+        }
+        Err(format!(
+            "adding capability {capability} needs explicit approval \
+             (--allow-capability-escalation or --allow {capability}); \
+             repair does not widen capabilities by default"
+        ))
+    }
+
+    /// Policy violations of a set of declared capabilities.
+    pub fn violations(&self, declared: &[String]) -> Vec<String> {
+        let mut out = Vec::new();
+        for cap in declared {
+            if self.deny.iter().any(|c| c == cap) {
+                out.push(format!("capability {cap} is declared but on the deny list"));
+            } else if let Some(allow) = &self.allow {
+                if !allow.iter().any(|c| c == cap) {
+                    out.push(format!(
+                        "capability {cap} is declared but not in the allow list [{}]",
+                        allow.join(", ")
+                    ));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Capabilities declared by top-level `cap ...` lines in source.
+fn declared_capabilities(source: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in source.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if let Some(rest) = line.strip_prefix("cap ") {
+            for name in rest.split(',').map(|s| s.trim()) {
+                if cap::parse(name).is_some() && !out.iter().any(|c| c == name) {
+                    out.push(name.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// One audit-trail entry: every capability decision repair made,
+/// in order, so a reviewer can see exactly what was widened,
+/// blocked, or merely suggested (PMD-002).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AuditTrailEntry {
+    pub round: usize,
+    /// `policy`, `add_capability`, `fix_capability_name`,
+    /// `policy_violation`, or `verified`.
+    pub action: &'static str,
+    pub capability: Option<String>,
+    /// `applied`, `blocked`, `suggested`, `violation`, or `info`.
+    pub decision: &'static str,
+    pub reason: String,
+}
+
+impl AuditTrailEntry {
+    fn to_json(&self) -> JsonValue {
+        let mut fields = vec![
+            ("round", num(self.round as u64)),
+            ("action", text(self.action)),
+            ("decision", text(self.decision)),
+            ("reason", text(self.reason.clone())),
+        ];
+        if let Some(capability) = &self.capability {
+            fields.push(("capability", text(capability.clone())));
+        }
+        obj(fields)
+    }
+}
+
 /// One concrete, machine-readable repair suggestion. `applied` is
 /// true only for the safe patches the repair loop applied itself;
 /// the rest are for the calling agent to apply (or reject).
+/// `verified` (1.0.15, PMD-004) means the patched source was
+/// re-assembled before the patch was returned and either verifies
+/// outright or fails on a *different* diagnostic than the one being
+/// repaired — a patch that leaves the same type error in place is
+/// filtered out, never presented as a fix.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Patch {
     /// `add_capability`, `fix_capability_name`, `fix_opcode`,
@@ -281,6 +417,7 @@ pub struct Patch {
     /// Replacement text / the line after the patch, when applicable.
     pub after: Option<String>,
     pub applied: bool,
+    pub verified: bool,
 }
 
 impl Patch {
@@ -289,6 +426,7 @@ impl Patch {
             ("kind", text(self.kind)),
             ("description", text(self.description.clone())),
             ("applied", JsonValue::Bool(self.applied)),
+            ("verified", JsonValue::Bool(self.verified)),
         ];
         if let Some(line) = self.line {
             fields.push(("line", num(line as u64)));
@@ -314,13 +452,18 @@ pub struct RepairStep {
 
 #[derive(Clone, Debug)]
 pub struct RepairReport {
-    /// True when the (possibly repaired) source assembles + verifies.
+    /// True when the (possibly repaired) source assembles + verifies
+    /// *and* satisfies the capability policy.
     pub ok: bool,
     pub max_rounds: usize,
     /// Source after all applied patches (the original when `ok`
     /// needed no repair, the best effort when it could not finish).
     pub repaired_source: String,
     pub steps: Vec<RepairStep>,
+    /// Every capability decision, in order (PMD-002 audit trail).
+    pub audit_trail: Vec<AuditTrailEntry>,
+    /// Capability-policy violations of the final source, if any.
+    pub policy_violations: Vec<String>,
     /// The failure that stopped the loop, when `ok` is false.
     pub final_diagnostic: Option<Diagnostic>,
     /// Frame count of the verified program, when `ok`.
@@ -357,6 +500,11 @@ impl RepairReport {
             ("maxRounds", num(self.max_rounds as u64)),
             ("appliedPatches", num(self.applied_patches() as u64)),
             ("steps", JsonValue::Arr(steps)),
+            (
+                "auditTrail",
+                JsonValue::Arr(self.audit_trail.iter().map(|e| e.to_json()).collect()),
+            ),
+            ("policyViolations", str_arr(&self.policy_violations)),
             ("repairedSource", text(self.repaired_source.clone())),
         ];
         if let Some(frames) = self.frames {
@@ -370,7 +518,7 @@ impl RepairReport {
 
     pub fn to_human(&self) -> String {
         let mut out = String::new();
-        if self.steps.is_empty() {
+        if self.steps.is_empty() && self.policy_violations.is_empty() {
             out.push_str(&format!(
                 "OK: program already verifies ({} frames); no repair needed\n",
                 self.frames.unwrap_or(0)
@@ -384,19 +532,29 @@ impl RepairReport {
             ));
             for patch in &step.patches {
                 out.push_str(&format!(
-                    "  {} [{}] {}\n",
+                    "  {} [{}]{} {}\n",
                     if patch.applied {
                         "applied "
                     } else {
                         "suggest "
                     },
                     patch.kind,
+                    if patch.verified { " (verified)" } else { "" },
                     patch.description
                 ));
                 if let (Some(before), Some(after)) = (&patch.before, &patch.after) {
                     out.push_str(&format!("    - {before}\n    + {after}\n"));
                 }
             }
+        }
+        for entry in &self.audit_trail {
+            out.push_str(&format!(
+                "  audit round {}: {} {} — {}\n",
+                entry.round, entry.action, entry.decision, entry.reason
+            ));
+        }
+        for violation in &self.policy_violations {
+            out.push_str(&format!("  POLICY VIOLATION: {violation}\n"));
         }
         if self.ok {
             out.push_str(&format!(
@@ -516,16 +674,173 @@ fn conversion_op(got: &str, want: &str) -> Option<&'static str> {
     }
 }
 
+/// Re-assemble a patched source and decide whether the patch is a
+/// real fix for `diag` (PMD-004): it verifies outright, or it moves
+/// the failure to a different diagnostic (different code, or same
+/// code at a different line). A patch that leaves the same error on
+/// the same line — e.g. swapping `add_i` to `add_f` for
+/// `i64 + str`, still a lane mismatch — is not verified and is
+/// filtered out by the callers.
+fn patch_verified(patched: &str, diag: &Diagnostic) -> bool {
+    // A missing-capability error masks the type correctness of the
+    // patched line (the verifier checks capabilities first), so
+    // verification retries with the missing declaration added
+    // temporarily. This only *checks* the patch; applying a
+    // capability still needs policy approval (PMD-002).
+    let mut current = patched.to_string();
+    let mut added_lines = 0usize;
+    for _ in 0..4 {
+        match assemble(&current) {
+            Ok(_) => return true,
+            Err(message) => {
+                let next = diagnose_error(&message);
+                if next.code == "PMD_CAPABILITY" && message.contains("requires capability") {
+                    let caps: Vec<String> = message
+                        .split("capability [")
+                        .nth(1)
+                        .and_then(|rest| rest.split(']').next())
+                        .map(|inner| {
+                            inner
+                                .replace('"', "")
+                                .split(',')
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| cap::parse(s).is_some())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if caps.is_empty() {
+                        return false;
+                    }
+                    current = format!("cap {}\n{current}", caps.join(", "));
+                    added_lines += 1;
+                    continue;
+                }
+                // A lane mismatch left on the patched line means the
+                // patch is wrong-typed for these operands, whatever
+                // the original diagnostic was (e.g. `prnt_i` ->
+                // `print_f` on an i64 operand). Line numbers shift
+                // by the temporary cap lines added above, so compare
+                // against the shifted diagnostic line too.
+                if next.code == "PMD_LANE_MISMATCH" {
+                    if let (Some(next_line), Some(diag_line)) = (next.line, diag.line) {
+                        if next_line == diag_line + added_lines {
+                            return false;
+                        }
+                    }
+                }
+                return next.code != diag.code || next.line != diag.line;
+            }
+        }
+    }
+    false
+}
+
+/// Operand `%name`s of a `%lhs = opcode %a %b ...` source line, in
+/// order, with the lhs name and opcode. `None` for other lines.
+fn parse_value_line(line: &str) -> Option<(String, String, Vec<String>)> {
+    let code = line.split('#').next().unwrap_or("").trim();
+    let (lhs, rest) = code.split_once('=')?;
+    let lhs = lhs.trim().strip_prefix('%')?.trim().to_string();
+    let mut tokens = rest.split_whitespace();
+    let opcode = tokens.next()?.to_string();
+    let operands = tokens
+        .filter_map(|t| t.strip_prefix('%').map(|s| s.to_string()))
+        .collect();
+    Some((lhs, opcode, operands))
+}
+
+/// Insert `new_lines` before 1-based `line` and replace that line
+/// with `replacement`.
+fn with_inserted_lines(
+    source: &str,
+    line: usize,
+    new_lines: &[String],
+    replacement: &str,
+) -> String {
+    let mut lines: Vec<String> = source.lines().map(|s| s.to_string()).collect();
+    if line >= 1 && line <= lines.len() {
+        let indent: String = lines[line - 1]
+            .chars()
+            .take_while(|c| c.is_whitespace())
+            .collect();
+        let mut block: Vec<String> = new_lines.iter().map(|l| format!("{indent}{l}")).collect();
+        block.push(format!("{indent}{replacement}"));
+        lines.splice(line - 1..line, block);
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+/// Defined `%name`s visible at 1-based `use_line`: defined by an
+/// earlier line of the same segment (the enclosing `fn` body, or
+/// main). Names from other segments are not candidates (PMD-005:
+/// shadowing / out-of-scope names must not be suggested as fixes).
+fn defined_names_before(source: &str, use_line: usize) -> Vec<String> {
+    let lines: Vec<&str> = source.lines().collect();
+    // Segment id per line: index of the enclosing fn, or usize::MAX
+    // for main/top level. Brace depth tracking is enough for .pds
+    // layout (fn bodies are the only braced blocks besides loops,
+    // which nest inside a segment and do not change scope).
+    let mut segment_of_line: Vec<usize> = Vec::with_capacity(lines.len());
+    let mut fn_count = 0usize;
+    let mut current: Option<usize> = None;
+    let mut depth = 0i32;
+    for line in &lines {
+        let code = line.split('#').next().unwrap_or("").trim();
+        if current.is_none() && code.starts_with("fn ") && code.contains('{') {
+            current = Some(fn_count);
+            fn_count += 1;
+            depth = 0;
+        }
+        segment_of_line.push(current.unwrap_or(usize::MAX));
+        if current.is_some() {
+            depth += code.matches('{').count() as i32;
+            depth -= code.matches('}').count() as i32;
+            if depth <= 0 {
+                current = None;
+            }
+        }
+    }
+    let use_segment = segment_of_line
+        .get(use_line.saturating_sub(1))
+        .copied()
+        .unwrap_or(usize::MAX);
+    let mut defined: Vec<String> = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if i + 1 >= use_line {
+            break;
+        }
+        if segment_of_line[i] != use_segment {
+            continue;
+        }
+        if let Some((name, _, _)) = parse_value_line(line) {
+            if !defined.contains(&name) {
+                defined.push(name);
+            }
+        }
+    }
+    defined
+}
+
 /// Derive patches for one failure. Returns the patches and, when a
 /// safe patch can be applied automatically, the patched source.
-fn patches_for(source: &str, diag: &Diagnostic) -> (Vec<Patch>, Option<String>) {
+/// Capability decisions are appended to `audit` (PMD-002).
+fn patches_for(
+    source: &str,
+    diag: &Diagnostic,
+    policy: &RepairPolicy,
+    round: usize,
+    audit: &mut Vec<AuditTrailEntry>,
+) -> (Vec<Patch>, Option<String>) {
     let message = &diag.message;
     let mut patches: Vec<Patch> = Vec::new();
 
     // Missing capability: `frame N: print_i requires capability
-    // ["stdio"], not granted in header`. Adding the declaration is
-    // safe and unambiguous, so it is applied. (It widens what the
-    // program may do — the report says so, and `audit` can gate it.)
+    // ["stdio"], not granted in header`. Adding the declaration
+    // widens what the program may do, so it is applied only when
+    // the policy approves every missing capability (PMD-002);
+    // otherwise it is a suggestion that needs explicit approval.
     if message.contains("requires capability") {
         let caps: Vec<String> = message
             .split("capability [")
@@ -542,22 +857,60 @@ fn patches_for(source: &str, diag: &Diagnostic) -> (Vec<Patch>, Option<String>) 
             .unwrap_or_default();
         if !caps.is_empty() {
             let decl = format!("cap {}", caps.join(", "));
+            let patched = format!("{decl}\n{source}");
+            let verified = patch_verified(&patched, diag);
+            let mut blocked: Vec<String> = Vec::new();
+            for cap_name in &caps {
+                match policy.permits_adding(cap_name) {
+                    Ok(()) => audit.push(AuditTrailEntry {
+                        round,
+                        action: "add_capability",
+                        capability: Some(cap_name.clone()),
+                        decision: "applied",
+                        reason: format!(
+                            "capability {cap_name} approved by policy; declaration added"
+                        ),
+                    }),
+                    Err(reason) => {
+                        blocked.push(reason.clone());
+                        audit.push(AuditTrailEntry {
+                            round,
+                            action: "add_capability",
+                            capability: Some(cap_name.clone()),
+                            decision: "blocked",
+                            reason,
+                        });
+                    }
+                }
+            }
+            let apply = blocked.is_empty();
             patches.push(Patch {
                 kind: "add_capability",
-                description: format!(
-                    "declare the missing capability at the top of the program: `{decl}` \
-                     (this grants the program that effect; gate it with `pmd audit` if untrusted)"
-                ),
+                description: if apply {
+                    format!(
+                        "declare the missing capability at the top of the program: `{decl}` \
+                         (approved by the repair capability policy)"
+                    )
+                } else {
+                    format!(
+                        "declare the missing capability at the top of the program: `{decl}` \
+                         — NOT applied: {}",
+                        blocked.join("; ")
+                    )
+                },
                 line: Some(1),
                 before: None,
-                after: Some(decl.clone()),
-                applied: true,
+                after: Some(decl),
+                applied: apply,
+                verified,
             });
-            return (patches, Some(format!("{decl}\n{source}")));
+            return (patches, if apply { Some(patched) } else { None });
         }
     }
 
     // Capability-name typo: `line N: unknown capability stdi`.
+    // Fixing the name also grants the capability, so the same
+    // policy gate applies before auto-applying (PMD-002).
     if let Some(name) = message.split("unknown capability ").nth(1) {
         let name = name.split([' ', ';', ':']).next().unwrap_or("");
         if let Some((candidate, dist, unique)) = closest(name, &CAPABILITY_NAMES) {
@@ -565,19 +918,48 @@ fn patches_for(source: &str, diag: &Diagnostic) -> (Vec<Patch>, Option<String>) 
                 if let Some(line) = diag.line {
                     if let Some(old) = source_line(source, line) {
                         if let Some(new) = replace_token_on_line(&old, name, candidate) {
-                            let apply = unique && dist <= 2;
+                            let patched = with_replaced_line(source, line, &new);
+                            let verified = patch_verified(&patched, diag);
+                            let policy_ok = policy.permits_adding(candidate);
+                            let apply = unique && dist <= 2 && verified && policy_ok.is_ok();
+                            audit.push(AuditTrailEntry {
+                                round,
+                                action: "fix_capability_name",
+                                capability: Some(candidate.to_string()),
+                                decision: if apply {
+                                    "applied"
+                                } else if policy_ok.is_err() {
+                                    "blocked"
+                                } else {
+                                    "suggested"
+                                },
+                                reason: match &policy_ok {
+                                    Ok(()) => format!(
+                                        "capability name `{name}` -> `{candidate}` \
+                                         (edit distance {dist}{})",
+                                        if unique { ", unique" } else { ", ambiguous" }
+                                    ),
+                                    Err(reason) => reason.clone(),
+                                },
+                            });
                             patches.push(Patch {
                                 kind: "fix_capability_name",
                                 description: format!(
-                                    "unknown capability `{name}`; closest valid capability is `{candidate}`"
+                                    "unknown capability `{name}`; closest valid capability is \
+                                     `{candidate}`{}",
+                                    match &policy_ok {
+                                        Ok(()) => String::new(),
+                                        Err(reason) => format!(" — NOT applied: {reason}"),
+                                    }
                                 ),
                                 line: Some(line),
                                 before: Some(old),
-                                after: Some(new.clone()),
+                                after: Some(new),
                                 applied: apply,
+                                verified,
                             });
                             if apply {
-                                return (patches, Some(with_replaced_line(source, line, &new)));
+                                return (patches, Some(patched));
                             }
                             return (patches, None);
                         }
@@ -587,36 +969,87 @@ fn patches_for(source: &str, diag: &Diagnostic) -> (Vec<Patch>, Option<String>) 
         }
     }
 
-    // Opcode typo: `line N: unknown opcode prnt_i`.
+    // Opcode typo: `line N: unknown opcode prnt_i`. Type-aware
+    // (PMD-004): every near candidate is tried against the actual
+    // operand lanes by re-assembling; candidates that leave a lane
+    // mismatch on the same line are filtered out. Auto-apply only
+    // a single verified candidate at edit distance <= 2.
     if let Some(name) = message.split("unknown opcode ").nth(1) {
         let name = name.split([' ', ';', ':']).next().unwrap_or("");
-        let op_names: Vec<&str> = Op::ALL.iter().map(|op| op.name()).collect();
-        if let Some((candidate, dist, unique)) = closest(name, &op_names) {
-            if dist <= 3 {
-                if let Some(line) = diag.line {
-                    if let Some(old) = source_line(source, line) {
-                        if let Some(new) = replace_token_on_line(&old, name, candidate) {
-                            // Auto-apply only an unambiguous near typo;
-                            // `add` (add_f vs add_i) is a coin flip.
-                            let apply = unique && dist <= 2;
-                            patches.push(Patch {
-                                kind: "fix_opcode",
-                                description: format!(
-                                    "unknown opcode `{name}`; closest opcode is `{candidate}` \
-                                     (edit distance {dist}{})",
-                                    if unique { "" } else { ", not unique" }
-                                ),
-                                line: Some(line),
-                                before: Some(old),
-                                after: Some(new.clone()),
-                                applied: apply,
-                            });
-                            if apply {
-                                return (patches, Some(with_replaced_line(source, line, &new)));
-                            }
-                            return (patches, None);
+        let mut candidates: Vec<(&str, usize)> = Op::ALL
+            .iter()
+            .map(|op| (op.name(), edit_distance(name, op.name())))
+            .filter(|(_, dist)| *dist <= 3)
+            .collect();
+        candidates.sort_by_key(|(_, dist)| *dist);
+        if let Some(line) = diag.line {
+            if let Some(old) = source_line(source, line) {
+                let mut verified_candidates: Vec<(Patch, String)> = Vec::new();
+                for (candidate, dist) in candidates.iter().take(6) {
+                    if let Some(new) = replace_token_on_line(&old, name, candidate) {
+                        let patched = with_replaced_line(source, line, &new);
+                        if patch_verified(&patched, diag) {
+                            verified_candidates.push((
+                                Patch {
+                                    kind: "fix_opcode",
+                                    description: format!(
+                                        "unknown opcode `{name}`; `{candidate}` fits the \
+                                         operand lanes (edit distance {dist})"
+                                    ),
+                                    line: Some(line),
+                                    before: Some(old.clone()),
+                                    after: Some(new),
+                                    applied: false,
+                                    verified: true,
+                                },
+                                patched,
+                            ));
                         }
                     }
+                }
+                if verified_candidates.len() == 1 {
+                    let (mut patch, patched) = verified_candidates.pop().unwrap();
+                    let dist = candidates
+                        .iter()
+                        .find(|(c, _)| patch.description.contains(&format!("`{c}`")))
+                        .map(|(_, d)| *d)
+                        .unwrap_or(usize::MAX);
+                    if dist <= 2 {
+                        patch.applied = true;
+                        patches.push(patch);
+                        return (patches, Some(patched));
+                    }
+                    patches.push(patch);
+                    return (patches, None);
+                }
+                if !verified_candidates.is_empty() {
+                    // Several type-compatible candidates: suggest
+                    // them, never guess (e.g. `add` -> add_f/add_i).
+                    patches.extend(verified_candidates.into_iter().map(|(p, _)| p));
+                    return (patches, None);
+                }
+                if !candidates.is_empty() {
+                    patches.push(Patch {
+                        kind: "manual",
+                        description: format!(
+                            "unknown opcode `{name}`; near matches ({}) do not fit the \
+                             operand lanes on this line, so none is suggested as a fix — \
+                             check the operand types and the opcode table \
+                             (MCP resource pmd://opcodes)",
+                            candidates
+                                .iter()
+                                .take(4)
+                                .map(|(c, _)| *c)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        line: Some(line),
+                        before: Some(old),
+                        after: None,
+                        applied: false,
+                        verified: false,
+                    });
+                    return (patches, None);
                 }
             }
         }
@@ -629,13 +1062,18 @@ fn patches_for(source: &str, diag: &Diagnostic) -> (Vec<Patch>, Option<String>) 
             before: None,
             after: None,
             applied: false,
+            verified: false,
         });
         return (patches, None);
     }
 
-    // Lane mismatch: suggest the sibling opcode and/or an explicit
-    // conversion. Never auto-applied: which one the author meant is
-    // a logic decision.
+    // Lane mismatch (PMD-004, type-aware): parse the wanted lane
+    // and every operand's actual lane. A lane-sibling opcode is
+    // suggested only when *all* operands already have the sibling's
+    // lane (`add_i` on i64+str must not suggest `add_f`), and every
+    // suggestion is verified by re-assembling the patched source
+    // before it is returned. Conversion patches are concrete:
+    // they insert the conversion frame and rewrite the operand.
     if diag.code == "PMD_LANE_MISMATCH" {
         // `frame N: add_f needs f64 operands, got i64 and i64` or
         // `frame N: print_f needs f64 operand (src_a), got i64`.
@@ -649,87 +1087,239 @@ fn patches_for(source: &str, diag: &Diagnostic) -> (Vec<Patch>, Option<String>) 
             .nth(1)
             .and_then(|rest| rest.split(' ').next())
             .unwrap_or("");
-        let got = message
+        let got: Vec<String> = message
             .split(", got ")
             .nth(1)
-            .map(|rest| rest.split([' ', ';']).next().unwrap_or(""))
-            .unwrap_or("");
-        if let Some(sibling) = lane_sibling(op_name, got) {
-            let (before, after) = match diag.line.and_then(|l| source_line(source, l)) {
-                Some(old) => {
-                    let new = replace_token_on_line(&old, op_name, sibling);
-                    (Some(old), new)
-                }
-                None => (None, None),
+            .map(|rest| {
+                rest.split(';')
+                    .next()
+                    .unwrap_or("")
+                    .split('(')
+                    .next()
+                    .unwrap_or("")
+                    .split(" and ")
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let first_got = got.first().map(|s| s.as_str()).unwrap_or("");
+        if let Some(sibling) = lane_sibling(op_name, first_got) {
+            // The sibling's lane: the other side of the pair, or
+            // the operand lane for print_*.
+            let sibling_lane = if op_name.starts_with("print_") {
+                first_got
+            } else if want == "f64" {
+                "i64"
+            } else {
+                "f64"
             };
+            if !got.is_empty() && got.iter().all(|g| g == sibling_lane) {
+                if let Some(line) = diag.line {
+                    if let Some(old) = source_line(source, line) {
+                        if let Some(new) = replace_token_on_line(&old, op_name, sibling) {
+                            let patched = with_replaced_line(source, line, &new);
+                            if patch_verified(&patched, diag) {
+                                patches.push(Patch {
+                                    kind: "swap_lane_opcode",
+                                    description: format!(
+                                        "`{op_name}` needs {want} operands but got {}; \
+                                         the {} sibling is `{sibling}` (verified)",
+                                        got.join(" and "),
+                                        got.join("/")
+                                    ),
+                                    line: Some(line),
+                                    before: Some(old),
+                                    after: Some(new),
+                                    applied: false,
+                                    verified: true,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Concrete conversion patch(es): convert each mismatched
+        // operand to the wanted lane before this line.
+        if let Some(line) = diag.line {
+            if let Some(old) = source_line(source, line) {
+                if let Some((lhs, opcode, operands)) = parse_value_line(&old) {
+                    if opcode == op_name && operands.len() >= got.len() && !got.is_empty() {
+                        let mut inserts: Vec<String> = Vec::new();
+                        let mut new_operands = operands.clone();
+                        let mut convertible = true;
+                        let mut converted: Vec<String> = Vec::new();
+                        for (i, got_lane) in got.iter().enumerate() {
+                            if got_lane == want {
+                                continue;
+                            }
+                            match conversion_op(got_lane, want) {
+                                Some(conv) => {
+                                    let base = format!("{}_as_{}", operands[i], want);
+                                    let mut fresh = base.clone();
+                                    let mut suffix = 2;
+                                    while source.contains(&format!("%{fresh}")) {
+                                        fresh = format!("{base}{suffix}");
+                                        suffix += 1;
+                                    }
+                                    inserts.push(format!("%{fresh} = {conv} %{}", operands[i]));
+                                    converted.push(format!(
+                                        "%{} ({got_lane} -> {want} via {conv})",
+                                        operands[i]
+                                    ));
+                                    // Rewrite every use of this operand
+                                    // on the line (same SSA value).
+                                    for operand in new_operands.iter_mut() {
+                                        if *operand == operands[i] {
+                                            *operand = fresh.clone();
+                                        }
+                                    }
+                                }
+                                None => convertible = false,
+                            }
+                        }
+                        if convertible && !inserts.is_empty() {
+                            let replacement = format!(
+                                "%{lhs} = {opcode}{}",
+                                new_operands
+                                    .iter()
+                                    .map(|o| format!(" %{o}"))
+                                    .collect::<String>()
+                            );
+                            let patched = with_inserted_lines(source, line, &inserts, &replacement);
+                            if patch_verified(&patched, diag) {
+                                patches.push(Patch {
+                                    kind: "insert_conversion",
+                                    description: format!(
+                                        "convert {} explicitly before this line \
+                                         (Pmd has no implicit conversion; verified)",
+                                        converted.join(", ")
+                                    ),
+                                    line: Some(line),
+                                    before: Some(old),
+                                    after: Some(format!("{}\n{replacement}", inserts.join("\n"))),
+                                    applied: false,
+                                    verified: true,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if patches.is_empty() {
             patches.push(Patch {
-                kind: "swap_lane_opcode",
+                kind: "manual",
                 description: format!(
-                    "`{op_name}` needs {want} operands but got {got}; the {got} sibling is `{sibling}`"
+                    "`{op_name}` needs {want} operands but got {}; no lane-sibling \
+                     opcode or conversion fits these operand types — fix the \
+                     operand values or the opcode (repair does not guess intent)",
+                    if got.is_empty() {
+                        "other lanes".to_string()
+                    } else {
+                        got.join(" and ")
+                    }
                 ),
                 line: diag.line,
-                before,
-                after,
+                before: diag.line.and_then(|l| source_line(source, l)),
+                after: None,
                 applied: false,
+                verified: false,
             });
         }
-        if let Some(conv) = conversion_op(got, want) {
-            patches.push(Patch {
-                kind: "insert_conversion",
-                description: format!(
-                    "or convert the {got} operand explicitly before this line: \
-                     `%converted = {conv} %operand` and use `%converted` here \
-                     (Pmd has no implicit conversion)"
-                ),
-                line: diag.line,
-                before: None,
-                after: Some(format!("%converted = {conv} %operand")),
-                applied: false,
-            });
-        }
-        if !patches.is_empty() {
-            return (patches, None);
-        }
+        return (patches, None);
     }
 
-    // Unknown value name: suggest the closest defined `%name`.
+    // Unknown value name (PMD-005): auto-fix only a unique, close
+    // candidate defined earlier in the same segment whose patched
+    // source verifies / progresses. Ambiguous ties are suggested,
+    // never applied; no fake value is ever invented.
     if let Some(name) = message.split("unknown value %").nth(1) {
         let name = name.split([' ', ';', ':']).next().unwrap_or("");
-        let mut defined: Vec<String> = Vec::new();
-        for line in source.lines() {
-            let line = line.trim();
-            if let Some(rest) = line.strip_prefix('%') {
-                if let Some((defined_name, _)) = rest.split_once('=') {
-                    let defined_name = defined_name.trim().to_string();
-                    if !defined.contains(&defined_name) {
-                        defined.push(defined_name);
+        if let Some(line) = diag.line {
+            let defined = defined_names_before(source, line);
+            let candidates: Vec<&str> = defined.iter().map(|s| s.as_str()).collect();
+            if let Some((candidate, dist, unique)) = closest(name, &candidates) {
+                if dist <= 3 {
+                    if let Some(old) = source_line(source, line) {
+                        if unique {
+                            if let Some(new) = replace_token_on_line(&old, name, candidate) {
+                                let patched = with_replaced_line(source, line, &new);
+                                let verified = patch_verified(&patched, diag);
+                                let apply = dist <= 2 && verified;
+                                patches.push(Patch {
+                                    kind: "fix_value_name",
+                                    description: format!(
+                                        "unknown value `%{name}`; the only close defined \
+                                         value in this segment is `%{candidate}` \
+                                         (edit distance {dist}){}",
+                                        if apply {
+                                            "; applied after verification"
+                                        } else if !verified {
+                                            "; not applied: the patched source does not \
+                                             verify past this error"
+                                        } else {
+                                            ""
+                                        }
+                                    ),
+                                    line: Some(line),
+                                    before: Some(old),
+                                    after: Some(new),
+                                    applied: apply,
+                                    verified,
+                                });
+                                if apply {
+                                    return (patches, Some(patched));
+                                }
+                                return (patches, None);
+                            }
+                        } else {
+                            // Ambiguous: list every candidate tied at
+                            // the best distance as a suggestion.
+                            let tied: Vec<&str> = candidates
+                                .iter()
+                                .copied()
+                                .filter(|c| edit_distance(name, c) == dist)
+                                .take(4)
+                                .collect();
+                            for candidate in tied {
+                                if let Some(new) = replace_token_on_line(&old, name, candidate) {
+                                    let patched = with_replaced_line(source, line, &new);
+                                    patches.push(Patch {
+                                        kind: "fix_value_name",
+                                        description: format!(
+                                            "unknown value `%{name}`; `%{candidate}` is one \
+                                             of several equally close defined values — \
+                                             ambiguous, so repair does not choose"
+                                        ),
+                                        line: Some(line),
+                                        before: Some(old.clone()),
+                                        after: Some(new),
+                                        applied: false,
+                                        verified: patch_verified(&patched, diag),
+                                    });
+                                }
+                            }
+                            return (patches, None);
+                        }
                     }
                 }
             }
-        }
-        let candidates: Vec<&str> = defined.iter().map(|s| s.as_str()).collect();
-        if let Some((candidate, dist, _)) = closest(name, &candidates) {
-            if dist <= 3 {
-                let (before, after) = match diag.line.and_then(|l| source_line(source, l)) {
-                    Some(old) => {
-                        let new = replace_token_on_line(&old, name, candidate);
-                        (Some(old), new)
-                    }
-                    None => (None, None),
-                };
-                patches.push(Patch {
-                    kind: "fix_value_name",
-                    description: format!(
-                        "unknown value `%{name}`; closest defined value is `%{candidate}` \
-                         (names are scoped to one function/main segment)"
-                    ),
-                    line: diag.line,
-                    before,
-                    after,
-                    applied: false,
-                });
-                return (patches, None);
-            }
+            patches.push(Patch {
+                kind: "manual",
+                description: format!(
+                    "unknown value `%{name}`; no close defined value in this segment \
+                     (names are scoped to one function/main segment and must be \
+                     defined before use; repair does not invent values)"
+                ),
+                line: Some(line),
+                before: source_line(source, line),
+                after: None,
+                applied: false,
+                verified: false,
+            });
+            return (patches, None);
         }
     }
 
@@ -744,6 +1334,7 @@ fn patches_for(source: &str, diag: &Diagnostic) -> (Vec<Patch>, Option<String>) 
             before: None,
             after: Some("limit call_depth 256".into()),
             applied: false,
+            verified: false,
         });
         return (patches, None);
     }
@@ -757,6 +1348,7 @@ fn patches_for(source: &str, diag: &Diagnostic) -> (Vec<Patch>, Option<String>) 
             before: None,
             after: Some("limit call_budget 1000000".into()),
             applied: false,
+            verified: false,
         });
         return (patches, None);
     }
@@ -772,35 +1364,124 @@ fn patches_for(source: &str, diag: &Diagnostic) -> (Vec<Patch>, Option<String>) 
         before: diag.line.and_then(|l| source_line(source, l)),
         after: None,
         applied: false,
+        verified: false,
     });
     (patches, None)
 }
 
-/// Run the repair loop over `.pds` source: assemble + verify, and on
-/// failure derive patches, apply at most one safe patch, and repeat,
-/// up to `max_rounds` rounds (clamped to 1..=32). Stops early when
-/// the program verifies, when no safe patch exists, or when a patch
-/// fails to change the error (no-progress guard).
+/// Run the repair loop with the default capability policy: repair
+/// never adds a capability without explicit approval (PMD-002).
+/// Use [`repair_source_with_policy`] to approve escalation.
 pub fn repair_source(source: &str, max_rounds: usize) -> RepairReport {
+    repair_source_with_policy(source, max_rounds, &RepairPolicy::default())
+}
+
+/// Run the repair loop over `.pds` source under a capability
+/// policy: assemble + verify, and on failure derive patches, apply
+/// at most one safe patch, and repeat, up to `max_rounds` rounds
+/// (clamped to 1..=32). Stops early when the program verifies and
+/// satisfies the policy, when no safe patch exists, or when a
+/// patch fails to change the error (no-progress guard). The policy
+/// is checked before and after every applied patch and on the
+/// final source; every capability decision lands in the report's
+/// audit trail.
+pub fn repair_source_with_policy(
+    source: &str,
+    max_rounds: usize,
+    policy: &RepairPolicy,
+) -> RepairReport {
     let max_rounds = max_rounds.clamp(1, 32);
     let mut current = source.to_string();
     let mut steps: Vec<RepairStep> = Vec::new();
+    let mut audit: Vec<AuditTrailEntry> = vec![AuditTrailEntry {
+        round: 0,
+        action: "policy",
+        capability: None,
+        decision: "info",
+        reason: format!(
+            "repair capability policy: allow={}, deny=[{}], \
+             allow_capability_escalation={}",
+            match &policy.allow {
+                Some(allow) => format!("[{}]", allow.join(", ")),
+                None => "any (with approval)".to_string(),
+            },
+            policy.deny.join(", "),
+            policy.allow_capability_escalation
+        ),
+    }];
     let mut last_error: Option<String> = None;
+
+    // Finish helper: policy-check the final source and build the
+    // report. A verifying program that violates the policy is not
+    // `ok` — repair must not launder a denied capability.
+    let finish = |ok: bool,
+                  current: String,
+                  steps: Vec<RepairStep>,
+                  mut audit: Vec<AuditTrailEntry>,
+                  final_diagnostic: Option<Diagnostic>,
+                  frames: Option<usize>|
+     -> RepairReport {
+        let violations = policy.violations(&declared_capabilities(&current));
+        for violation in &violations {
+            audit.push(AuditTrailEntry {
+                round: steps.len(),
+                action: "policy_violation",
+                capability: None,
+                decision: "violation",
+                reason: violation.clone(),
+            });
+        }
+        let (ok, final_diagnostic, frames) = if ok && !violations.is_empty() {
+            (
+                false,
+                Some(Diagnostic {
+                    code: "PMD_POLICY",
+                    message: format!("capability policy violation: {}", violations.join("; ")),
+                    frame: None,
+                    line: None,
+                    hint: Some(
+                        "remove the denied/non-allowed capability declaration, \
+                         or change the repair policy (--allow/--deny)"
+                            .into(),
+                    ),
+                }),
+                None,
+            )
+        } else {
+            (ok, final_diagnostic, frames)
+        };
+        if ok {
+            audit.push(AuditTrailEntry {
+                round: steps.len(),
+                action: "verified",
+                capability: None,
+                decision: "info",
+                reason: format!(
+                    "final program verifies and declares [{}] within policy",
+                    declared_capabilities(&current).join(", ")
+                ),
+            });
+        }
+        RepairReport {
+            ok,
+            max_rounds,
+            repaired_source: current,
+            steps,
+            audit_trail: audit,
+            policy_violations: violations,
+            final_diagnostic,
+            frames,
+        }
+    };
+
     for round in 1..=max_rounds {
         match assemble(&current) {
             Ok(prog) => {
-                return RepairReport {
-                    ok: true,
-                    max_rounds,
-                    repaired_source: current,
-                    steps,
-                    final_diagnostic: None,
-                    frames: Some(prog.frames.len()),
-                };
+                return finish(true, current, steps, audit, None, Some(prog.frames.len()));
             }
             Err(message) => {
                 let diag = diagnose_error(&message);
-                let (patches, patched) = patches_for(&current, &diag);
+                let (patches, patched) = patches_for(&current, &diag, policy, round, &mut audit);
                 steps.push(RepairStep {
                     round,
                     diagnostic: diag.clone(),
@@ -808,18 +1489,17 @@ pub fn repair_source(source: &str, max_rounds: usize) -> RepairReport {
                 });
                 match patched {
                     Some(next) if last_error.as_deref() != Some(message.as_str()) => {
+                        // Policy check after the patch, before the
+                        // next round builds on it.
+                        let violations = policy.violations(&declared_capabilities(&next));
+                        if !violations.is_empty() {
+                            return finish(false, next, steps, audit, Some(diag), None);
+                        }
                         last_error = Some(message);
                         current = next;
                     }
                     _ => {
-                        return RepairReport {
-                            ok: false,
-                            max_rounds,
-                            repaired_source: current,
-                            steps,
-                            final_diagnostic: Some(diag),
-                            frames: None,
-                        };
+                        return finish(false, current, steps, audit, Some(diag), None);
                     }
                 }
             }
@@ -828,22 +1508,15 @@ pub fn repair_source(source: &str, max_rounds: usize) -> RepairReport {
     // Rounds exhausted: one last check so a final applied patch that
     // fixed everything still counts as success.
     match assemble(&current) {
-        Ok(prog) => RepairReport {
-            ok: true,
-            max_rounds,
-            repaired_source: current,
+        Ok(prog) => finish(true, current, steps, audit, None, Some(prog.frames.len())),
+        Err(message) => finish(
+            false,
+            current,
             steps,
-            final_diagnostic: None,
-            frames: Some(prog.frames.len()),
-        },
-        Err(message) => RepairReport {
-            ok: false,
-            max_rounds,
-            repaired_source: current,
-            steps,
-            final_diagnostic: Some(diagnose_error(&message)),
-            frames: None,
-        },
+            audit,
+            Some(diagnose_error(&message)),
+            None,
+        ),
     }
 }
 

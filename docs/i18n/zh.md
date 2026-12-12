@@ -56,7 +56,7 @@ cargo build --release
 
 ## 状态
 
-版本 1.0.14（第 9 阶段）。完整规范见 SPEC.md（英文）；本页为摘要。
+版本 1.0.15（第 9 阶段）。完整规范见 SPEC.md（英文）；本页为摘要。
 
 ## 已知限制
 
@@ -77,3 +77,7 @@ Pmd 面向 AI 原生安全执行运行时：人设定需求与限制，智能体
 ## Windows 修复、`.well-known` 与性能 (1.0.14)
 
 Windows PE 写入器现在为 `write_all` 辅助函数中的 `[rsp+disp]` 局部变量发出 SIB 字节（缺少它时位移会被解码为错误的 SIB），核心子集阶乘测试在跳转前定义 `%one` 并在每个主机上断言解释器输出，解释器在 Windows 上通过 `LoadLibraryA` 加载 SQLite（`winsqlite3.dll`，然后 `sqlite3.dll`；缺少库仍是具名错误 `libsqlite3 not found`）。`pmd serve` 提供第一个路径段恰为 `.well-known` 的文件（例如 `/.well-known/mcp.json`）；其他所有点段仍返回 403。解释器不再为每次调用分配段名/调用栈条目或槽缓冲区，按段索引 dead-source 缓存，并 peek 字符串/JSON/向量操作数而非克隆；x86_64 原生代码跳过物化所有用途都折叠为立即数的 `const_i64`，并通过 `arg`/`arg_push`/`call` 在 rax 中缓存参数列表指针。二进制格式 1.2、116 个 opcode、16 个 MCP 工具不变。Windows 原生执行仍需 windows-2025 CI 任务确认。
+
+## 技术评审修复 (1.0.15)
+
+Repair 默认绝不添加 capability：用 `--allow-capability-escalation` 或 `--allow a,b` 批准（`--deny` 始终优先），每个 capability 决策都记录在审计轨迹中。Repair 补丁是类型感知的，返回前会重新汇编验证（i64+str 的 `add_i` 不再建议 `add_f`）；未定义变量仅在候选唯一且已验证时自动修复。Verifier 现在拒绝静态证明越界的数组索引（常量索引+已知长度、负索引、空数组）；动态索引保留运行时检查。Proof certificate 内嵌其范围/TCB，并拒绝旧版本、被修改的字节、被更改的 capability、未知字段和不匹配的程序。SQLite 加载失败会列出每个尝试的候选、操作系统加载器错误以及缺失的 `sqlite3_*` 符号（`PMD_SQLITE_LIBRARY` 可固定库）。带种子的差分/模糊测试对比解释器、oracle 与原生代码。诚实的限制（语法冗长、大型程序、未经证明的 token 节省、原生 HTTP、repair 不理解意图）记录在 `docs/LIMITATIONS.md` 中——不宣称任何 token 节省数字。二进制格式 1.2、116 个 opcode、16 个 MCP 工具不变。

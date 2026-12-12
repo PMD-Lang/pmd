@@ -489,6 +489,38 @@ struct Plan {
     /// byte, so a jump skipping it errors exactly as before.
     /// Empty on AArch64, which has no imm folding yet.
     dead_const_i64: std::collections::HashSet<usize>,
+    /// The 100M step limit provably cannot trigger
+    /// (`crate::step_limit_unreachable`), so x86_64 emission skips
+    /// the per-frame step countdown. Linux x86_64 only for now;
+    /// Windows/AArch64 keep the checks.
+    step_elide: bool,
+    /// Scalar compare frames fused with the immediately following
+    /// jump_if_false on x86_64: the compare's only use is that
+    /// jump, the jump result is unused, and nothing jumps onto
+    /// the jump frame. Emission branches directly on the compare
+    /// flags; neither result slot is stored (nothing can read
+    /// them). Linux x86_64 only, like `step_elide`.
+    cmp_jump: std::collections::HashSet<usize>,
+    /// Arg frames whose only use is a Call whose first parameter
+    /// is scalar: the argument-list length word and the slot
+    /// length word are never read, so emission skips both stores
+    /// (and the operand length load).
+    arg_scalar: std::collections::HashSet<usize>,
+    /// Frames whose result no other frame reads; scalar emission
+    /// for loop/jump/compare frames skips the dead slot store
+    /// (and validity byte, which only readers check).
+    dead_result: std::collections::HashSet<usize>,
+    /// Loop-start frames whose body contains a loop_index for
+    /// that loop; other loops skip index maintenance when the
+    /// loop_end result is also dead.
+    loops_with_index: std::collections::HashSet<usize>,
+    /// Per segment: contains a Param / Capture frame, so the
+    /// prologue must store the argument/capture list pointer.
+    seg_has_param: Vec<bool>,
+    seg_has_capture: Vec<bool>,
+    /// Per function: some ClosureNew targets it, so a scalar
+    /// return must zero rdx for the closure caller's pair store.
+    closure_targeted: Vec<bool>,
 }
 
 /// A five-frame chain `t1 = binop`, `t2 = binop t1 _`,
@@ -689,6 +721,96 @@ fn build_plan(prog: &Program, target: AotTarget) -> Result<Plan, String> {
         }
     }
 
+    // Step-limit elision + compare/jump fusion (Linux x86_64):
+    // see the Plan field docs. Both are pure emission changes;
+    // step counting for a fused jump frame is still emitted at
+    // the point the unfused code would count it.
+    let step_elide = target == AotTarget::X86_64 && crate::step_limit_unreachable(prog);
+    let mut cmp_jump = std::collections::HashSet::new();
+    if target == AotTarget::X86_64 {
+        for seg in &segments {
+            for pc in seg.start..seg.end.saturating_sub(1) {
+                let f = prog.frames[pc];
+                let g = prog.frames[pc + 1];
+                let scalar_cmp = matches!(f.op, Op::CmpGtI | Op::CmpLtI | Op::CmpEqI)
+                    || (matches!(f.op, Op::CmpGtF | Op::CmpLtF | Op::CmpEqF)
+                        && lanes[pc] == Lane::Bool);
+                if scalar_cmp
+                    && g.op == Op::JumpIfFalse
+                    && g.a == pc as i32
+                    && uses[pc] == [pc + 1]
+                    && uses[pc + 1].is_empty()
+                    && !jump_targets.contains(&(pc + 1))
+                {
+                    cmp_jump.insert(pc);
+                }
+            }
+        }
+    }
+
+    // Arg frames feeding a scalar first parameter directly, dead
+    // results, loops with an observed index, and the per-segment
+    // prologue/return predicates (see the Plan field docs).
+    let mut arg_scalar = std::collections::HashSet::new();
+    for (pc, f) in prog.frames.iter().enumerate() {
+        if f.op != Op::Arg || uses[pc].len() != 1 {
+            continue;
+        }
+        let use_frame = prog.frames[uses[pc][0]];
+        if use_frame.op == Op::Call
+            && use_frame.a == pc as i32
+            && prog.functions[use_frame.imm as usize]
+                .params
+                .first()
+                .is_some_and(|lane| matches!(lane, Lane::I64 | Lane::F64 | Lane::Bool))
+        {
+            arg_scalar.insert(pc);
+        }
+    }
+    let dead_result: std::collections::HashSet<usize> = (0..prog.frames.len())
+        .filter(|&pc| uses[pc].is_empty())
+        .collect();
+    let mut loops_with_index = std::collections::HashSet::new();
+    for seg in &segments {
+        let mut stack: Vec<usize> = Vec::new();
+        for (pc, frame) in prog.frames.iter().enumerate().take(seg.end).skip(seg.start) {
+            match frame.op {
+                Op::LoopStart => stack.push(pc),
+                Op::LoopEnd => {
+                    stack.pop();
+                }
+                Op::LoopIndex => {
+                    if let Some(&start_pc) = stack.last() {
+                        loops_with_index.insert(start_pc);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let seg_has_param: Vec<bool> = segments
+        .iter()
+        .map(|seg| {
+            prog.frames[seg.start..seg.end]
+                .iter()
+                .any(|f| f.op == Op::Param)
+        })
+        .collect();
+    let seg_has_capture: Vec<bool> = segments
+        .iter()
+        .map(|seg| {
+            prog.frames[seg.start..seg.end]
+                .iter()
+                .any(|f| f.op == Op::Capture)
+        })
+        .collect();
+    let mut closure_targeted = vec![false; prog.functions.len()];
+    for f in &prog.frames {
+        if f.op == Op::ClosureNew {
+            closure_targeted[f.imm as usize] = true;
+        }
+    }
+
     // Fused elementwise chains ending in reduce_sum (1.0.6).
     let mut fused: HashMap<usize, FusedChain> = HashMap::new();
     for seg in &segments {
@@ -832,6 +954,14 @@ fn build_plan(prog: &Program, target: AotTarget) -> Result<Plan, String> {
         array_inplace,
         array_off,
         dead_const_i64,
+        step_elide,
+        cmp_jump,
+        arg_scalar,
+        dead_result,
+        loops_with_index,
+        seg_has_param,
+        seg_has_capture,
+        closure_targeted,
     };
     // Conservative: any a/b/imm field that names an earlier frame of
     // the segment and is not proven computed keeps validity bytes
@@ -1245,7 +1375,7 @@ pub fn compile_aot(prog: &Program, target: AotTarget) -> Result<Vec<u8>, String>
             }
             if !unsupported.is_empty() {
                 return Err(format!(
-                    "target {} supports the core opcode subset only in 1.0.14;                      unsupported host-operation opcode(s): {}",
+                    "target {} supports the core opcode subset only in 1.0.15;                      unsupported host-operation opcode(s): {}",
                     target.name(),
                     unsupported.join(", ")
                 ));
@@ -1835,7 +1965,8 @@ fn build_macho(code: &mut Code, data_label: u32, import_labels: &[u32; 3]) -> Ve
 //
 // Register conventions (all helpers preserve callee-saved registers):
 //   rbx = frame base (slots / validity / loop state)
-//   r12 = remaining step budget, r13 = call depth, r14 = call count
+//   r12 = remaining step budget, r13 = call depth,
+//   r14 = remaining call budget (Linux countdown; Windows count-up)
 //   r15 = heap bump pointer; heap end lives in the data page
 //   return value in rax:rdx; argument-list pointer in rdi
 
@@ -1858,10 +1989,13 @@ mod x86 {
     const CC_AE: u8 = 3;
     const CC_E: u8 = 4;
     const CC_NE: u8 = 5;
+    const CC_BE: u8 = 6;
     const CC_A: u8 = 7;
     const CC_S: u8 = 8;
     const CC_NS: u8 = 9;
+    const CC_P: u8 = 10;
     const CC_L: u8 = 12;
+    const CC_GE: u8 = 13;
     const CC_LE: u8 = 14;
     const CC_G: u8 = 15;
 
@@ -2513,10 +2647,11 @@ mod x86 {
                 return;
             }
             // r12 = remaining step budget (countdown, 1.0.12),
-            // r13 = depth, r14 = calls := 0
+            // r13 = depth, r14 = remaining call budget (countdown;
+            // Windows counts up from 0 instead, see budget_count)
             self.mov_imm64(12, MAX_STEPS);
             self.xor_rr(13, 13);
-            self.xor_rr(14, 14);
+            self.mov_imm64(14, self.prog.call_budget as u64);
             self.emit_avx2_detect();
             // mmap(NULL, HEAP_SIZE, PROT_READ|PROT_WRITE,
             //      MAP_PRIVATE|MAP_ANONYMOUS, -1, 0)
@@ -2627,7 +2762,14 @@ mod x86 {
                                                // WriteFile(handle, ptr, len, &written, NULL):
                                                // rcx=handle, rdx=ptr, r8=len, r9=&written, [rsp+32]=0
             self.load_base_disp(8, RSP, 72);
-            self.rex(true, false, false, false);
+            // lea r9,[rsp+48]: r9 is the ModRM reg field, so REX.R
+            // must be set; without it this decodes as
+            // lea rcx,[rsp+48], clobbering the handle in rcx and
+            // leaving r9 unset, so WriteFile fails on an invalid
+            // (stack-address) handle and the process exits 1 with
+            // no output (the Windows CI pe_executes_on_windows
+            // failure through 1.0.14).
+            self.rex(true, true, false, false);
             self.code.emit(&[0x8d]);
             self.modrm(1, 9, RSP);
             self.code.emit(&[0x24, 48]); // lea r9,[rsp+48]
@@ -2830,9 +2972,19 @@ mod x86 {
             self.code.emit(&off.to_le_bytes());
             self.code.emit(&[0x01]);
         }
+        /// Whether rax still holds frame `operand`'s word0 at
+        /// frame `cur`: it was cached by the immediately preceding
+        /// emitted frame, possibly with dead const_i64 frames in
+        /// between (they emit no rax-clobbering code; a merge at
+        /// any of those frames cleared the cache in emit_frame).
+        fn rax_cached(&self, cur: usize, operand: i32) -> bool {
+            operand >= 0
+                && self.rax_cache == Some(operand as usize)
+                && (operand as usize + 1..cur).all(|pc| self.plan.dead_const_i64.contains(&pc))
+        }
         fn load_operand(&mut self, reg: u8, seg: usize, cur: usize, operand: i32) {
             self.check_valid(seg, cur, operand);
-            if self.rax_cache == Some(operand as usize) && operand as usize + 1 == cur {
+            if self.rax_cached(cur, operand) {
                 self.rax_cache = None;
                 if reg != RAX {
                     self.mov_rr(reg, RAX);
@@ -2870,6 +3022,90 @@ mod x86 {
             if reg == RAX {
                 self.rax_cache = Some(pc);
             }
+        }
+        /// `store_result` unless the result is dead (no frame
+        /// reads it): then neither the slot store nor the validity
+        /// byte (only readers check it) is emitted.
+        fn store_result_maybe_dead(&mut self, seg: usize, pc: usize, reg: u8) {
+            if self.plan.dead_result.contains(&pc) {
+                self.rax_cache = None;
+            } else {
+                self.store_result(seg, pc, reg);
+            }
+        }
+        /// Count one executed frame against the step limit,
+        /// unless the limit provably cannot trigger
+        /// (`Plan::step_elide`).
+        fn step_count(&mut self) {
+            if self.plan.step_elide {
+                return;
+            }
+            self.dec_reg(12);
+            let stub = self.fail("pmd runtime error: step limit exceeded\n".into());
+            self.jcc(CC_S, stub);
+        }
+        /// `step_count` preserving the flags of a preceding
+        /// compare (fused compare+jump counts the jump frame
+        /// between the compare and its branch).
+        fn step_count_preserving_flags(&mut self) {
+            if self.plan.step_elide {
+                return;
+            }
+            self.code.emit(&[0x9c]); // pushfq
+            self.step_count();
+            self.code.emit(&[0x9d]); // popfq
+        }
+        /// Count one call against the call budget, jumping to
+        /// `stub` when it is exceeded. Linux counts r14 down from
+        /// the budget (initialized in emit_start), so going
+        /// negative is the error — one dec + sign branch instead
+        /// of inc + imm32 compare. Windows keeps the count-up
+        /// form (its start sequence is unchanged).
+        fn budget_count(&mut self, stub: u32) {
+            if self.windows {
+                self.inc_reg(14);
+                self.cmp_imm(14, self.prog.call_budget as i32);
+                self.jcc(CC_A, stub);
+            } else {
+                self.dec_reg(14);
+                self.jcc(CC_S, stub);
+            }
+        }
+        /// Copy rcx bytes from rsi to rdi (rep movsb semantics:
+        /// both pointers advance by the length, rcx ends at 0;
+        /// clobbers rdx). Lengths of 8..=256 use a qword loop
+        /// with an overlapping tail qword, which beats rep
+        /// movsb startup on the short strings concat usually
+        /// builds; the tail load/store stay inside the source /
+        /// destination ranges because the length is at least 8.
+        /// Shorter and longer copies keep rep movsb.
+        fn emit_copy(&mut self) {
+            let rep_l = self.code.label();
+            let done_l = self.code.label();
+            self.cmp_imm(RCX, 8);
+            self.jcc(CC_B, rep_l);
+            self.cmp_imm(RCX, 256);
+            self.jcc(CC_A, rep_l);
+            let loop_l = self.code.label();
+            self.code.place(loop_l);
+            self.load_base_disp(RDX, RSI, 0);
+            self.store_base_disp(RDX, RDI, 0);
+            self.add_imm(RSI, 8);
+            self.add_imm(RDI, 8);
+            self.sub_imm(RCX, 8);
+            self.cmp_imm(RCX, 8);
+            self.jcc(CC_AE, loop_l);
+            self.test_rr(RCX, RCX);
+            self.jcc(CC_E, done_l);
+            self.load_indexed_disp(RDX, RSI, RCX, 0, -8);
+            self.store_indexed_disp(RDX, RDI, RCX, 0, -8);
+            self.add_rr(RDI, RCX);
+            self.add_rr(RSI, RCX);
+            self.xor_rr(RCX, RCX);
+            self.jmp(done_l);
+            self.code.place(rep_l);
+            self.code.emit(&[0xf3, 0xa4]); // rep movsb
+            self.code.place(done_l);
         }
         fn store_result2(&mut self, seg: usize, pc: usize, reg0: u8, reg1: u8) {
             let off = self.seg(seg).slot_off(pc);
@@ -2948,10 +3184,16 @@ mod x86 {
             let frame_size = self.seg(seg).frame_size();
             self.sub_imm(RSP, frame_size);
             self.mov_rr(RBX, RSP);
-            self.store_off(RDI, 0);
-            self.store_off(RSI, 8); // capture list pointer
-                                    // Zero the validity bytes: rep stosb (skipped when every
-                                    // operand use in this segment is proven computed).
+            // Argument/capture list pointers are stored only when
+            // a Param/Capture frame can read them back.
+            if self.plan.seg_has_param[seg] {
+                self.store_off(RDI, 0);
+            }
+            if self.plan.seg_has_capture[seg] {
+                self.store_off(RSI, 8); // capture list pointer
+            }
+            // Zero the validity bytes: rep stosb (skipped when every
+            // operand use in this segment is proven computed).
             if self.plan.seg_needs_validity[seg] {
                 let valid_base = 16 + (self.seg(seg).len() * 16) as i32;
                 self.rex(true, false, false, false);
@@ -2974,6 +3216,12 @@ mod x86 {
                         self.code.place(self.frame_labels[skipped]);
                     }
                     pc += 5;
+                } else if self.plan.cmp_jump.contains(&pc) {
+                    // The compare emitted the fused branch; the
+                    // jump frame's label lands on the fallthrough
+                    // (nothing jumps onto it, by the analysis).
+                    self.code.place(self.frame_labels[pc + 1]);
+                    pc += 2;
                 } else {
                     pc += 1;
                 }
@@ -3009,19 +3257,21 @@ mod x86 {
             self.code.place(self.frame_labels[pc]);
             // Step limit, matching the interpreter: r12 counts
             // down from MAX_STEPS; going negative is the error.
-            // One dec + sign branch per frame, no imm32 compare.
-            self.dec_reg(12);
-            let stub = self.fail("pmd runtime error: step limit exceeded\n".into());
-            self.jcc(CC_S, stub);
+            // One dec + sign branch per frame, no imm32 compare;
+            // skipped entirely when the limit provably cannot
+            // trigger (`Plan::step_elide`).
+            self.step_count();
 
             let f = self.prog.frames[pc];
             let lane = self.plan.lanes[pc];
             if let Some(chain) = self.plan.fused.get(&pc).copied() {
                 // Count the four skipped frames against the step
                 // limit exactly as unfused emission would.
-                self.sub_imm(12, 4);
-                let stub = self.fail("pmd runtime error: step limit exceeded\n".into());
-                self.jcc(CC_S, stub);
+                if !self.plan.step_elide {
+                    self.sub_imm(12, 4);
+                    let stub = self.fail("pmd runtime error: step limit exceeded\n".into());
+                    self.jcc(CC_S, stub);
+                }
                 self.emit_fused_chain(seg, pc, chain);
                 return;
             }
@@ -3031,9 +3281,10 @@ mod x86 {
                         // Every use folds this constant into an
                         // immediate (1.0.14): no mov/store. The
                         // step count above and the validity byte
-                        // keep jump-skipped reads erroring.
+                        // keep jump-skipped reads erroring. rax is
+                        // untouched, so a cached operand survives
+                        // across this frame (`rax_cached`).
                         self.set_valid(seg, pc);
-                        self.rax_cache = None;
                     } else {
                         let bits = self.prog.consts[f.imm as usize];
                         self.mov_imm64(RAX, bits);
@@ -3061,8 +3312,7 @@ mod x86 {
                     // park it in rcx instead of reloading the slot.
                     // The len word still loads from the slot, so
                     // non-scalar arguments are unaffected.
-                    let cached =
-                        f.a >= 0 && self.rax_cache == Some(f.a as usize) && f.a as usize + 1 == pc;
+                    let cached = self.rax_cached(pc, f.a);
                     if cached {
                         self.mov_rr(RCX, RAX);
                     }
@@ -3073,15 +3323,22 @@ mod x86 {
                     self.code.emit(&self.plan.arg_off[&pc].to_le_bytes());
                     let off = self.seg(seg).slot_off(pc);
                     self.store_off(RAX, off);
-                    self.store_imm_off(off + 8, 1);
+                    // Scalar first parameter fed directly to a
+                    // call: neither length word is ever read.
+                    let scalar = self.plan.arg_scalar.contains(&pc);
+                    if !scalar {
+                        self.store_imm_off(off + 8, 1);
+                    }
                     self.set_valid(seg, pc);
                     let aoff = self.seg(seg).slot_off(f.a as usize);
                     if !cached {
                         self.load_off(RCX, aoff);
                     }
-                    self.load_off(RDX, aoff + 8);
                     self.store_base_disp(RCX, RAX, 0);
-                    self.store_base_disp(RDX, RAX, 8);
+                    if !scalar {
+                        self.load_off(RDX, aoff + 8);
+                        self.store_base_disp(RDX, RAX, 8);
+                    }
                     self.rax_cache = Some(pc); // rax = arg list ptr
                 }
                 Op::ArgPush => {
@@ -3144,8 +3401,6 @@ mod x86 {
                         ),
                     );
                     self.jcc(CC_AE, stub);
-                    self.inc_reg(14);
-                    self.cmp_imm(14, self.prog.call_budget as i32);
                     let stub = self.frame_fail(
                         pc,
                         &format!(
@@ -3153,13 +3408,17 @@ mod x86 {
                             self.prog.call_budget
                         ),
                     );
-                    self.jcc(CC_A, stub);
+                    self.budget_count(stub);
                     if nparams == 0 {
                         self.xor_rr(RDI, RDI);
                     } else {
                         self.load_operand(RDI, seg, pc, f.a);
                     }
-                    self.xor_rr(RSI, RSI); // plain calls have no captures
+                    // Plain calls have no captures; rsi is only
+                    // read (and stored) when the callee captures.
+                    if self.plan.seg_has_capture[f.imm as usize] {
+                        self.xor_rr(RSI, RSI);
+                    }
                     self.inc_reg(13);
                     let _ = entry;
                     let target = self.seg_entry_labels[f.imm as usize];
@@ -3174,7 +3433,16 @@ mod x86 {
                 Op::Return => {
                     self.load_operand(RAX, seg, pc, f.a);
                     if matches!(lane, Lane::I64 | Lane::F64 | Lane::Bool) {
-                        self.xor_rr(RDX, RDX);
+                        // rdx is read after a scalar return only by
+                        // a closure caller's pair store; plain
+                        // callers store rax alone.
+                        if self
+                            .seg(seg)
+                            .func
+                            .is_some_and(|fi| self.plan.closure_targeted[fi])
+                        {
+                            self.xor_rr(RDX, RDX);
+                        }
                     } else {
                         self.load_operand_len(RDX, seg, f.a);
                     }
@@ -3230,8 +3498,6 @@ mod x86 {
                         ),
                     );
                     self.jcc(CC_AE, stub);
-                    self.inc_reg(14);
-                    self.cmp_imm(14, self.prog.call_budget as i32);
                     let stub = self.frame_fail(
                         pc,
                         &format!(
@@ -3239,7 +3505,7 @@ mod x86 {
                             self.prog.call_budget
                         ),
                     );
-                    self.jcc(CC_A, stub);
+                    self.budget_count(stub);
                     // Argument list with the single i64 argument.
                     self.mov_imm64(RDI, 128);
                     self.call(self.alloc);
@@ -3485,31 +3751,78 @@ mod x86 {
                     if lane == Lane::Bool {
                         self.check_valid(seg, pc, f.a);
                         self.check_valid(seg, pc, f.b);
-                        self.movsd_load_off(0, self.seg(seg).slot_off(f.a as usize));
-                        self.movsd_load_off(1, self.seg(seg).slot_off(f.b as usize));
-                        self.emit_cmp_f(f.op);
-                        self.store_result(seg, pc, RAX);
+                        if self.plan.dead_result.contains(&pc) {
+                            self.rax_cache = None;
+                        } else if self.plan.cmp_jump.contains(&pc) {
+                            // Fused jump_if_false: branch directly
+                            // on comisd flags. NaN sets CF/ZF/PF,
+                            // so gt/lt are false under JBE and eq
+                            // is false under JP or JNE.
+                            self.movsd_load_off(0, self.seg(seg).slot_off(f.a as usize));
+                            self.movsd_load_off(1, self.seg(seg).slot_off(f.b as usize));
+                            match f.op {
+                                Op::CmpLtF => self.comisd(1, 0),
+                                _ => self.comisd(0, 1),
+                            }
+                            self.step_count_preserving_flags();
+                            let target =
+                                self.target_label(seg, self.prog.frames[pc + 1].imm as usize);
+                            if f.op == Op::CmpEqF {
+                                self.jcc(CC_P, target);
+                                self.jcc(CC_NE, target);
+                            } else {
+                                self.jcc(CC_BE, target);
+                            }
+                            self.rax_cache = None;
+                        } else {
+                            self.movsd_load_off(0, self.seg(seg).slot_off(f.a as usize));
+                            self.movsd_load_off(1, self.seg(seg).slot_off(f.b as usize));
+                            self.emit_cmp_f(f.op);
+                            self.store_result(seg, pc, RAX);
+                        }
                     } else {
                         self.vec_cmp_f(seg, pc, f.op);
                     }
                 }
                 Op::CmpGtI | Op::CmpLtI | Op::CmpEqI => {
-                    self.load_operand(RAX, seg, pc, f.a);
-                    if let Some(imm) = self.const_i64_imm(f.b) {
+                    if self.plan.dead_result.contains(&pc) {
+                        self.check_valid(seg, pc, f.a);
                         self.check_valid(seg, pc, f.b);
-                        self.cmp_imm(RAX, imm);
+                        self.rax_cache = None;
                     } else {
-                        self.load_operand(RCX, seg, pc, f.b);
-                        self.cmp_rr(RAX, RCX);
+                        self.load_operand(RAX, seg, pc, f.a);
+                        if let Some(imm) = self.const_i64_imm(f.b) {
+                            self.check_valid(seg, pc, f.b);
+                            self.cmp_imm(RAX, imm);
+                        } else {
+                            self.load_operand(RCX, seg, pc, f.b);
+                            self.cmp_rr(RAX, RCX);
+                        }
+                        if self.plan.cmp_jump.contains(&pc) {
+                            // Fused jump_if_false: branch on the
+                            // inverse condition; neither result
+                            // slot is stored (nothing reads them).
+                            self.step_count_preserving_flags();
+                            let target =
+                                self.target_label(seg, self.prog.frames[pc + 1].imm as usize);
+                            let cc = match f.op {
+                                Op::CmpGtI => CC_LE,
+                                Op::CmpLtI => CC_GE,
+                                _ => CC_NE,
+                            };
+                            self.jcc(cc, target);
+                            self.rax_cache = None;
+                        } else {
+                            let cc = match f.op {
+                                Op::CmpGtI => CC_G,
+                                Op::CmpLtI => CC_L,
+                                _ => CC_E,
+                            };
+                            self.setcc(0, cc);
+                            self.movzx_rax_al();
+                            self.store_result(seg, pc, RAX);
+                        }
                     }
-                    let cc = match f.op {
-                        Op::CmpGtI => CC_G,
-                        Op::CmpLtI => CC_L,
-                        _ => CC_E,
-                    };
-                    self.setcc(0, cc);
-                    self.movzx_rax_al();
-                    self.store_result(seg, pc, RAX);
                 }
                 Op::Select => {
                     if lane == Lane::VecF64 {
@@ -3574,7 +3887,7 @@ mod x86 {
                 }
                 Op::JumpIfFalse => {
                     self.load_operand(RAX, seg, pc, f.a);
-                    self.store_result(seg, pc, RAX);
+                    self.store_result_maybe_dead(seg, pc, RAX);
                     self.test_rr(RAX, RAX);
                     let target = self.target_label(seg, f.imm as usize);
                     self.jcc(CC_E, target);
@@ -3588,10 +3901,17 @@ mod x86 {
                     self.cmp_imm(RAX, MAX_LOOP_ITERATIONS as i32);
                     let stub = self.frame_fail(pc, "loop count out of allowed range");
                     self.jcc(CC_G, stub);
-                    self.store_result(seg, pc, RAX);
+                    self.store_result_maybe_dead(seg, pc, RAX);
                     let loff = self.seg(seg).loop_off(depth);
                     self.store_off(RAX, loff);
-                    self.store_imm_off(loff + 8, 0);
+                    // Index state is maintained only when a
+                    // loop_index reads it or the loop_end result
+                    // (final index + 1) is used.
+                    if self.plan.loops_with_index.contains(&pc)
+                        || !self.plan.dead_result.contains(&end_pc)
+                    {
+                        self.store_imm_off(loff + 8, 0);
+                    }
                     self.test_rr(RAX, RAX);
                     let target = self.target_label(seg, end_pc + 1);
                     self.jcc(CC_E, target);
@@ -3599,22 +3919,32 @@ mod x86 {
                 Op::LoopEnd => {
                     let (depth, start_pc) = self.plan.loop_end[&pc];
                     let loff = self.seg(seg).loop_off(depth);
+                    let keep_index = self.plan.loops_with_index.contains(&start_pc)
+                        || !self.plan.dead_result.contains(&pc);
                     self.load_off(RAX, loff);
                     self.dec_reg(RAX);
                     self.store_off(RAX, loff);
                     self.test_rr(RAX, RAX);
                     let done = self.code.label();
                     self.jcc(CC_LE, done);
-                    self.load_off(RCX, loff + 8);
-                    self.inc_reg(RCX);
-                    self.store_off(RCX, loff + 8);
-                    self.store_result(seg, pc, RCX);
+                    if keep_index {
+                        self.load_off(RCX, loff + 8);
+                        self.inc_reg(RCX);
+                        self.store_off(RCX, loff + 8);
+                        self.store_result_maybe_dead(seg, pc, RCX);
+                    } else {
+                        self.rax_cache = None;
+                    }
                     let target = self.frame_labels[start_pc + 1];
                     self.jmp(target);
                     self.code.place(done);
-                    self.load_off(RCX, loff + 8);
-                    self.inc_reg(RCX);
-                    self.store_result(seg, pc, RCX);
+                    if keep_index {
+                        self.load_off(RCX, loff + 8);
+                        self.inc_reg(RCX);
+                        self.store_result_maybe_dead(seg, pc, RCX);
+                    } else {
+                        self.rax_cache = None;
+                    }
                 }
                 Op::LoopIndex => {
                     let depth = self.plan.loop_index_depth[&pc];
@@ -3764,10 +4094,10 @@ mod x86 {
                     self.mov_rr(RDI, RAX);
                     self.load_off(RSI, aoff);
                     self.mov_rr(RCX, 8);
-                    self.code.emit(&[0xf3, 0xa4]); // rep movsb
+                    self.emit_copy();
                     self.load_off(RSI, boff);
                     self.mov_rr(RCX, 9);
-                    self.code.emit(&[0xf3, 0xa4]); // rep movsb
+                    self.emit_copy();
                     self.mov_rr(RAX, 11);
                     self.mov_rr(RDX, 10);
                     self.store_result2(seg, pc, RAX, RDX);
@@ -3943,11 +4273,21 @@ mod x86 {
             // rax = ctx (data page); ctx[1] = heap cursor (r15)
             self.lea_label(RAX, self.data_label);
             self.store_base_disp(15, RAX, 8);
-            // ctx[3] = opcode byte, ctx[4] = frame index
-            self.mov_imm64(RCX, rt_op_code(f.op));
-            self.store_base_disp(RCX, RAX, 24);
-            self.mov_imm64(RCX, pc as u64);
-            self.store_base_disp(RCX, RAX, 32);
+            // ctx[3] = opcode, ctx[4] = frame index. Both fit
+            // u32 and their upper halves are never written by
+            // anyone (the data page starts zeroed), so dword
+            // immediate stores suffice.
+            if pc <= u32::MAX as usize {
+                for (disp, val) in [(24u8, rt_op_code(f.op) as u32), (32, pc as u32)] {
+                    self.code.emit(&[0xc7, 0x40, disp]);
+                    self.code.emit(&val.to_le_bytes());
+                }
+            } else {
+                self.mov_imm64(RCX, rt_op_code(f.op));
+                self.store_base_disp(RCX, RAX, 24);
+                self.mov_imm64(RCX, pc as u64);
+                self.store_base_disp(RCX, RAX, 32);
+            }
             // ctx[5] = destination slot address
             let dst_off = self.seg(seg).slot_off(pc);
             self.rex(true, false, false, false);
@@ -3955,7 +4295,11 @@ mod x86 {
             self.modrm(2, RCX, RBX);
             self.code.emit(&dst_off.to_le_bytes()); // lea rcx,[rbx+dst]
             self.store_base_disp(RCX, RAX, 40);
-            // ctx[6..9] = operand slot addresses (or null)
+            // ctx[6..9] = operand slot addresses. ctx[6] is
+            // always written (null when unused: the FFI handler
+            // dereferences it before checking the argument
+            // count); unused ctx[7]/ctx[8] are stale but unread,
+            // like ctx[9..11] below.
             for (field, used, operand) in [(48, use_a, f.a), (56, use_b, f.b), (64, use_c, f.imm)] {
                 if used {
                     let off = self.seg(seg).slot_off(operand as usize);
@@ -3963,8 +4307,10 @@ mod x86 {
                     self.code.emit(&[0x8d]);
                     self.modrm(2, RCX, RBX);
                     self.code.emit(&off.to_le_bytes());
-                } else {
+                } else if field == 48 {
                     self.xor_rr(RCX, RCX);
+                } else {
+                    continue;
                 }
                 self.store_base_disp(RCX, RAX, field);
             }

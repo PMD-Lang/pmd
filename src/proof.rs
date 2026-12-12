@@ -21,6 +21,26 @@
 //!   capability set, raised limits, or a program the verifier
 //!   rejects. That is the property a consumer (CI gate, registry,
 //!   another agent) actually needs.
+//!
+//!   Scope, stated precisely (1.0.15, PMD-013; also embedded in
+//!   every certificate as the `scope` object, which verification
+//!   recomputes and requires to match exactly): a valid certificate
+//!   guarantees only that this exact program (semantic fingerprint
+//!   and `.pd` SHA-256) passes the Pmd verifier at the named
+//!   `verifierVersion`, declares/uses exactly the listed
+//!   capabilities and effect sites, and carries the listed call
+//!   limits and budget summary. It does **not** guarantee that the
+//!   program is correct, safe, terminates within any wall-clock
+//!   bound, or was approved by any trusted party; it is not a
+//!   formal proof, not a signature, and not an OS sandbox. The
+//!   trusted computing base is the verifier + fingerprint code in
+//!   this toolchain version, the SHA-256 implementation, and the
+//!   host runtime that later executes the program (capabilities are
+//!   a manifest the runtime enforces for its own opcodes; `ffi` and
+//!   file paths still run with host-process trust). Certificates
+//!   from another toolchain version, with unknown/extra fields, or
+//!   with any edited byte fail verification: re-certify with the
+//!   current toolchain instead of trusting a stale document.
 //! - **Deterministic replay** ([`make_recording`] /
 //!   [`replay_recording`]) — run a program recording every
 //!   capability effect in order (clock reads, random draws, file
@@ -217,6 +237,64 @@ fn certificate_body(prog: &Program) -> Result<JsonValue, String> {
             ]),
         ),
         (
+            "scope",
+            obj(vec![
+                (
+                    "guarantees",
+                    JsonValue::Arr(
+                        [
+                            "the program identified by fingerprint + pdSha256 passes the Pmd verifier at verifierVersion",
+                            "capabilitiesDeclared/capabilitiesUsed/effectSites are exactly what the verifier and audit recompute for that program",
+                            "maxCallDepth/callBudget and the budget summary are the values declared in / computed from that program",
+                        ]
+                        .iter()
+                        .map(|g| text(*g))
+                        .collect(),
+                    ),
+                ),
+                (
+                    "notGuaranteed",
+                    JsonValue::Arr(
+                        [
+                            "program correctness or business-logic validity",
+                            "approval by any trusted party (this is not a cryptographic signature; anyone can certify a program that truly verifies)",
+                            "termination or any wall-clock/resource bound beyond the declared call limits",
+                            "OS-level sandboxing: file paths and ffi run with host-process trust",
+                            "safety of native AOT binaries built from the program (certify the source/.pd, build with the same toolchain)",
+                        ]
+                        .iter()
+                        .map(|g| text(*g))
+                        .collect(),
+                    ),
+                ),
+                (
+                    "trustedComputingBase",
+                    JsonValue::Arr(
+                        [
+                            "the Pmd verifier and semantic fingerprint in verifierVersion",
+                            "the SHA-256 digest seal (tamper-evidence for the document, not authenticity of the issuer)",
+                            "the host runtime/interpreter or native runtime that executes the program",
+                        ]
+                        .iter()
+                        .map(|g| text(*g))
+                        .collect(),
+                    ),
+                ),
+                (
+                    "assumptions",
+                    JsonValue::Arr(
+                        [
+                            "the verifier is sound for the properties it checks (SSA order, lanes, capabilities, limits, statically proven array bounds)",
+                            "runtime bounds/type checks remain enabled for everything not proven statically",
+                        ]
+                        .iter()
+                        .map(|g| text(*g))
+                        .collect(),
+                    ),
+                ),
+            ]),
+        ),
+        (
             "claim",
             text(
                 "this exact program (fingerprint + pdSha256) passes the Pmd verifier \
@@ -297,12 +375,31 @@ pub fn verify_certificate(prog: &Program, certificate: &JsonValue) -> Certificat
             };
         }
     };
+    // Unknown/extra fields are a mismatch: a certificate is an
+    // exact document, not a bag of claims a consumer might read
+    // selectively (PMD-013 tamper surface).
+    if let (JsonValue::Obj(cert_pairs), JsonValue::Obj(expected_pairs)) = (certificate, &expected) {
+        for (key, _) in cert_pairs {
+            if key != "digest" && !expected_pairs.iter().any(|(k, _)| k == key) {
+                mismatches.push(format!("{key}: unknown field in certificate"));
+            }
+        }
+    }
     if let JsonValue::Obj(expected_pairs) = &expected {
         for (key, want) in expected_pairs {
-            // Version fields describe the issuer; a certificate from
-            // another toolchain version is still checkable field by
-            // field, so they are reported, not required to match.
+            // Version fields must match this toolchain exactly
+            // (PMD-013): a stale certificate from another verifier
+            // version is re-issued, never trusted as-is, because
+            // verifier semantics are part of the claim.
             if key == "pmdVersion" || key == "verifierVersion" {
+                match certificate.get(key).and_then(|v| v.as_str()) {
+                    Some(got) if got == VERSION => {}
+                    Some(got) => mismatches.push(format!(
+                        "{key}: certificate is from toolchain {got}, this verifier is \
+                         {VERSION}; re-certify with the current toolchain"
+                    )),
+                    None => mismatches.push(format!("{key}: missing from certificate")),
+                }
                 continue;
             }
             match certificate.get(key) {

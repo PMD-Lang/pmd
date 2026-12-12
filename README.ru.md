@@ -13,7 +13,7 @@
 **Pmd — бинарный язык программирования, созданный для того, чтобы ИИ-агенты писали, проверяли и запускали код.** Программы представляют собой графы фиксированных 16-байтных кадров инструкций. Статический верификатор до запуска проверяет структуру, границы, типы, ограничения вызовов и выданные возможности, а символьная форма ассемблера (`.pds`) делает программы читаемыми и для людей, и для агентов.
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.14](https://img.shields.io/badge/Version-1.0.14-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.15](https://img.shields.io/badge/Version-1.0.15-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -43,6 +43,7 @@
 
 | Версия | Основные изменения |
 |---|---|
+| 1.0.15 | Technical-review fixes (PMD-001..013): repair capability policy + audit trail, static bounds analysis, type-aware verified repair, certificate scope/tamper tests, SQLite loader diagnostics, seeded differential/fuzz tests, honest limitations doc (`docs/LIMITATIONS.md`). |
 | 1.0.14 | Исправления Windows (кодирование SIB в PE, SQLite через winsqlite3.dll), статическая раздача `.well-known`, производительность интерпретатора и нативного кода. |
 | 1.0.13 | Proof pack: сборка из чистого исходника, сайт на Pmd, API Pmd + SQLite, записанный HTTP-нагрузочный тест; исправления CI macOS/Windows. |
 | 1.0.12 | Нативная производительность: кодогенерация x86_64 и инлайн операций со строками/JSON; fib, строки, JSON и малые массивы быстрее в одной сессии измерений. |
@@ -60,7 +61,7 @@
 
 ## Установка
 
-Скачайте Pmd 1.0.14 из [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): архивы для Linux x86_64 и AArch64 или пакет Debian, с проверкой по `SHA256SUMS`.
+Скачайте Pmd 1.0.15 из [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): архивы для Linux x86_64 и AArch64 или пакет Debian, с проверкой по `SHA256SUMS`.
 
 ```sh
 ./install.sh
@@ -70,6 +71,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-Текущая стабильная версия — 1.0.14. Полная спецификация — [SPEC.md](SPEC.md) (на английском); эта страница является кратким изложением.
+Текущая стабильная версия — 1.0.15. Полная спецификация — [SPEC.md](SPEC.md) (на английском); эта страница является кратким изложением.
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

@@ -1,6 +1,6 @@
 # AGENTS.md — writing Pmd as an AI agent
 
-Pmd 1.0.14 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
+Pmd 1.0.15 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
 language designed for AI agents to write software in. This file is the short
 operating manual for writing correct `.pds` programs. The full
 reference is `llms-full.txt`; the specification is `SPEC.md`; runnable
@@ -60,16 +60,22 @@ Four tools answer questions about a program without executing it —
 CLI subcommands with `--json`, and MCP tools of the same names:
 
 - **`repair`** (`pmd repair file.pds [--write]`) — feed it a broken
-  program. It returns each round's diagnostic plus concrete patches
-  (`add_capability`, `fix_opcode`, `swap_lane_opcode`,
-  `insert_conversion`, ...). Safe fixes — a missing capability, an
-  unambiguous opcode/capability typo — are applied automatically and
-  re-checked until the program verifies; the rest are suggestions
-  with `before`/`after` text for you to apply. It never guesses at
-  logic: a lane mismatch is suggested, not auto-fixed, and an
-  ambiguous typo (`add` → `add_f` or `add_i`?) is never applied.
-  Note `add_capability` widens what the program may do — check the
-  result with `audit` when the source is untrusted.
+  program. It returns each round's diagnostic plus concrete,
+  type-aware, verified patches (`add_capability`, `fix_opcode`,
+  `swap_lane_opcode`, `insert_conversion`, `fix_value_name`, ...).
+  Safe fixes — an unambiguous opcode/value typo with a single
+  verified candidate — are applied automatically and re-checked
+  until the program verifies; the rest are suggestions with
+  `before`/`after` text for you to apply. It never guesses at
+  logic: a lane mismatch is suggested, not auto-fixed, an
+  ambiguous typo (`add` → `add_f` or `add_i`?) is never applied,
+  and a wrong-type patch (`add_f` for `i64 + str`) is filtered
+  out. **Repair never adds a capability by default (1.0.15):**
+  `add_capability` needs explicit approval
+  (`--allow-capability-escalation` or `--allow stdio`; `--deny`
+  always wins), and every capability decision is in the report's
+  audit trail. Check the result with `audit` when the source is
+  untrusted.
 - **`audit`** (`pmd audit file.pds --deny ffi,fs_write`) — declared
   vs used capabilities, unused declarations, every effect site
   (frame, opcode, literal path or FFI `library:symbol`), and a
@@ -104,6 +110,9 @@ CLI subcommands with `--json`, and MCP tools of the same names:
   proves "this exact program verifies with exactly these capabilities
   and limits", not "a trusted party approved it". `certify` refuses
   programs that do not verify — fix them first (`repair`).
+  Certificates embed their scope/TCB and must match the current
+  toolchain version exactly; stale or edited certificates fail
+  verification — re-certify, don't trust the old document.
 - **`record` / `replay`** (`pmd record file.pds [--call FN --arg S]`,
   `pmd replay file.pds recording.json`) — use to reproduce a run
   exactly: debugging a clock/random/file-dependent failure, pinning a

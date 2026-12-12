@@ -49,10 +49,12 @@
 //!   string (code, position, fix hint). A program that fails to
 //!   assemble/verify gets its failure explained instead.
 //! - `repair` — repair loop for a broken program: per-round
-//!   diagnostic plus machine-readable patches; safe fixes (missing
-//!   capability, unambiguous opcode/capability typo) are applied and
-//!   re-checked until the program verifies. Returns the repaired
-//!   source; never executes anything.
+//!   diagnostic plus machine-readable, type-aware verified patches;
+//!   safe fixes (unambiguous verified opcode/value typo) are applied
+//!   and re-checked until the program verifies. Capabilities are
+//!   never added by default (1.0.15): `allowCapabilityEscalation` /
+//!   `allow` approve, `deny` always wins, decisions are in
+//!   `auditTrail`. Returns the repaired source; never executes.
 //! - `audit` — capability audit: declared vs used, every effect
 //!   site (file/clock/random/FFI/stdio), and a policy verdict
 //!   against `allow` / `deny` lists, for CI gating.
@@ -374,18 +376,49 @@ fn tools_list() -> JsonValue {
             ),
             tool(
                 "repair",
-                "Repair a broken Pmd program: returns the structured diagnostic for each round plus concrete machine-readable patches (add_capability, fix_opcode, swap_lane_opcode, insert_conversion, ...). Safe, unambiguous fixes (missing capability declaration, opcode/capability-name typo with a single closest match) are applied automatically and re-checked until the program verifies or maxRounds is reached; other patches are suggestions to apply yourself. Returns repairedSource and ok. Does not execute the program and does not write files.",
-                program_schema(vec![(
-                    "maxRounds",
-                    prop(
-                        "integer",
-                        "Maximum repair rounds, 1..=32. Default: 8.",
+                "Repair a broken Pmd program: returns the structured diagnostic for each round plus concrete machine-readable, type-aware verified patches (add_capability, fix_opcode, swap_lane_opcode, insert_conversion, fix_value_name, ...). Safe, unambiguous fixes (opcode/value typo with a single verified candidate) are applied automatically and re-checked until the program verifies or maxRounds is reached; other patches are suggestions to apply yourself. Repair NEVER adds a capability by default: pass allowCapabilityEscalation=true or allow=[...] to approve capability additions (deny=[...] always wins); every capability decision is returned in auditTrail. Returns repairedSource and ok. Does not execute the program and does not write files.",
+                program_schema(vec![
+                    (
+                        "maxRounds",
+                        prop(
+                            "integer",
+                            "Maximum repair rounds, 1..=32. Default: 8.",
+                        ),
                     ),
-                )]),
+                    (
+                        "allowCapabilityEscalation",
+                        prop(
+                            "boolean",
+                            "Approve repair adding missing capability declarations. Default false: add_capability is only suggested.",
+                        ),
+                    ),
+                    (
+                        "allow",
+                        obj(vec![
+                            ("type", text("array")),
+                            ("items", obj(vec![("type", text("string"))])),
+                            (
+                                "description",
+                                text("Pre-approved capabilities repair may add; anything else is blocked."),
+                            ),
+                        ]),
+                    ),
+                    (
+                        "deny",
+                        obj(vec![
+                            ("type", text("array")),
+                            ("items", obj(vec![("type", text("string"))])),
+                            (
+                                "description",
+                                text("Capabilities repair must never add (wins over allow/escalation)."),
+                            ),
+                        ]),
+                    ),
+                ]),
             ),
             tool(
                 "audit",
-                "Capability audit of a Pmd program: capabilities declared vs actually used, unused declarations, every effect site (file/clock/random/FFI/stdio with frame and literal path or library:symbol when known), and a policy verdict. Pass allow and/or deny as arrays of capability names (stdio, fs_read, fs_write, net, clock, random, ffi) to gate CI; ok/verdict is fail on any violation. Does not execute the program.",
+                "Capability audit of a Pmd program: capabilities declared vs actually used, unused declarations, every effect site (file/clock/random/FFI/stdio with frame and literal path or library:symbol when known), and a policy verdict. Pass allow and/or deny as arrays of capability names (stdio, fs_read, fs_write, net, clock, random, ffi, db) to gate CI; ok/verdict is fail on any violation. Does not execute the program.",
                 program_schema(vec![
                     (
                         "allow",
@@ -1183,7 +1216,17 @@ fn repair_tool(args: &JsonValue) -> JsonValue {
         Ok(source) => source,
         Err(e) => return tool_error(e),
     };
-    let report = crate::agent::repair_source(&source, max_rounds);
+    let policy = match (|| -> Result<crate::agent::RepairPolicy, String> {
+        Ok(crate::agent::RepairPolicy {
+            allow: capability_list_arg(args, "allow")?,
+            deny: capability_list_arg(args, "deny")?.unwrap_or_default(),
+            allow_capability_escalation: bool_arg(args, "allowCapabilityEscalation")?,
+        })
+    })() {
+        Ok(policy) => policy,
+        Err(e) => return tool_error(e),
+    };
+    let report = crate::agent::repair_source_with_policy(&source, max_rounds, &policy);
     let human = report.to_human();
     tool_result(report.to_json(), human, false)
 }

@@ -7,6 +7,93 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 for the toolchain. The `.pd` binary format is versioned separately; see
 `SPEC.md`.
 
+## [1.0.15] - 2026-12-12
+
+Technical-review release: fixes for PMD-001..013 from the v1.0.13
+technical review, plus the Windows PE and performance work already
+in the tree. Binary format 1.2, 116 opcodes, and 16 MCP tools are
+unchanged. **Breaking behaviour change:** `repair` no longer adds
+capabilities by default (see PMD-002), the verifier rejects
+statically proven out-of-bounds array indices (PMD-003), and proof
+certificates must match the current toolchain version exactly
+(PMD-013).
+
+### Fixed / Added
+
+- **PMD-002 repair capability policy**: repair never widens
+  capabilities by default. `add_capability` and capability-name
+  typo fixes apply only with explicit approval
+  (`--allow-capability-escalation`, or `--allow a,b` naming the
+  capability; MCP `allowCapabilityEscalation`/`allow`/`deny`);
+  `--deny a,b` always wins over allow and escalation. The policy
+  is checked before/after every applied patch and on the final
+  source (a verifying program declaring a denied capability is
+  not `ok`), and every capability decision is recorded in the
+  report's audit trail (`auditTrail`/`policyViolations` in JSON).
+- **PMD-003 static bounds analysis**: constant propagation in the
+  verifier (constant i64 values, known array lengths through
+  copy-on-write `set`/`select`) rejects array get/set whose index
+  is statically proven out of bounds — index == length, index >
+  length, negative index (any array), empty array. Dynamic
+  indices keep the runtime bounds check in interpreter and native
+  code, unchanged.
+- **PMD-004 type-aware repair**: lane-sibling patches are
+  suggested only when all operands fit the sibling lane
+  (`add_i` on i64+str no longer suggests `add_f`); conversion
+  patches are concrete inserted frames; opcode-typo candidates
+  are type-checked against operand lanes; every patch is verified
+  by re-assembling the patched source before it is returned
+  (`verified` field), and wrong-type patches are filtered out.
+- **PMD-005 undefined-variable repair**: auto-applied only for a
+  unique close candidate defined earlier in the same segment
+  whose patched source verifies/progresses; ambiguous ties are
+  suggested, never applied; no value is invented.
+- **PMD-013 certificate scope**: certificates embed a `scope`
+  object (guarantees, non-guarantees, trusted computing base,
+  assumptions) that verification recomputes exactly. Stale
+  certificates from another toolchain version, edited bytes,
+  changed capabilities, unknown/extra fields, stripped scope, and
+  mismatched programs all fail verification (tamper tests in
+  `tests/review115.rs`).
+- **PMD-001/009 SQLite loader diagnostics**: failures name every
+  candidate library tried, the OS loader error for each
+  (`dlerror`/`GetLastError`, native runtime included), and the
+  first missing `sqlite3_*` symbol when a library loads but is
+  not a complete SQLite. `PMD_SQLITE_LIBRARY` pins an explicit
+  name/path; `pmd::sqlite_loader_report()` exposes the report.
+  CRUD (create/insert/update/delete/query/close, Unicode) is
+  covered by tests.
+- **PMD-010 differential/fuzz tests**: seeded generator
+  (240 programs vs an independent Rust oracle in the interpreter,
+  48 also compiled natively and compared; fixed seeds printed on
+  failure) plus parser/decoder fuzzing (600 mutated sources, 300
+  random `.pd` inputs, every truncation and single-byte flip of a
+  valid `.pd` must fail cleanly, never panic), sized for CI.
+- **PMD-006/007/008/011/012 honest limits**: new
+  `docs/LIMITATIONS.md` (syntax verbosity with no DSL yet,
+  large-program evidence gaps, **unproven token savings — no
+  figure claimed**, system-library compatibility scope,
+  compiler-evidence scope, interpreter-hosted HTTP scope, repair
+  not understanding intent, certificate scope, capabilities not
+  being an OS sandbox), linked from README/SPEC and summarised in
+  all 12 documentation languages.
+- **Windows PE REX.R**: `write_all` stack locals and the PE
+  encoding tests from the in-tree fix are kept and covered.
+- `db` added to the capability-name lists in repair/audit
+  diagnostics (it was missing from `CAPABILITY_NAMES`).
+
+### Performance
+
+- Focused re-measurement (shared VM, AMD EPYC 9D25, best of 9
+  including startup, startup best of 20, outputs asserted equal;
+  full method and noise notes in `benchmarks/RESULTS.md`):
+  interpreter fib(27) 197.7 ms, strings x200k 37.4 ms, JSON x200k
+  205.2 ms, arrays x200k 52.6 ms, array scan 10.4 ms, vector
+  103.9 ms, startup 1.6 ms; native fib 2.5 ms, strings 6.1 ms,
+  JSON 76.6 ms, arrays 1.7 ms, array scan 0.6 ms, vector 6.8 ms,
+  startup 0.2 ms. Same-toolchain regression check only; no
+  cross-language or token claim.
+
 ## [1.0.14] - 2026-12-12
 
 ### Fixed

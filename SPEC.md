@@ -174,7 +174,12 @@ Calls build an argument list with `arg` (first argument) and `arg_push`
 - Arrays (`arr_i64`, `arr_f64`) are bounded regions of at most
   1,000,000 elements, created with a fill value. `array_*_set` has
   copy-on-write value semantics: it returns a new array and leaves the
-  input unchanged (SSA-friendly). Get/set are bounds-checked.
+  input unchanged (SSA-friendly). Get/set are bounds-checked: since
+  1.0.15 the verifier additionally rejects an access whose index is
+  statically proven out of bounds (constant propagation knows the
+  index and the array length, or the index is a negative constant);
+  dynamic indices keep the runtime check in interpreter and native
+  code, unchanged.
 
 ## 5. Stdlib
 
@@ -207,8 +212,13 @@ Calls build an argument list with `arg` (first argument) and `arg_push`
   rows), and `sqlite_close handle` returns true. The system
   `libsqlite3` is loaded with `dlopen` on Unix and with
   `LoadLibraryA` on Windows (`winsqlite3.dll`, then `sqlite3.dll`;
-  no bundled copy); a missing library is the deterministic named
-  error `libsqlite3 not found`. See `examples/sqlite.pds`.
+  no bundled copy). Since 1.0.15 a loader failure names every
+  candidate tried, the OS loader error for each (`dlerror` /
+  `GetLastError`), and the first missing `sqlite3_*` symbol when a
+  library loads but is not a complete SQLite;
+  `PMD_SQLITE_LIBRARY` pins an explicit library name/path, and
+  `pmd::sqlite_loader_report()` returns the same report. See
+  `examples/sqlite.pds`.
 
 ## 6. Opcodes (116 total)
 
@@ -1037,27 +1047,58 @@ verifier rules are unchanged.
 Input is `.pds` source (a `.pd` file is decompiled first). Each round
 assembles + verifies; on failure it derives concrete patches from
 the structured diagnostic and applies at most one **safe** patch,
-then re-checks, up to `--max-rounds` (default 8, max 32). Safe means
-unambiguous and logic-preserving:
+then re-checks, up to `--max-rounds` (default 8, max 32).
 
-- `add_capability` — declare a capability a frame requires
-  (`cap stdio` prepended). This widens what the program may do; the
-  report says so, and `audit` can gate it.
-- `fix_opcode` / `fix_capability_name` — a typo whose closest valid
-  name is unique and within edit distance 2 (`prnt_i` → `print_i`).
-  An ambiguous typo (`add`, equally close to `add_f` and `add_i`) is
+**Capability policy (1.0.15).** Repair never adds a capability by
+default. `add_capability` (and fixing a capability-name typo, which
+also grants the capability) is applied only with explicit approval:
+`--allow-capability-escalation`, or naming the capability in
+`--allow a,b`. `--deny a,b` always wins over both, and a final
+program declaring a denied/non-allowed capability is not `ok` even
+if it verifies. The policy is checked before and after every
+applied patch and on the final source; every capability decision
+is recorded in the report's `auditTrail` (JSON) / audit lines
+(human), with `policyViolations` listed separately. Declaring a
+capability is not the host granting it: `audit` remains the CI
+gate for the final program. MCP `repair` takes the same policy as
+`allowCapabilityEscalation` / `allow` / `deny`.
+
+**Type-aware, verified patches (1.0.15).** Every patch is checked
+by re-assembling the patched source before it is returned
+(`verified: true`): it must verify outright or move the failure to
+a different diagnostic, and a patch leaving a lane mismatch on the
+patched line is filtered out. A lane-sibling opcode is suggested
+only when all operands already have the sibling's lane (`add_i` on
+`i64 + str` never suggests `add_f`); conversion patches are
+concrete (the conversion frame is inserted and the operand
+rewritten). Opcode-typo candidates are likewise type-checked
+against the operand lanes.
+
+Safe (auto-applied) patches are unambiguous, logic-preserving,
+and verified:
+
+- `fix_opcode` — a typo with a single type-compatible verified
+  candidate within edit distance 2 (`prnt_i` → `print_i`). An
+  ambiguous typo (`add`, equally close to `add_f` and `add_i`) is
   suggested, never applied.
+- `fix_value_name` — an undefined `%name` with a single close
+  candidate defined earlier in the same segment whose patched
+  source verifies/progresses. Ambiguous ties are suggested, never
+  applied, and no value is ever invented.
+- `add_capability` / `fix_capability_name` — only under the
+  capability policy above.
 
 Everything else is a suggestion patch for the calling agent:
-`swap_lane_opcode` (`add_f` → `add_i` when both operands are `i64`),
-`insert_conversion` (`%converted = i64_to_f64 %operand`),
-`fix_value_name` (closest defined `%name`), `clamp_limit`, or
-`manual` (the diagnostic hint). Patches carry `kind`, `description`,
-`line`, `before`/`after` text, and `applied`. The loop stops when
-the program verifies, when no safe patch exists, when a patch makes
-no progress, or when rounds run out. `--write` / `--out FILE` save
-the repaired source only when it verifies; the exit code is 1 when
-the program was not repaired.
+`swap_lane_opcode`, `insert_conversion`, `clamp_limit`, or
+`manual` (the diagnostic hint). Patches carry `kind`,
+`description`, `line`, `before`/`after` text, `applied`, and
+`verified`. The loop stops when the program verifies within
+policy, when no safe patch exists, when a patch makes no
+progress, or when rounds run out. `--write` / `--out FILE` save
+the repaired source only when it verifies; the exit code is 1
+when the program was not repaired. Repair is rule-based and does
+not understand program intent: "verifies" is not "correct" (see
+`docs/LIMITATIONS.md`).
 
 ### Capability audit (`pmd audit`)
 
@@ -1151,6 +1192,7 @@ for it. The certificate format is `pmd-proof-certificate/1`:
 | `budget` | budget summary: `estimatedExecutedFrames`, `estimatedCalls`, `arenaBytes`, `unknowns` (§16) |
 | `formatVersion` | `.pd` format version (`1.2`) |
 | `pmdVersion`, `verifierVersion` | issuing toolchain / verifier version |
+| `scope` | guarantees, non-guarantees, trusted computing base, and assumptions (1.0.15; recomputed and required to match exactly) |
 | `claim` | the statement the certificate makes about the program |
 | `digest` | SHA-256 seal over the canonical JSON of the certificate |
 
@@ -1158,9 +1200,24 @@ for it. The certificate format is `pmd-proof-certificate/1`:
 **independently**: it does not trust the issuer, the claim, or the
 digest alone. It re-verifies the program and recomputes every field
 from the program itself, then compares. The exit code is 1 when the
-certificate is invalid. Detected forgeries include an edited field,
-a forged (widened or narrowed) capability set, a certificate presented
-for a different program, and raised call limits.
+certificate is invalid. Detected forgeries include an edited field
+or byte, a forged (widened or narrowed) capability set, a
+certificate presented for a different program, raised call limits,
+unknown/extra fields, a stripped or altered `scope`, and a stale
+certificate from another toolchain version (`pmdVersion` /
+`verifierVersion` must match the verifying toolchain exactly;
+re-certify instead of trusting an old document).
+
+Scope, precisely: a valid certificate guarantees only that the
+exact program identified by `fingerprint` + `pdSha256` passes the
+verifier at `verifierVersion`, declares/uses exactly the listed
+capabilities and effect sites, and carries the listed call limits
+and budget summary. It does not guarantee program correctness,
+approval by any trusted party, termination or any wall-clock
+bound, or OS-level sandboxing (file paths and `ffi` run with
+host-process trust). The trusted computing base is the verifier +
+fingerprint code in `verifierVersion`, the SHA-256 seal, and the
+host runtime that later executes the program.
 
 Honest limit: a certificate is **not a cryptographic signature**.
 There is no key and no issuer identity, so anyone can issue a
@@ -1259,7 +1316,7 @@ FFI system library, Windows Lambda `bootstrap.cmd`), and the
 1.0.10 cross-platform test fixes (per-platform FFI library in the
 error test, escaped Windows host paths in generated `.pds`
 source). Toolchain
-version 1.0.14; no external crates (git dependencies use the system git CLI;
+version 1.0.15; no external crates (git dependencies use the system git CLI;
 the embedded runtime blobs are built from `runtime/pmd_rt.rs` with
 rustc and committed; building Pmd itself needs only cargo).
 

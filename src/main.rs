@@ -17,13 +17,19 @@ const VERSION: &str = concat!(
 fn usage() -> ! {
     eprintln!(
         "{VERSION}\n\nUsage:\n  pmd new <dir>            create a new Pmd project\n  pmd new --web <dir>      create a Pmd Web project (handler + static site)\n  pmd serve [dir|.pds] [--port N] [--host IP] [--docroot DIR] [--no-gzip] [--chunked-response] [--tls-cert PEM --tls-key PEM]\n                             run the HTTP server (default: current dir,\n                             127.0.0.1:8080; --host 0.0.0.0 exposes it)\n  pmd dev [dir] [...]      alias for pmd serve\n  pmd check <file.pds|.pd> verify a program\n  pmd build <file.pds|.pd> [-o out]  [--target pd|x86_64|aarch64|windows-x86_64|macos-arm64]\n                             build .pd bytecode (default) or a native\n                             executable (Linux x86_64/aarch64 full;\n                             Windows/macOS core subset)\n  pmd run <file.pds|.pd>   verify and run\n  pmd inspect <file>       show header summary\n  pmd decompile <file.pd>  print symbolic listing\n  pmd install [dir] [--locked]\n                             resolve path/git/registry dependencies,\n                             fetch into .pmd/packages, write pmd.lock\n                             (--locked verifies checksums, no refresh)\n  pmd publish [dir] --registry <dir>\n                             publish this package version into a\n                             registry directory (immutable versions)\n  pmd fmt [file...] [--check]  format .pds source\n  pmd repair <file.pds> [--json] [--max-rounds N] [--write] [--out FILE]
+             [--allow-capability-escalation] [--allow a,b] [--deny a,b]
                              repair loop for agents: structured
-                             diagnostic + machine-readable patches;
-                             safe fixes (missing capability, opcode /
-                             capability typo) are applied and re-checked
-                             until the program verifies (--write saves
-                             the repaired source back, --out writes it
-                             to FILE; exit 1 when not repaired)
+                             diagnostic + machine-readable, verified
+                             patches; safe fixes (unambiguous opcode /
+                             value typo) are applied and re-checked
+                             until the program verifies. Repair never
+                             adds a capability by default: approve it
+                             with --allow-capability-escalation or
+                             --allow (denylist --deny always wins);
+                             every capability decision is in the
+                             audit trail (--write saves the repaired
+                             source back, --out writes it to FILE;
+                             exit 1 when not repaired)
   pmd audit <file> [--json] [--allow a,b] [--deny a,b] [--fail-on-unused]
                              capability audit: declared vs used,
                              effect sites (file/clock/random/FFI),
@@ -694,7 +700,10 @@ fn parse_u64_flag(value: &str, flag: &str) -> Result<u64, String> {
 }
 
 /// `pmd repair <file.pds|.pd> [--json] [--max-rounds N] [--write]
-/// [--out FILE]`: the agent repair loop (see `agent::repair_source`).
+/// [--out FILE] [--allow-capability-escalation] [--allow a,b]
+/// [--deny a,b]`: the agent repair loop (see
+/// `agent::repair_source_with_policy`). Without an explicit
+/// approval flag repair never adds a capability (PMD-002).
 /// A `.pd` input is decompiled first. `--write` / `--out` save the
 /// repaired source only when it verifies; exit code is 1 when the
 /// program could not be repaired automatically (the report still
@@ -704,12 +713,30 @@ fn cmd_repair(args: &[String]) -> Result<(), String> {
     let mut write_back = false;
     let mut out: Option<PathBuf> = None;
     let mut max_rounds = 8usize;
+    let mut policy = pmd::agent::RepairPolicy::default();
     let mut input: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
         if a == "--json" {
             json = true;
+        } else if a == "--allow-capability-escalation" {
+            policy.allow_capability_escalation = true;
+        } else if a == "--allow" || a == "--deny" {
+            i += 1;
+            let value = args
+                .get(i)
+                .ok_or_else(|| format!("{a} needs a capability list"))?;
+            let list = pmd::agent::parse_capability_list(value)?;
+            if a == "--allow" {
+                policy.allow = Some(list);
+            } else {
+                policy.deny = list;
+            }
+        } else if let Some(v) = a.strip_prefix("--allow=") {
+            policy.allow = Some(pmd::agent::parse_capability_list(v)?);
+        } else if let Some(v) = a.strip_prefix("--deny=") {
+            policy.deny = pmd::agent::parse_capability_list(v)?;
         } else if a == "--write" {
             write_back = true;
         } else if a == "--out" {
@@ -734,14 +761,16 @@ fn cmd_repair(args: &[String]) -> Result<(), String> {
         }
         i += 1;
     }
-    let path = input
-        .ok_or("usage: pmd repair <file.pds> [--json] [--max-rounds N] [--write] [--out FILE]")?;
+    let path = input.ok_or(
+        "usage: pmd repair <file.pds> [--json] [--max-rounds N] [--write] \
+             [--out FILE] [--allow-capability-escalation] [--allow a,b] [--deny a,b]",
+    )?;
     let source = if path.extension().map(|e| e == "pd").unwrap_or(false) {
         decompile(&load(&path)?)
     } else {
         fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?
     };
-    let report = pmd::agent::repair_source(&source, max_rounds);
+    let report = pmd::agent::repair_source_with_policy(&source, max_rounds, &policy);
     print_report(json, &report.to_json(), &report.to_human())?;
     if !json && (write_back || out.is_some()) && report.ok {
         // Human mode with a save target: the source goes to the file.

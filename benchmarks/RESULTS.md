@@ -322,3 +322,34 @@ cache, borrowed argument lists, peeked operands, and deferred
 `out.last` cloning. Native fib gains from dead-`const_i64`
 elision and rax argument-list caching. Do not compare absolute
 values with earlier records on other hosts.
+
+## Interpreter/native round (1.0.15, recorded 2026-12-12)
+
+Focused re-measurement for the 1.0.15 technical-review release
+(includes the Windows PE REX.R `write_all` fix and the
+fib/strings/JSON optimizations already in the tree): workloads
+from `benchmarks/bench.py`, wall clock including process startup,
+best of 9 runs (startup: best of 20), interpreter vs native
+x86_64, outputs asserted equal. Shared VM (AMD EPYC 9D25, 4 vCPU
+visible); medians in parentheses. A first identical round minutes
+earlier showed a native-strings spike (10.5 ms best) that the
+round below does not reproduce (6.1 ms) — shared-host noise, as
+in the 1.0.14 record. Absolute values are not comparable with
+earlier records on other hosts/sessions; within this round,
+native beats the interpreter on every workload (fib ~79x,
+arrays ~31x, vector ~15x, array scan ~17x, startup ~8x, strings
+~6x, JSON ~2.7x).
+
+| Workload | Interp 1.0.15 | Native 1.0.15 |
+|---|---:|---:|
+| fib(27) recursion | 197.7 (201.4) | 2.5 (2.6) |
+| strings slice/concat/len/index x200k | 37.4 (38.7) | 6.1 (6.3) |
+| json parse/get/stringify x200k | 205.2 (211.1) | 76.6 (77.7) |
+| arrays create/set/get x200k (size 16) | 52.6 (53.6) | 1.7 (1.9) |
+| arrays scan get x100k (size 100k) | 10.4 (10.6) | 0.6 (0.8) |
+| vector arena 1M f64, 10 passes | 103.9 (108.3) | 6.8 (7.2) |
+| startup (print hello) | 1.6 (1.9) | 0.2 (0.3) |
+
+No cross-language or token/cost claim is made from this round:
+it is a same-toolchain regression check. Token savings for AI
+agents remain unproven (see `docs/LIMITATIONS.md`, PMD-008).

@@ -1928,7 +1928,8 @@ struct SqliteApi {
 }
 
 fn sqlite_api(rt: &Rt) -> SqliteApi {
-    let (dlopen_addr, dlsym_addr) = unsafe { ((*rt.ctx).dlopen, (*rt.ctx).dlsym) };
+    let (dlopen_addr, dlsym_addr, dlerror_addr) =
+        unsafe { ((*rt.ctx).dlopen, (*rt.ctx).dlsym, (*rt.ctx).dlerror) };
     if dlopen_addr == 0 || dlsym_addr == 0 {
         rt.fail(format_args!(
             "sqlite is unavailable in this binary (no dynamic linker)"
@@ -1936,29 +1937,64 @@ fn sqlite_api(rt: &Rt) -> SqliteApi {
     }
     type Dlopen = unsafe extern "C" fn(*const u8, i64) -> *mut u8;
     type Dlsym = unsafe extern "C" fn(*mut u8, *const u8) -> *mut u8;
+    type Dlerror = unsafe extern "C" fn() -> *const u8;
     let dlopen: Dlopen = unsafe { core::mem::transmute(dlopen_addr as usize) };
     let dlsym: Dlsym = unsafe { core::mem::transmute(dlsym_addr as usize) };
+    // PMD-001/009 diagnostics: remember the loader's own error for
+    // the last candidate so the failure names the library tried and
+    // why the loader rejected it (missing file, wrong architecture,
+    // missing transitive dependency), not just "not found".
+    let loader_error = |rt: &Rt| -> &'static [u8] {
+        let _ = rt;
+        if dlerror_addr == 0 {
+            return b"unknown dlopen error";
+        }
+        let dlerror: Dlerror = unsafe { core::mem::transmute(dlerror_addr as usize) };
+        let err = unsafe { dlerror() };
+        if err.is_null() {
+            return b"unknown dlopen error";
+        }
+        let mut len = 0usize;
+        unsafe {
+            while len < 4096 && *err.add(len) != 0 {
+                len += 1;
+            }
+            core::slice::from_raw_parts(err, len)
+        }
+    };
     let mut handle: *mut u8 = core::ptr::null_mut();
+    let mut loaded_name: &[u8] = b"";
+    let mut last_error: &[u8] = b"unknown dlopen error";
     for name in [
-        b"libsqlite3.so.0\0".as_slice(),
-        b"libsqlite3.so\0".as_slice(),
-        b"libsqlite3.dylib\0".as_slice(),
+        b"libsqlite3.so.0".as_slice(),
+        b"libsqlite3.so".as_slice(),
+        b"libsqlite3.dylib".as_slice(),
+        b"/usr/lib/libsqlite3.dylib".as_slice(),
     ] {
-        handle = unsafe { dlopen(name.as_ptr(), 2) }; // RTLD_NOW
+        let cname = sqlite_cstr(rt, name, "sqlite library name");
+        handle = unsafe { dlopen(cname, 2) }; // RTLD_NOW
         if !handle.is_null() {
+            loaded_name = name;
             break;
         }
+        last_error = loader_error(rt);
     }
     if handle.is_null() {
         rt.fail(format_args!(
-            "sqlite: system libsqlite3 not found (tried libsqlite3.so.0, libsqlite3.so, libsqlite3.dylib)"
+            "sqlite: system libsqlite3 not found (tried libsqlite3.so.0, libsqlite3.so, libsqlite3.dylib, /usr/lib/libsqlite3.dylib; last loader error: {}); install libsqlite3 for this platform/architecture",
+            core::str::from_utf8(last_error).unwrap_or("<dlerror>")
         ));
     }
     macro_rules! sym {
         ($name:literal) => {{
             let addr = unsafe { dlsym(handle, concat!($name, "\0").as_ptr()) };
             if addr.is_null() {
-                rt.fail(format_args!("sqlite: symbol {} not found", $name));
+                rt.fail(format_args!(
+                    "sqlite: library {:?} loaded but symbol {:?} is missing ({}); it is not a complete libsqlite3 for this platform/architecture",
+                    core::str::from_utf8(loaded_name).unwrap_or("<library>"),
+                    $name,
+                    core::str::from_utf8(loader_error(rt)).unwrap_or("<dlerror>")
+                ));
             }
             unsafe { core::mem::transmute(addr as usize) }
         }};

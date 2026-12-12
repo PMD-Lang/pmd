@@ -56,7 +56,7 @@ cargo build --release
 
 ## 상태
 
-버전 1.0.14(9단계). 전체 사양은 SPEC.md(영어)이며, 이 페이지는 요약입니다.
+버전 1.0.15(9단계). 전체 사양은 SPEC.md(영어)이며, 이 페이지는 요약입니다.
 
 ## 알려진 제한
 
@@ -77,3 +77,7 @@ Pmd는 AI 네이티브 보안 실행 런타임을 지향합니다. 사람이 요
 ## Windows 수정, `.well-known`, 성능 (1.0.14)
 
 Windows PE 라이터는 이제 `write_all` 헬퍼의 `[rsp+disp]` 로컬에 SIB 바이트를 내보내고(없으면 변위가 잘못된 SIB로 디코딩됨), 코어 부분집합 팩토리얼 테스트는 점프 전에 `%one`을 정의하고 모든 호스트에서 인터프리터 출력을 단언하며, 인터프리터는 Windows에서 `LoadLibraryA`로 SQLite를 로드한다(`winsqlite3.dll`, 그다음 `sqlite3.dll`; 라이브러리가 없으면 여전히 이름 있는 오류 `libsqlite3 not found`). `pmd serve`는 첫 경로 세그먼트가 정확히 `.well-known`인 경우 제공하며(예: `/.well-known/mcp.json`), 다른 모든 점 세그먼트는 403으로 남는다. 인터프리터는 호출마다 세그먼트 이름/콜스택 항목이나 슬롯 버퍼를 할당하지 않고, dead-source 캐시를 세그먼트별로 인덱싱하며, 문자열/JSON/벡터 피연산자를 복제하지 않고 peek한다. x86_64 네이티브 코드는 모든 사용이 즉시값으로 접히는 `const_i64`의 실체화를 건너뛰고 `arg`/`arg_push`/`call`을 거쳐 인수 목록 포인터를 rax에 캐시한다. 바이너리 형식 1.2, 116 opcode, 16 MCP 도구는 그대로다. Windows 네이티브 실행은 여전히 windows-2025 CI 작업의 확인이 필요하다.
+
+## 기술 리뷰 수정 (1.0.15)
+
+Repair는 기본적으로 capability를 추가하지 않습니다. `--allow-capability-escalation` 또는 `--allow a,b`로 승인하고(`--deny`가 항상 우선), 모든 capability 결정은 감사 기록에 남습니다. Repair 패치는 타입을 인식하며 반환 전에 다시 어셈블해 검증합니다(i64+str의 `add_i`가 더 이상 `add_f`를 제안하지 않음). 정의되지 않은 변수는 후보가 유일하고 검증된 경우에만 자동 수정됩니다. Verifier는 정적으로 증명 가능한 배열 범위 초과 인덱스(상수 인덱스+알려진 길이, 음수 인덱스, 빈 배열)를 거부합니다. 동적 인덱스는 런타임 검사를 유지합니다. Proof certificate는 범위/TCB를 포함하며 오래된 버전, 수정된 바이트, 변경된 capability, 알 수 없는 필드, 일치하지 않는 프로그램을 거부합니다. SQLite 로더 실패는 시도한 모든 후보, OS 로더 오류, 누락된 `sqlite3_*` 심볼을 표시합니다(`PMD_SQLITE_LIBRARY`로 라이브러리 고정 가능). 시드 기반 차분/퍼즈 테스트가 인터프리터, oracle, 네이티브를 비교합니다. 정직한 한계(구문의 장황함, 대형 프로그램, 증명되지 않은 토큰 절약, 네이티브 HTTP, repair의 의도 이해)는 `docs/LIMITATIONS.md`에 문서화되어 있으며 토큰 절약 수치는 주장하지 않습니다. 바이너리 형식 1.2, 116 opcode, 16 MCP 도구는 변경 없습니다.

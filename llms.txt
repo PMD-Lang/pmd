@@ -1,6 +1,6 @@
 # Pmd
 
-> Pmd (`.pd`) 1.0.14 is a general-purpose programming language designed
+> Pmd (`.pd`) 1.0.15 is a general-purpose programming language designed
 > for AI agents to write software in. Programs are fixed 16-byte
 > (128-bit) binary instruction frames in SSA form — 116 opcodes, typed
 > lanes, declared capabilities, bounded recursion — verified in a
@@ -14,7 +14,7 @@
 - Source: https://github.com/PMD-Lang/pmd
 - Contact: thuong@pmdlang.com
 - License: MIT OR Apache-2.0
-- Current release: Pmd 1.0.14
+- Current release: Pmd 1.0.15
 
 ## Performance (1.0.6 benchmarks)
 
@@ -55,8 +55,11 @@ Pmd `/api/hello` 4964 req/s vs Go `net/http` 4893 (`/health`
   `explain`, `repair`, `audit`, `diff`, `budget`, `certify`,
   `verify_cert`, `record`, `replay`. The four analysis tools never
   execute the program: `repair` returns machine-readable patches for
-  a broken program and applies safe fixes (missing capability,
-  unambiguous typo) until it verifies; `audit` reports declared vs
+  a broken program and applies safe fixes (unambiguous verified
+  typo) until it verifies; repair never adds a capability by
+  default (approve with --allow-capability-escalation/--allow,
+  --deny always wins, audit trail included) and patches are
+  type-aware and verified before being returned; `audit` reports declared vs
   used capabilities and effect sites with an allow/deny policy
   verdict; `diff` compares two programs by canonical SHA-256
   fingerprint (comments/renames invisible) with behavior-risk flags;
@@ -138,7 +141,7 @@ pmd decompile <file.pd>       # print re-assemblable .pds listing
 pmd fmt [file...] [--check]   # format .pds source
 pmd install [dir] [--locked]  # resolve dependencies, write pmd.lock
 pmd publish [dir] --registry <dir>
-pmd repair <file> [--json] [--write]   # diagnostic + patches, safe fixes applied
+pmd repair <file> [--json] [--write] [--allow-capability-escalation] [--allow a,b] [--deny a,b]  # diagnostic + verified patches; no capability added by default
 pmd audit <file> [--json] [--allow a,b] [--deny a,b]  # capability policy verdict
 pmd diff <a> <b> [--json]     # semantic diff by canonical fingerprint
 pmd budget <file> [--json] [--max-executed-frames N]  # static cost estimate

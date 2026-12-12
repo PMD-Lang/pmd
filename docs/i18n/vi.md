@@ -56,7 +56,7 @@ cargo build --release
 
 ## Trạng thái
 
-Phiên bản 1.0.14 (Giai đoạn 9). Đặc tả đầy đủ ở SPEC.md (tiếng Anh); trang này là bản tóm tắt.
+Phiên bản 1.0.15 (Giai đoạn 9). Đặc tả đầy đủ ở SPEC.md (tiếng Anh); trang này là bản tóm tắt.
 
 ## Giới hạn đã biết
 
@@ -75,3 +75,7 @@ Pmd hướng tới phân khúc AI-native secure execution runtime: con người 
 ## Sửa Windows, `.well-known` và hiệu năng (1.0.14)
 
 Trình ghi PE cho Windows nay phát byte SIB cho các biến cục bộ `[rsp+disp]` trong helper `write_all` (thiếu nó, displacement bị giải mã thành SIB sai), test giai thừa của tập con lõi định nghĩa `%one` trước lệnh nhảy và khẳng định output của interpreter trên mọi host, và interpreter nạp SQLite trên Windows qua `LoadLibraryA` (`winsqlite3.dll`, rồi `sqlite3.dll`; thiếu thư viện vẫn là lỗi có tên `libsqlite3 not found`). `pmd serve` phục vụ segment đầu tiên đúng bằng `.well-known` (ví dụ `/.well-known/mcp.json`); mọi dot-segment khác vẫn 403. Interpreter không còn cấp phát tên segment/mục call-stack hay buffer slot cho mỗi lần gọi, tra cache dead-source theo segment, và peek operand chuỗi/JSON/vector thay vì clone; code native x86_64 bỏ qua việc materialize các `const_i64` mà mọi lần dùng đều gấp thành immediate và cache con trỏ danh sách tham số trong rax qua `arg`/`arg_push`/`call`. Định dạng nhị phân 1.2, 116 opcode, 16 tool MCP không đổi. Việc chạy native trên Windows vẫn cần job CI windows-2025 xác nhận.
+
+## Sửa theo technical review (1.0.15)
+
+Repair không tự thêm capability theo mặc định: phê duyệt bằng `--allow-capability-escalation` hoặc `--allow a,b` (`--deny` luôn thắng), mọi quyết định capability đều nằm trong audit trail. Patch của repair nhận biết kiểu và được verify bằng cách assemble lại trước khi trả về (`add_i` với i64+str không còn gợi ý `add_f`); biến chưa định nghĩa chỉ tự sửa khi ứng viên duy nhất và đã verify. Verifier nay từ chối index mảng chắc chắn ngoài giới hạn theo phân tích tĩnh (index hằng + độ dài đã biết, index âm, mảng rỗng); index động vẫn giữ runtime check. Proof certificate chứa phạm vi/TCB và từ chối version cũ, byte bị sửa, capability bị đổi, trường lạ và chương trình không khớp. Lỗi nạp SQLite nêu mọi ứng viên đã thử, lỗi loader của hệ điều hành và symbol `sqlite3_*` bị thiếu (`PMD_SQLITE_LIBRARY` ghim thư viện). Test differential/fuzz có seed đối chiếu interpreter, oracle và native. Giới hạn trung thực (cú pháp dài dòng, chương trình lớn, tiết kiệm token chưa chứng minh, HTTP native, repair không hiểu nghiệp vụ) nằm ở `docs/LIMITATIONS.md` — không tuyên bố con số tiết kiệm token nào. Định dạng nhị phân 1.2, 116 opcode, 16 tool MCP không đổi.

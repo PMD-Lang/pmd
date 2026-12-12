@@ -377,15 +377,23 @@ fn string_negative_cases() {
 
 #[test]
 fn array_negative_cases() {
-    // Get / set out of bounds.
+    // Get / set out of bounds with a constant index and known
+    // length: rejected statically by the verifier (1.0.15,
+    // PMD-003) instead of failing at run time.
     for src in [
         "%n = const_i64 3\n%z = const_i64 0\n%a = array_i64_new %n %z\n%i = const_i64 3\n%v = array_i64_get %a %i\n",
         "%n = const_i64 3\n%z = const_i64 0\n%a = array_i64_new %n %z\n%i = const_i64 -1\n%b = array_i64_set %a %i %z\n",
         "%n = const_i64 3\n%z = const_f64 0.0\n%a = array_f64_new %n %z\n%i = const_i64 9\n%v = array_f64_get %a %i\n",
     ] {
-        let prog = assemble(src).expect("assemble");
-        assert!(run(&prog).unwrap_err().contains("out of bounds"), "src: {src}");
+        let err = assemble(src).expect_err("statically proven out of bounds");
+        assert!(err.contains("out of bounds"), "src: {src}, err: {err}");
+        assert!(err.contains("statically proven"), "src: {src}, err: {err}");
     }
+    // A dynamic index keeps the runtime bounds check.
+    let src = "%n = const_i64 3\n%z = const_i64 0\n%a = array_i64_new %n %z\n\
+               %s = const_str \"9\"\n%i = str_to_i64 %s\n%v = array_i64_get %a %i\n";
+    let prog = assemble(src).expect("dynamic index assembles");
+    assert!(run(&prog).unwrap_err().contains("out of bounds"));
     // Negative / oversized length.
     for src in [
         "%n = const_i64 -1\n%z = const_i64 0\n%a = array_i64_new %n %z\n",
