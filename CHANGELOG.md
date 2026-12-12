@@ -7,6 +7,27 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 for the toolchain. The `.pd` binary format is versioned separately; see
 `SPEC.md`.
 
+## [1.0.9] - 2026-12-12
+
+### Fixed
+
+- **macOS HTTP connections closed immediately**: accepted sockets
+  inherit the listener's non-blocking mode on macOS/BSD (unlike
+  Linux), so the first read returned WouldBlock and the server
+  closed the connection. Connection sockets are now explicitly
+  restored to blocking mode with timeouts.
+- **FFI system library per platform**: the phase-7 program now loads
+  `libSystem.B.dylib` on macOS and `msvcrt.dll` on Windows instead
+  of the Linux-only `libc.so.6`. The interpreter FFI itself now works
+  on Windows via `LoadLibraryA`/`GetProcAddress` (Unix keeps
+  `dlopen`/`dlsym`); load errors name the platform loader.
+- **Windows Lambda bootstrap (OS error 193)**: Windows cannot execute
+  the POSIX `#!/bin/sh` bootstrap, so scaffolds also ship
+  `bootstrap.cmd` for local testing on Windows (deployment still uses
+  the POSIX `bootstrap` on Lambda's Linux runtime), and the mock
+  Runtime API test runs the platform entry point with a correctly
+  joined PATH. No backend or platform test was skipped.
+
 ## [1.0.8] - 2026-12-12
 
 ### Fixed

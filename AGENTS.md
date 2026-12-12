@@ -1,6 +1,6 @@
 # AGENTS.md — writing Pmd as an AI agent
 
-Pmd 1.0.8 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
+Pmd 1.0.9 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
 language designed for AI agents to write software in. This file is the short
 operating manual for writing correct `.pds` programs. The full
 reference is `llms-full.txt`; the specification is `SPEC.md`; runnable

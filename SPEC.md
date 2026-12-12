@@ -199,7 +199,7 @@ Calls build an argument list with `arg` (first argument) and `arg_push`
   `file_write_str` (create/truncate) and `file_append_str` need
   `fs_write` and return the number of bytes written. Reads are capped
   at 16 MiB and must be valid UTF-8.
-- **SQLite** (1.0.8, `db` capability): `sqlite_open path` returns an
+- **SQLite** (1.0.7, `db` capability): `sqlite_open path` returns an
   opaque i64 handle (never a raw pointer), `sqlite_exec handle sql`
   returns the changed-row count, `sqlite_query handle sql` returns
   rows as a JSON array of objects (NULL -> null, INTEGER/FLOAT ->
@@ -266,7 +266,7 @@ Phase 7 closures/globals/result/FFI (14): `closure_new` 0xc5
 index of the `library\0symbol\0ret:args` spec, src_a = argument
 list or -1).
 
-1.0.8 SQLite (4): `sqlite_open` 0xd3 (src_a = path str, returns i64
+1.0.7 SQLite (4): `sqlite_open` 0xd3 (src_a = path str, returns i64
 handle), `sqlite_exec` 0xd4 (handle, sql str -> i64 changed rows),
 `sqlite_query` 0xd5 (handle, sql str -> str JSON rows),
 `sqlite_close` 0xd6 (handle -> bool). All need the `db` capability.
@@ -358,7 +358,7 @@ runtime `dlopen`s the system `libsqlite3`). Aliases `amd64` /
 Linux target names. Without `-o`, the native output name is the
 input file stem (plus `.exe` for Windows).
 
-**Windows/macOS core subset (1.0.8)**: `--target windows-x86_64`
+**Windows/macOS core subset (1.0.7)**: `--target windows-x86_64`
 emits a PE32+ console executable (kernel32 imports `VirtualAlloc`,
 `GetStdHandle`, `WriteFile`, `ExitProcess`; fixed image base, NX on,
 no ASLR relocations) and `--target macos-arm64` emits a Mach-O
@@ -378,7 +378,7 @@ Linux x86_64 and Linux ARM64 legs.
 ### Full coverage (116 of 116 opcodes, both Linux targets)
 
 Phase 6 completed the compiler, Phase 7 kept coverage complete
-for its 14 new opcodes, and 1.0.8 added the 4 SQLite opcodes:
+for its 14 new opcodes, and 1.0.7 added the 4 SQLite opcodes:
 every opcode compiles on both Linux x86_64 and AArch64, in every
 lane, including function signatures
 with `str`/`bytes`/`json` parameters and returns. Two code paths:
@@ -493,7 +493,7 @@ x86_64 vector `cmp_eq_f` clobbered its input pointer.
 ### Measured performance (2026-12-12)
 
 Best of 5 runs including process start, release build (Pmd
-1.0.8), AMD EPYC 9D64 (4 vCPU) in this environment;
+1.0.6), AMD EPYC 9D64 (4 vCPU) in this environment;
 `benchmarks/bench.py` reproduces it and `benchmarks/RESULTS.md`
 records the full 11-language tables (Pmd, Rust, Go, C, C++, Java,
 Zig, Node, Deno, Bun, Python), HTTP against Go `net/http`, the
@@ -631,14 +631,14 @@ stalled request), at most 128 concurrent connections (excess
 never blocks others. Conflicting/duplicate `Content-Length` is
 `400`.
 
-**TLS** (1.0.8): `pmd serve --tls-cert cert.pem --tls-key key.pem`
+**TLS** (1.0.7): `pmd serve --tls-cert cert.pem --tls-key key.pem`
 terminates TLS through the system OpenSSL library, loaded with
 `dlopen` like FFI/SQLite — no bundled TLS stack and no external
 crates. A missing libssl or unreadable cert/key is a startup
 error, never a silent plaintext fallback. Reverse-proxy
 termination (Nginx/Caddy/LiteSpeed samples in
 `examples/tls-proxy/`) remains supported and is still the way to
-get HTTP/2. **WebSocket** (1.0.8): the reserved `/ws` endpoint
+get HTTP/2. **WebSocket** (1.0.7): the reserved `/ws` endpoint
 answers RFC 6455 upgrades and echoes text/binary messages
 (fragmentation reassembled, ping -> pong, close -> close, client
 frames must be masked, message cap = `max_body_bytes`); it is an
@@ -1242,15 +1242,15 @@ array peek, AOT validity-check elision on both backends,
 stack-allocated argument lists, direct HTTP handler call on the
 connection thread, `rep movsb` array copy-on-write, vector loop
 unroll; 11-language benchmarks in `benchmarks/RESULTS.md`), and
-the 1.0.8 performance work (AVX2 runtime dispatch with SSE2
+the 1.0.6 performance work (AVX2 runtime dispatch with SSE2
 fallback, fused vector chains, JSON zero-copy/chunked fast paths
 with O(1) stored depth, in-place array set for provably dead
 sources, small-array stack scratch, Arc-shared interpreter
-array/JSON values), and the 1.0.8 platform work (Windows PE and
+array/JSON values), and the 1.0.7 platform work (Windows PE and
 macOS Mach-O core-subset backends, SQLite stdlib opcodes,
 WebSocket echo endpoint, TLS via system OpenSSL, GitHub Actions
 macOS/Windows/Ubuntu matrix). Toolchain
-version 1.0.8; no external crates (git dependencies use the system git CLI;
+version 1.0.9; no external crates (git dependencies use the system git CLI;
 the embedded runtime blobs are built from `runtime/pmd_rt.rs` with
 rustc and committed; building Pmd itself needs only cargo).
 

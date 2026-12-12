@@ -307,6 +307,11 @@ fi
 exec pmd lambda-run "$DIR/src/handler.pds"
 "##;
 
+/// Windows local-testing entry point: Lambda itself runs the POSIX
+/// `bootstrap` on Linux, but Windows cannot execute a `#!/bin/sh`
+/// script (OS error 193), so scaffolds also ship this batch file.
+const LAMBDA_BOOTSTRAP_CMD: &str = "@echo off\r\nrem Pmd Lambda local testing on Windows (deploy uses the POSIX bootstrap).\r\nsetlocal\r\nset DIR=%~dp0\r\nif exist \"%DIR%pmd.exe\" (\r\n  \"%DIR%pmd.exe\" lambda-run \"%DIR%src\\handler.pds\"\r\n) else (\r\n  pmd lambda-run \"%DIR%src\\handler.pds\"\r\n)\r\nexit /b %ERRORLEVEL%\r\n";
+
 const LAMBDA_HANDLER: &str = r##"# Pmd Lambda handler.
 #
 # Contract: fn handle(event, context) -> str
@@ -488,6 +493,11 @@ pub fn scaffold_files(template: Template, name: &str) -> Vec<ScaffoldFile> {
                 path: "bootstrap",
                 content: LAMBDA_BOOTSTRAP.to_string(),
                 executable: true,
+            },
+            ScaffoldFile {
+                path: "bootstrap.cmd",
+                content: LAMBDA_BOOTSTRAP_CMD.to_string(),
+                executable: false,
             },
             file(
                 "pmd.toml",

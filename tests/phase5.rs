@@ -900,12 +900,19 @@ fn lambda_scaffold_and_bootstrap_against_mock_api() {
         ("req-b".into(), "not json".into()),
     ]);
     let pmd_dir = Path::new(pmd).parent().unwrap().to_path_buf();
-    let path_env = format!(
-        "{}:{}",
-        pmd_dir.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    let out = Command::new(project.join("bootstrap"))
+    let mut paths = vec![pmd_dir];
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    let path_env = std::env::join_paths(paths).unwrap();
+    // Windows cannot execute the POSIX #!/bin/sh bootstrap (OS error
+    // 193); the scaffold ships bootstrap.cmd for local testing there.
+    let bootstrap = if cfg!(windows) {
+        project.join("bootstrap.cmd")
+    } else {
+        project.join("bootstrap")
+    };
+    let out = Command::new(bootstrap)
         .env("AWS_LAMBDA_RUNTIME_API", &mock.addr)
         .env("PMD_LAMBDA_MAX_INVOCATIONS", "2")
         .env("PATH", path_env)

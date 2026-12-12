@@ -16,6 +16,13 @@ use std::time::Duration;
 use pmd::http::{gzip_compress, HttpServer, ServerConfig, ServerHandle};
 use pmd::{aot_supported_op, assemble, compile_aot, decompile, run, AotTarget, Op, Program};
 
+#[cfg(target_os = "macos")]
+const LIBC: &str = "libSystem.B.dylib";
+#[cfg(target_os = "windows")]
+const LIBC: &str = "msvcrt.dll";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+const LIBC: &str = "libc.so.6";
+
 const LANG_SRC: &str = r#"
 cap stdio, ffi
 global counter i64 10
@@ -98,13 +105,13 @@ fn chain(i64) -> result_i64 {
 %def = const_i64 99
 %uv = result_unwrap_or %er %def
 %p7 = print_i %uv
-%abs = ffi_call_i64 "libc.so.6" "abs" "w:i" %neg
+%abs = ffi_call_i64 "__LIBC__" "abs" "w:i" %neg
 %p8 = print_i %abs
 %hello = const_str "hello pmd"
-%len = ffi_call_i64 "libc.so.6" "strlen" "i:s" %hello
+%len = ffi_call_i64 "__LIBC__" "strlen" "i:s" %hello
 %p9 = print_i %len
 %err_no = const_i64 2
-%err_text = ffi_call_str "libc.so.6" "strerror" "s:i" %err_no
+%err_text = ffi_call_str "__LIBC__" "strerror" "s:i" %err_no
 %p10 = print_str %err_text
 "#;
 
@@ -229,7 +236,7 @@ fn assert_native_matches(name: &str, prog: &Program, expected: &str, ffi: bool) 
 
 #[test]
 fn language_phase7_interpreter_and_native() {
-    let prog = assemble(LANG_SRC).expect("assemble");
+    let prog = assemble(&LANG_SRC.replace("__LIBC__", LIBC)).expect("assemble");
     let out = run(&prog).expect("interpreter");
     let text: String = out.lines.iter().map(|l| format!("{l}\n")).collect();
     assert_eq!(text, LANG_EXPECTED);
@@ -242,7 +249,7 @@ fn new_opcodes_all_aot_supported_and_covered() {
     for op in Op::ALL {
         assert!(aot_supported_op(*op), "{} must be AOT-supported", op.name());
     }
-    let prog = assemble(LANG_SRC).unwrap();
+    let prog = assemble(&LANG_SRC.replace("__LIBC__", LIBC)).unwrap();
     let used: Vec<Op> = prog.frames.iter().map(|f| f.op).collect();
     for op in [
         Op::ClosureNew,
@@ -270,7 +277,7 @@ fn new_opcodes_all_aot_supported_and_covered() {
 
 #[test]
 fn binary_format_roundtrip_with_captures_and_globals() {
-    let prog = assemble(LANG_SRC).unwrap();
+    let prog = assemble(&LANG_SRC.replace("__LIBC__", LIBC)).unwrap();
     let bytes = prog.encode();
     let decoded = Program::decode(&bytes).expect("decode 1.2");
     assert_eq!(decoded.globals.len(), 2);
@@ -355,9 +362,9 @@ fn ffi_errors_are_deterministic() {
     let src = "cap stdio, ffi\n%x = const_i64 1\n%r = ffi_call_i64 \"libpmd-does-not-exist.so\" \"abs\" \"w:i\" %x\n%p = print_i %r\n";
     let prog = assemble(src).unwrap();
     let err = run(&prog).unwrap_err();
-    assert!(err.contains("dlopen"), "{err}");
+    assert!(err.contains("ffi load"), "{err}");
     let src = "cap stdio, ffi\n%x = const_i64 1\n%r = ffi_call_i64 \"libc.so.6\" \"pmd_no_such_symbol\" \"w:i\" %x\n%p = print_i %r\n";
-    let prog = assemble(src).unwrap();
+    let prog = assemble(&src.replace("__LIBC__", LIBC)).unwrap();
     let err = run(&prog).unwrap_err();
     assert!(err.contains("not found"), "{err}");
 }

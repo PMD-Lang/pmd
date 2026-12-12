@@ -1,10 +1,10 @@
-# Установка Pmd 1.0.8 в Ubuntu
+# Установка Pmd 1.0.9 в Ubuntu
 
 [en](INSTALL_UBUNTU.md) · [vi](INSTALL_UBUNTU.vi.md) · [zh](INSTALL_UBUNTU.zh.md) · [ja](INSTALL_UBUNTU.ja.md) · [ko](INSTALL_UBUNTU.ko.md) · **ru** · [de](INSTALL_UBUNTU.de.md) · [fr](INSTALL_UBUNTU.fr.md) · [es](INSTALL_UBUNTU.es.md) · [pt](INSTALL_UBUNTU.pt.md) · [it](INSTALL_UBUNTU.it.md) · [nl](INSTALL_UBUNTU.nl.md)
 
-Pmd 1.0.8 распространяется как единый бинарный файл `pmd`. Это руководство описывает четыре способа установки в Ubuntu (и других дистрибутивах на базе Debian): пакет `.deb`, релизный tarball, прилагаемый скрипт `install.sh` и сборку из исходников через Cargo.
+Pmd 1.0.9 распространяется как единый бинарный файл `pmd`. Это руководство описывает четыре способа установки в Ubuntu (и других дистрибутивах на базе Debian): пакет `.deb`, релизный tarball, прилагаемый скрипт `install.sh` и сборку из исходников через Cargo.
 
-> **Примечание:** Pmd **пока нет в официальных репозиториях apt Ubuntu/Debian**, поэтому `apt install pmd` не сработает. Скачайте пакеты ниже из релиза на GitHub: <https://github.com/PMD-Lang/pmd/releases/tag/v1.0.8>.
+> **Примечание:** Pmd **пока нет в официальных репозиториях apt Ubuntu/Debian**, поэтому `apt install pmd` не сработает. Скачайте пакеты ниже из релиза на GitHub: <https://github.com/PMD-Lang/pmd/releases/tag/v1.0.9>.
 
 ## Требования
 
@@ -14,20 +14,20 @@ Pmd 1.0.8 распространяется как единый бинарный 
 
 ## Способ 1 — пакет .deb (x86_64, рекомендуется)
 
-Скачайте `pmd_1.0.8_amd64.deb` из релиза v1.0.8 и установите через apt, чтобы зависимости разрешились автоматически:
+Скачайте `pmd_1.0.9_amd64.deb` из релиза v1.0.9 и установите через apt, чтобы зависимости разрешились автоматически:
 
 ```bash
-sudo apt install ./pmd_1.0.8_amd64.deb
+sudo apt install ./pmd_1.0.9_amd64.deb
 ```
 
-(Эквивалентно: `sudo dpkg -i pmd_1.0.8_amd64.deb`.) Бинарный файл установится как `/usr/bin/pmd`. Пакет `.deb` пока публикуется только для amd64; на arm64 используйте tarball или `install.sh` ниже.
+(Эквивалентно: `sudo dpkg -i pmd_1.0.9_amd64.deb`.) Бинарный файл установится как `/usr/bin/pmd`. Пакет `.deb` пока публикуется только для amd64; на arm64 используйте tarball или `install.sh` ниже.
 
 ## Способ 2 — релизный tarball (x86_64 или AArch64)
 
-Скачайте tarball под вашу архитектуру — `pmd-1.0.8-linux-x86_64.tar.gz` или `pmd-1.0.8-linux-aarch64.tar.gz` — затем распакуйте и установите бинарный файл:
+Скачайте tarball под вашу архитектуру — `pmd-1.0.9-linux-x86_64.tar.gz` или `pmd-1.0.9-linux-aarch64.tar.gz` — затем распакуйте и установите бинарный файл:
 
 ```bash
-tar -xzf pmd-1.0.8-linux-x86_64.tar.gz   # или ...-aarch64.tar.gz
+tar -xzf pmd-1.0.9-linux-x86_64.tar.gz   # или ...-aarch64.tar.gz
 sudo install -m 755 pmd /usr/local/bin/pmd
 ```
 
@@ -42,7 +42,7 @@ install -m 755 pmd ~/.local/bin/pmd
 
 В релиз входит скрипт `install.sh`. По умолчанию он устанавливает в `$HOME/.local` (бинарный файл — `$HOME/.local/bin/pmd`); префикс можно изменить аргументом, например `./install.sh /usr/local`.
 
-Скачать и установить зафиксированный релиз (1.0.8) из GitHub Releases:
+Скачать и установить зафиксированный релиз (1.0.9) из GitHub Releases:
 
 ```bash
 PMD_DOWNLOAD=1 ./install.sh
@@ -51,7 +51,7 @@ PMD_DOWNLOAD=1 ./install.sh
 Или установить из уже скачанного tarball:
 
 ```bash
-PMD_TARBALL=./pmd-1.0.8-linux-x86_64.tar.gz ./install.sh
+PMD_TARBALL=./pmd-1.0.9-linux-x86_64.tar.gz ./install.sh
 ```
 
 Задайте `PMD_VERSION`, чтобы зафиксировать другую версию. Скрипт сам определяет x86_64 или AArch64 и предупреждает, если каталога установки нет в `PATH`.
@@ -71,7 +71,7 @@ sudo install -m 755 target/release/pmd /usr/local/bin/pmd
 
 ```bash
 pmd --version
-# pmd 1.0.8
+# pmd 1.0.9
 ```
 
 При желании проверьте встроенный веб-сервер (отдаёт текущий каталог, а также `/health` и `/metrics`):

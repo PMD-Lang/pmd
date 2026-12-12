@@ -548,6 +548,10 @@ fn error_response(status: u16, message: &str, path: &str) -> Response {
 }
 
 fn handle_connection(tcp: TcpStream, shared: &Shared) {
+    // Accepted sockets inherit the listener's non-blocking mode on
+    // macOS/BSD (unlike Linux); connection I/O here is blocking with
+    // timeouts, so restore blocking mode explicitly.
+    let _ = tcp.set_nonblocking(false);
     let _ = tcp.set_read_timeout(Some(shared.config.read_timeout));
     let _ = tcp.set_write_timeout(Some(shared.config.write_timeout));
     let _ = tcp.set_nodelay(true);

@@ -5885,17 +5885,27 @@ impl<'a> Executor<'a> {
 /// `dlopen(RTLD_NOW)` and symbols resolved with `dlsym`, directly via
 /// the platform C library — no external crates. Handles are cached for
 /// the life of the process and never closed.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn ffi_call(spec: &FfiSpec, args: &[Value], pc: usize) -> Result<Value, String> {
     use std::collections::HashMap;
-    use std::ffi::{c_char, c_void, CStr, CString};
+    #[cfg(unix)]
+    use std::ffi::CStr;
+    use std::ffi::{c_char, c_void, CString};
     use std::sync::{Mutex, OnceLock};
 
+    #[cfg(unix)]
     extern "C" {
         fn dlopen(filename: *const c_char, flag: i32) -> *mut c_void;
         fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
         fn dlerror() -> *mut c_char;
     }
+    #[cfg(windows)]
+    extern "system" {
+        fn LoadLibraryA(filename: *const c_char) -> *mut c_void;
+        fn GetProcAddress(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        fn GetLastError() -> u32;
+    }
+    #[cfg(unix)]
     const RTLD_NOW: i32 = 2;
 
     type FnPtr = unsafe extern "C" fn(i64, i64, i64, i64) -> i64;
@@ -5917,20 +5927,31 @@ fn ffi_call(spec: &FfiSpec, args: &[Value], pc: usize) -> Result<Value, String> 
         // dlsym only read them. The returned function pointer is
         // called with the argument kinds the verifier checked.
         unsafe {
+            #[cfg(unix)]
             let handle = dlopen(lib.as_ptr(), RTLD_NOW);
+            #[cfg(windows)]
+            let handle = LoadLibraryA(lib.as_ptr());
             if handle.is_null() {
-                let err = dlerror();
-                let msg = if err.is_null() {
-                    "unknown dlopen error".to_string()
-                } else {
-                    CStr::from_ptr(err).to_string_lossy().into_owned()
+                #[cfg(unix)]
+                let msg = {
+                    let err = dlerror();
+                    if err.is_null() {
+                        "unknown dlopen error".to_string()
+                    } else {
+                        CStr::from_ptr(err).to_string_lossy().into_owned()
+                    }
                 };
+                #[cfg(windows)]
+                let msg = format!("LoadLibraryA failed, Windows error {}", GetLastError());
                 return Err(format!(
-                    "frame {pc}: ffi dlopen {:?} failed: {msg}",
+                    "frame {pc}: ffi load {:?} failed: {msg}",
                     spec.library
                 ));
             }
+            #[cfg(unix)]
             let addr = dlsym(handle, sym.as_ptr());
+            #[cfg(windows)]
+            let addr = GetProcAddress(handle, sym.as_ptr());
             if addr.is_null() {
                 return Err(format!(
                     "frame {pc}: ffi symbol {:?} not found in {:?}",
@@ -6012,10 +6033,10 @@ fn ffi_call(spec: &FfiSpec, args: &[Value], pc: usize) -> Result<Value, String> 
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn ffi_call(_spec: &FfiSpec, _args: &[Value], pc: usize) -> Result<Value, String> {
     Err(format!(
-        "frame {pc}: ffi is only supported on Unix-like platforms"
+        "frame {pc}: ffi is only supported on Unix-like platforms and Windows"
     ))
 }
 
@@ -6033,7 +6054,9 @@ fn ffi_call(_spec: &FfiSpec, _args: &[Value], pc: usize) -> Result<Value, String
 #[cfg(unix)]
 mod sqlite {
     use std::collections::HashMap;
-    use std::ffi::{c_char, c_void, CStr, CString};
+    #[cfg(unix)]
+    use std::ffi::CStr;
+    use std::ffi::{c_char, c_void, CString};
     use std::sync::{Mutex, OnceLock};
 
     extern "C" {

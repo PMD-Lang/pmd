@@ -1,7 +1,7 @@
 # AWS Activate Founders — Application Draft for Pmd
 
 > Draft application content for the AWS Activate Founders program, prepared
-> for Pmd 1.0.8. Fill in the bracketed fields before submitting.
+> for Pmd 1.0.9. Fill in the bracketed fields before submitting.
 > **Pmd is not an AWS partner** and has no existing AWS partnership,
 > endorsement, or credits; this document is an application draft only.
 > Nothing in it claims customers, revenue, or traction that does not exist.
@@ -17,7 +17,7 @@
 | Contact email | thuong@pmdlang.com |
 | Website | https://pmdlang.com |
 | Source code | https://github.com/PMD-Lang/pmd |
-| Current version | 1.0.8 |
+| Current version | 1.0.9 |
 | Legal entity / founding date | [to fill in before submitting] |
 | Country | Vietnam |
 | AWS account | [to fill in — Activate Founders requires an AWS account on a Paid Tier plan] |
@@ -49,8 +49,8 @@ Pmd already targets AWS workloads directly:
   statically verified handlers are a natural fit for short-lived,
   least-privilege Lambda functions.
 - **Graviton / AArch64** — the AOT compiler emits native AArch64 Linux
-  executables and the 1.0.8 release ships an aarch64 tarball
-  (`pmd-1.0.8-linux-aarch64.tar.gz`), so Pmd programs and the toolchain itself
+  executables and the 1.0.9 release ships an aarch64 tarball
+  (`pmd-1.0.9-linux-aarch64.tar.gz`), so Pmd programs and the toolchain itself
   run natively on Graviton-based EC2 and Lambda (arm64) without emulation.
 - **Web server** — Pmd Web is a built-in HTTP/1.1 server (`pmd serve`) with
   handlers written in Pmd, static-file serving, and built-in `/health` and
@@ -81,7 +81,7 @@ surface — not general business expenses. Planned use, in priority order:
 
 ## Stage and traction (stated honestly)
 
-Pmd is an early-stage, founder-led open-source project. Version 1.0.8 is
+Pmd is an early-stage, founder-led open-source project. Version 1.0.9 is
 released with a public website (pmdlang.com), a public GitHub repository
 (PMD-Lang/pmd), documentation in 12 languages, and downloadable Linux
 packages for x86_64 and AArch64. The project does **not** yet claim paying
@@ -101,5 +101,5 @@ public.
 
 - Website: https://pmdlang.com
 - GitHub: https://github.com/PMD-Lang/pmd
-- Releases (v1.0.8): https://github.com/PMD-Lang/pmd/releases/tag/v1.0.8
+- Releases (v1.0.9): https://github.com/PMD-Lang/pmd/releases/tag/v1.0.9
 - Contact: Pham Van Thuong <thuong@pmdlang.com>
