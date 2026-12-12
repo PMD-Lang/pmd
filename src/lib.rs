@@ -4228,6 +4228,25 @@ fn get(slots: &[Option<Value>], seg_start: usize, idx: i32, pc: usize) -> Result
         .ok_or_else(|| format!("frame {pc}: value %{idx} has not been computed"))
 }
 
+/// Borrow a slot without cloning it. `get` clones the value, which
+/// for a large array/string/vector operand is O(n) per read — the
+/// array-scan benchmark paid a 100k-element copy per `array_i64_get`.
+/// Read-only ops (array_len/get) peek instead (1.0.5).
+fn peek_slot(
+    slots: &[Option<Value>],
+    seg_start: usize,
+    idx: i32,
+    pc: usize,
+) -> Result<&Value, String> {
+    if idx < seg_start as i32 {
+        return Err(format!("frame {pc}: value %{idx} is outside this segment"));
+    }
+    slots
+        .get(idx as usize - seg_start)
+        .and_then(|slot| slot.as_ref())
+        .ok_or_else(|| format!("frame {pc}: value %{idx} has not been computed"))
+}
+
 fn as_i64(v: Value, pc: usize) -> Result<i64, String> {
     match v {
         Value::I64(x) => Ok(x),
@@ -4941,7 +4960,7 @@ impl<'a> Executor<'a> {
                     }
                     Value::ArrF64(vec![fill; len as usize])
                 }
-                Op::ArrayLen => match get(&slots, start, f.a, pc)? {
+                Op::ArrayLen => match peek_slot(&slots, start, f.a, pc)? {
                     Value::ArrI64(xs) => Value::I64(xs.len() as i64),
                     Value::ArrF64(xs) => Value::I64(xs.len() as i64),
                     other => {
@@ -4952,7 +4971,8 @@ impl<'a> Executor<'a> {
                     }
                 },
                 Op::ArrayI64Get => {
-                    let xs = match get(&slots, start, f.a, pc)? {
+                    let idx = as_i64(get(&slots, start, f.b, pc)?, pc)?;
+                    let xs = match peek_slot(&slots, start, f.a, pc)? {
                         Value::ArrI64(xs) => xs,
                         other => {
                             return Err(format!(
@@ -4961,7 +4981,6 @@ impl<'a> Executor<'a> {
                             ))
                         }
                     };
-                    let idx = as_i64(get(&slots, start, f.b, pc)?, pc)?;
                     let idx = checked_index(idx, xs.len(), pc, "array")?;
                     Value::I64(xs[idx])
                 }
@@ -4981,7 +5000,8 @@ impl<'a> Executor<'a> {
                     Value::ArrI64(xs)
                 }
                 Op::ArrayF64Get => {
-                    let xs = match get(&slots, start, f.a, pc)? {
+                    let idx = as_i64(get(&slots, start, f.b, pc)?, pc)?;
+                    let xs = match peek_slot(&slots, start, f.a, pc)? {
                         Value::ArrF64(xs) => xs,
                         other => {
                             return Err(format!(
@@ -4990,7 +5010,6 @@ impl<'a> Executor<'a> {
                             ))
                         }
                     };
-                    let idx = as_i64(get(&slots, start, f.b, pc)?, pc)?;
                     let idx = checked_index(idx, xs.len(), pc, "array")?;
                     Value::F64(xs[idx])
                 }
@@ -5790,6 +5809,61 @@ pub fn call_function(
             .join()
             .map_err(|_| "interpreter thread panicked".to_string())?
     })
+}
+
+/// Direct handler call for the HTTP runtime (1.0.5): the program was
+/// verified once when the server was constructed, and the caller runs
+/// on a connection thread with a large stack, so per-request thread
+/// spawn + re-verification (the old `call_function` path) is skipped.
+/// Call depth is still bounded by the program's verified
+/// `max_call_depth` (<= 256) inside the executor. Not public: callers
+/// must guarantee verification and stack headroom.
+pub(crate) fn call_function_direct(
+    prog: &Program,
+    name: &str,
+    args: &[Value],
+) -> Result<(Value, Vec<String>), String> {
+    let func = prog
+        .functions
+        .iter()
+        .find(|f| prog.function_name(f) == name)
+        .ok_or_else(|| format!("program has no function named {name}"))?;
+    if !func.captures.is_empty() {
+        return Err(format!(
+            "function {name} captures values and can only be called through a closure"
+        ));
+    }
+    if args.len() != func.params.len() {
+        return Err(format!(
+            "function {name} takes {} argument(s), got {}",
+            func.params.len(),
+            args.len()
+        ));
+    }
+    for (i, (arg, want)) in args.iter().zip(func.params.iter()).enumerate() {
+        if arg.lane() != *want {
+            return Err(format!(
+                "function {name} argument {i} must be {want}, got {}",
+                arg.lane()
+            ));
+        }
+    }
+    let (entry, len) = (func.entry as usize, func.len as usize);
+    let mut exec = Executor {
+        prog,
+        out: RunOutput::default(),
+        steps: 0,
+        calls: 0,
+        rng_state: 0,
+        globals: prog.global_inits(),
+        debug_hook: None,
+        call_stack: Vec::new(),
+        effects: EffectMode::Live,
+    };
+    let value = exec
+        .exec_segment(entry, entry + len, args, &[], 0)?
+        .ok_or_else(|| format!("function {name} ended without a return"))?;
+    Ok((value, exec.out.lines))
 }
 
 /// Shared engine for recorded/replayed execution (1.0.4). `target`

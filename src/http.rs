@@ -42,7 +42,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::{call_function, cap, verify, Lane, Program, Value};
+use crate::{call_function_direct, cap, verify, Lane, Program, Value};
 
 pub const DEFAULT_PORT: u16 = 8080;
 pub const DEFAULT_BIND: &str = "127.0.0.1";
@@ -381,6 +381,9 @@ impl HttpServer {
                     shared.active.fetch_add(1, Ordering::Relaxed);
                     let spawned = std::thread::Builder::new()
                         .name("pmd-http-conn".to_string())
+                        // Handler runs on this thread (1.0.5 direct
+                        // call); depth <= 256 verified frames.
+                        .stack_size(64 * 1024 * 1024)
                         .spawn(move || {
                             handle_connection(stream, &shared);
                             shared.active.fetch_sub(1, Ordering::Relaxed);
@@ -653,7 +656,7 @@ fn dispatch(req: &Request, shared: &Shared) -> Response {
             Value::Str(body),
             Value::Str(req.headers_text()),
         ];
-        match call_function(prog, HANDLER_NAME, &args) {
+        match call_function_direct(prog, HANDLER_NAME, &args) {
             Ok((Value::Str(spec), lines)) => {
                 if shared.config.log {
                     for line in lines {

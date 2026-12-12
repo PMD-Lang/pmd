@@ -9,6 +9,120 @@ for the toolchain. The `.pd` binary format is versioned separately; see
 
 ## [Unreleased]
 
+## [1.0.5] - 2026-12-12
+
+Expanded benchmarks and measured performance fixes: the benchmark
+suite now runs the same workloads across 11 languages with an HTTP
+comparison against Go, and the slowest spots it exposed in the
+recorded 1.0.2 run are fixed in two measured rounds — native file
+I/O, interpreter array reads, and AOT validity checks first, then
+stack-allocated argument lists, a direct HTTP handler call,
+`rep movsb` array copy, and a vector loop unroll — and
+re-measured. The `.pd` binary format version 1.2, the 112-opcode
+instruction set, the verifier rules, and the 16-tool MCP server
+are unchanged from 1.0.4.
+
+### Added
+
+- **11-language benchmark suite** (`benchmarks/bench.py`): the
+  fib/strings/JSON/vector/arrays/file-I/O/startup workloads now run
+  in Pmd (interpreter and AOT native), Rust (`rustc -O`), Go 1.27.5
+  (stdlib `encoding/json`), C/C++ (gcc/g++ 13.3.0 `-O2`), Java
+  (OpenJDK 25.0.5.1), Zig 0.17.1 (ReleaseFast, `std.json`), Node
+  v24.22.1, Deno 2.9.9, Bun 1.4.4, and Python 3.12.3, best of 5
+  including process startup (startup best of 20), with every
+  implementation's output cross-checked equal or the run aborts. A
+  language whose toolchain is absent is reported as not measured.
+  HTTP now also measures a Go `net/http` server serving the same
+  bodies through the same single-keep-alive-connection client.
+- **Published 1.0.5 results** (`benchmarks/RESULTS.md`): recorded
+  2026-12-12 on a shared AMD EPYC 9D25 VM (4 vCPU, 7.8 GiB, Ubuntu
+  24.04.5; best of 5 including startup, startup best of 20;
+  differences under ~20% are ties, and the vector/strings numbers
+  move between runs with shared memory-bandwidth/CPU contention).
+  Headlines: Pmd native is fastest at startup (0.2 ms) and array
+  scan (1.0 ms); file write+read (30.2 ms) is just behind Zig
+  (28.7) and ahead of Rust/C/C++/Go; fib (4.9 ms) loses to
+  C/C++/Zig/Rust/Go and beats Bun/Java/Node/Deno/Python; strings
+  (20.9 ms) tie Rust and lose to Go/C/Zig/C++/Bun; JSON (202.7 ms)
+  beats Go/Zig/Java/Node/Python and loses to Bun/Deno and the
+  hand-rolled Rust/C/C++ parsers (see the honest limits below);
+  vector (90.7 ms) and arrays (11.7 ms) still trail the native
+  group. Native vs interpreter: fib 92.4x, array scan 17.1x,
+  startup 7.1x, arrays 5.3x, strings 5.2x, JSON 2.4x, vector
+  1.6x, file I/O 1.3x. HTTP: Pmd `/api/hello` 9564 req/s (p50
+  0.094 ms), `/health` 10201, `/` 7991, against Go `net/http`
+  10531 / 11064 / 11139 — Go ahead on all three, `/api/hello` and
+  `/health` within ~10%. The verifier checked 100k frames in
+  133.7 ms (747,942 frames/s); `pmd build` compiles fib in 2.4 ms
+  to a 4,104 B binary (hello 1.9 ms, 98,312 B) against rustc `-O`
+  0.12 s / 4,493,088 B, `go build` 0.09 s / 2,346,618 B, gcc
+  `-O2` 0.09 s / 16,000 B, Zig ReleaseFast 24.05 s / 4,138,816 B,
+  and javac 0.85 s / 515 B .class; the toolchain binary is
+  3,037,344 B and a clean toolchain build takes 33.7 s. README
+  (all 12 languages) and `docs/i18n/` carry the same table and
+  numbers, including where Pmd loses.
+### Changed
+
+- **Native file I/O reads exactly the file size.** The native
+  runtime now sizes the read buffer from `fstat` and keeps the
+  path in a stack buffer; before it reserved 64 KiB and doubled
+  from there, bloating the heap by ~192 KiB per small read. File
+  write+read 44B x2000, native: 81.1 ms in the recorded 1.0.2 run
+  (0.4x — slower than the interpreter) → 30.2 ms, now faster than
+  the interpreter (38.0 ms) and second in the cross-language
+  table, just behind Zig (28.7) and ahead of Rust (31.3), C
+  (34.1), and Go (53.2).
+- **Interpreter array reads borrow instead of cloning.**
+  `array_len`, `array_i64_get`, and `array_f64_get` now peek at
+  the value slot instead of cloning the whole array on every
+  read. Array scan get x100k over a 100k-element array,
+  interpreter: 2508.5 ms (1.0.2) → 17.2 ms (~146x); native scan
+  is 1.0 ms.
+- **AOT validity-check elision.** The x86_64 and AArch64 backends
+  skip the validity check for operands proven already computed,
+  and segments whose operands are all proven skip zeroing the
+  validity array.
+- **Stack-allocated argument lists (round 2).** Call argument
+  lists are allocated on the stack instead of the heap on every
+  call. Together with validity-check elision, fib(27) native:
+  20.4 ms (1.0.2) → 4.9 ms.
+- **Direct HTTP handler call (round 2).** The handler is called
+  directly on the connection thread; the server no longer spawns
+  a 256 MB-stack thread per request and no longer re-verifies the
+  handler per request. `/api/hello` rose ~2.9x to 9564 req/s and
+  `/` ~2.3x to 7991 req/s, near Go `net/http` at 10531/11139.
+- **Array copy via `rep movsb` and vector loop unroll (round
+  2).** Array copy-on-write uses `rep movsb`; the vector loop is
+  unrolled 4 SSE2 pairs (8 f64/iteration). No gain is claimed
+  for either: the shared VM's noise (the vector/strings rows
+  move between runs with shared memory-bandwidth/CPU contention)
+  swamps any effect measurable here. Vector/JSON/arrays still
+  trail the native group because vector codegen is SSE2 2-wide,
+  not AVX2, with 4 separate passes and no fusion, JSON allocates
+  per node, and arrays copy-on-write on every set.
+- **Documentation updated in all 12 languages:** README and
+  `docs/i18n/` summaries carry the 11-language benchmark table,
+  the Go HTTP comparison, and both optimization rounds with
+  before/after numbers in each language; `SPEC.md`, `AGENTS.md`,
+  `llms.txt`, and `llms-full.txt` carry the 1.0.5 figures.
+- Release packaging rebuilt for 1.0.5: musl-static x86_64 and
+  AArch64 tarballs, the amd64 `.deb`, and `SHA256SUMS`, via
+  `scripts/package-release.sh`; `install.sh` pins 1.0.5 by default.
+
+Honest limits of the numbers: the Rust/C/C++/Java JSON entries are
+hand-rolled minimal parsers for the one fixed document and do less
+work than a general JSON library (Go/Zig/Node/Deno/Bun/Python/Pmd
+use real JSON), so that row is not like-for-like; Java timings
+include JVM startup and JIT warmup; Deno ran `--quiet -A` with its
+synchronous file APIs; file I/O ran on tmpfs; everything is one
+shared VM, single-threaded micro-workloads, best-of-N including
+startup — the vector/strings rows move between runs with shared
+memory-bandwidth/CPU contention, and differences under ~20% are
+ties — and HTTP is sequential loopback through a Python client
+with the Pmd handler interpreted per request, called directly on
+the connection thread.
+
 ## [1.0.4] - 2026-12-12
 
 Proof certificates and deterministic replay: two ways to hand someone
@@ -284,7 +398,8 @@ Repository: <https://github.com/PMD-Lang/pmd>.
   `LICENSE-APACHE`, and `NOTICE`. The Pmd name and logo are covered by
   `TRADEMARK.md`.
 
-[Unreleased]: https://github.com/PMD-Lang/pmd/compare/v1.0.4...HEAD
+[Unreleased]: https://github.com/PMD-Lang/pmd/compare/v1.0.5...HEAD
+[1.0.5]: https://github.com/PMD-Lang/pmd/releases/tag/v1.0.5
 [1.0.4]: https://github.com/PMD-Lang/pmd/releases/tag/v1.0.4
 [1.0.3]: https://github.com/PMD-Lang/pmd/releases/tag/v1.0.3
 [1.0.2]: https://github.com/PMD-Lang/pmd/releases/tag/v1.0.2

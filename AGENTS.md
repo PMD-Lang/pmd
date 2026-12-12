@@ -1,6 +1,6 @@
 # AGENTS.md — writing Pmd as an AI agent
 
-Pmd 1.0.4 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
+Pmd 1.0.5 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
 language designed for agent-written software. This file is the short
 operating manual for writing correct `.pds` programs. The full
 reference is `llms-full.txt`; the specification is `SPEC.md`; runnable
@@ -115,6 +115,29 @@ CLI subcommands with `--json`, and MCP tools of the same names:
   re-record. Recordings contain returned effect data (file contents,
   FFI results): handle them as sensitive, don't commit them blindly.
   Interpreter-only; native AOT binaries do not record/replay.
+
+## Performance (1.0.5)
+
+Measured 2026-12-12 against 10 other languages on the same
+workloads (best of 5 including startup, startup best of 20; full
+tables and caveats in `benchmarks/RESULTS.md`). The shared VM is
+noisy: differences under ~20% are ties, and the vector/strings
+numbers move between runs with shared memory-bandwidth/CPU
+contention. Native is fastest at startup (0.2 ms) and array scan
+(1.0 ms); file write+read (30.2 ms) is just behind Zig (28.7) and
+ahead of Rust/C/C++/Go; fib (4.9 ms) loses to C/C++/Zig/Rust/Go
+and beats Bun/Java/Node/Deno/Python; strings (20.9 ms) tie Rust
+and lose to Go/C/Zig/C++/Bun; JSON (202.7 ms) beats
+Go/Zig/Java/Node/Python and loses to Bun/Deno; vector (90.7 ms,
+SSE2 2-wide not AVX2, 4 passes no fusion) and arrays (11.7 ms,
+copy-on-write per set) still trail the native group. Native beats
+the interpreter everywhere (fib 92.4x, array scan 17.1x, strings
+5.2x, file I/O 1.3x), so build native for anything
+performance-sensitive; the interpreter is the correctness/
+reference runtime. HTTP handlers run interpreted per request,
+called directly on the connection thread (`/api/hello` 9564 req/s
+on one keep-alive connection vs Go `net/http` 10531; `/` 7991 vs
+11139).
 
 ## Core syntax
 

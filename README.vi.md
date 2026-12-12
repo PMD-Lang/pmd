@@ -21,11 +21,11 @@ binary native độc lập, nhỏ gọn — không cần LLVM, không cần link
 - Website: <https://pmdlang.com>
 - Mã nguồn: <https://github.com/PMD-Lang/pmd>
 - Liên hệ: <thuong@pmdlang.com>
-- Bản phát hành hiện tại: **Pmd 1.0.4**
+- Bản phát hành hiện tại: **Pmd 1.0.5**
 - Giấy phép: **MIT OR Apache-2.0**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.4](https://img.shields.io/badge/Version-1.0.4-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.5](https://img.shields.io/badge/Version-1.0.5-informational.svg)](./CHANGELOG.md)
 [![Spec: 112 opcodes](https://img.shields.io/badge/Spec-112%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -34,7 +34,7 @@ binary native độc lập, nhỏ gọn — không cần LLVM, không cần link
 | Hạng mục | Giá trị |
 | :--- | :--- |
 | Ngôn ngữ | Pmd |
-| Định dạng nhị phân | `.pd` v1.2 — frame lệnh cố định 16 byte (128 bit), magic `PMDC` |
+| Định dạng nhị phân | `.pd`, phiên bản định dạng nhị phân 1.2 — frame lệnh cố định 16 byte (128 bit), magic `PMDC` |
 | Định dạng văn bản | `.pds` — bản liệt kê ký hiệu dễ đọc, chuyển đổi qua lại với `.pd` không mất thông tin |
 | Tập lệnh | 112 opcode |
 | Bộ kiểm chứng | Kiểm chứng tĩnh một lượt (thứ tự SSA, giới hạn, làn kiểu, chữ ký hàm, giới hạn gọi, capability) |
@@ -101,19 +101,30 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
   `dlopen`/`dlsym`.
 - **Mã vector SIMD** — phép toán và rút gọn vector biên dịch thành lệnh
   SSE2 (x86_64) hoặc NEON (AArch64) với phần đuôi vô hướng.
-- **Hiệu năng đo thật** (Pmd 1.0.3, tốt nhất trong năm lần chạy, tính cả
-  khởi động tiến trình, VM AMD EPYC dùng chung; bảng đầy đủ, phương pháp
-  và giới hạn ở [`benchmarks/RESULTS.md`](./benchmarks/RESULTS.md)):
-  native so với interpreter — đệ quy **22,4x**, chuỗi **10,7x**, mảng nhỏ
-  tạo/sửa/đọc **7,4x**, JSON **2,1x**, vector **1,8x**, và native **thua**
-  ở file I/O (**0,4x**). So với Rust (`rustc -O`) trên cùng workload, Pmd
-  native thắng chuỗi, khởi động (0,2 ms), kích thước binary (8,2–98 KB so
-  với 337 KB của Rust hello đã strip) và thời gian biên dịch (~2 ms so
-  với ~0,1 s), nhưng thua fib, vector và mảng nhỏ. Pmd Web phục vụ
-  `/api/hello` ở **2.948 req/s** (p50 0,29 ms, một kết nối keep-alive,
-  client Python), và bộ kiểm chứng kiểm tra chương trình sinh tự động
-  100k frame trong **246 ms**. Go không được đo (máy benchmark không cài
-  Go). Tái tạo bằng `python3 benchmarks/bench.py`.
+- **Hiệu năng đo thật (1.0.5)** — cùng workload trên 11 ngôn ngữ
+  (Pmd interpreter/native, Rust, Go, C, C++, Java, Zig, Node, Deno,
+  Bun, Python; tốt nhất trong năm lần chạy, tính cả khởi động tiến
+  trình, VM AMD EPYC dùng chung; bảng đầy đủ, phương pháp và giới
+  hạn ở [`benchmarks/RESULTS.md`](./benchmarks/RESULTS.md), tóm tắt
+  ở mục [Benchmark](#benchmark) bên dưới). VM dùng chung rất nhiễu:
+  chênh lệch dưới ~20% coi như hòa, và số vector/strings dao động
+  giữa các lần chạy do tranh chấp băng thông nhớ/CPU dùng chung.
+  Pmd native nhanh nhất ở khởi động (0.2 ms) và quét mảng
+  (1.0 ms); ghi+đọc file (30.2 ms) thua sát nút Zig (28.7), thắng
+  Rust/C/C++/Go; fib (4.9 ms) thua C/C++/Zig/Rust/Go, thắng
+  Bun/Java/Node/Deno/Python; chuỗi (20.9 ms) thắng
+  Java/Node/Deno/Python (Rust 22.5 coi như hòa), thua
+  Go/C/Zig/C++/Bun; JSON (202.7 ms) thắng Go/Zig/Java/Node/Python,
+  thua Bun/Deno và các parser viết tay Rust/C/C++; vector
+  (90.7 ms) và mảng (11.7 ms) còn thua nhóm native. Native so với
+  interpreter: fib **92.4x**, quét mảng **17.1x**, khởi động
+  **7.1x**, mảng **5.3x**, chuỗi **5.2x**, JSON **2.4x**, vector
+  **1.6x**, file I/O **1.3x**. Pmd Web phục vụ `/api/hello` ở
+  **9564 req/s** so với Go `net/http` **10531 req/s** (một kết nối
+  keep-alive, sát nút; `/health` 10201 so với 11064, `/` 7991 so
+  với 11139), và bộ kiểm chứng kiểm tra chương trình sinh tự động
+  100k frame trong **133.7 ms**. Tái tạo bằng
+  `python3 benchmarks/bench.py`.
 - **Pmd Web** — `pmd new --web <dir>` tạo sẵn một website hoàn chỉnh mà
   handler xử lý yêu cầu viết bằng chính Pmd, và `pmd serve` / `pmd dev`
   chạy nó: HTTP/1.1 keep-alive, body chunked, header tùy chỉnh từ handler,
@@ -186,9 +197,89 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
 - **Không phụ thuộc ngoài** — toolchain chỉ cần Cargo để build; runtime
   native nhúng được biên dịch từ `runtime/pmd_rt.rs` và đi kèm trong repo.
 
+## Benchmark
+
+Ghi nhận ngày 2026-12-12 cho Pmd 1.0.5 trên VM AMD EPYC 9D25 dùng
+chung (4 vCPU, 7.8 GiB, Ubuntu 24.04.5): tốt nhất trong 5 lần chạy
+tính cả khởi động tiến trình (hàng khởi động tốt nhất trong 20),
+output đối chiếu bằng nhau giữa các bản cài đặt, chênh lệch dưới
+~20% coi như hòa, và số vector/strings dao động giữa các lần chạy
+do tranh chấp băng thông nhớ/CPU dùng chung trên VM dùng chung
+này. Phiên bản: rustc 1.100.1 (`-O`), Go 1.27.5,
+gcc/g++ 13.3.0 (`-O2`), OpenJDK 25.0.5.1, Zig 0.17.1
+(ReleaseFast), Node v24.22.1, Deno 2.9.9, Bun 1.4.4, Python
+3.12.3. Phương pháp đầy đủ, bảng HTTP/verifier/biên dịch và giới
+hạn: [`benchmarks/RESULTS.md`](./benchmarks/RESULTS.md). Tái tạo
+bằng `python3 benchmarks/bench.py`.
+
+Mili-giây, thấp hơn là tốt hơn:
+
+| Workload | Pmd interp | Pmd native | Rust -O | Go | C -O2 | C++ -O2 | Java | Zig | Node | Deno | Bun | Python |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| fib(27) | 457.0 | 4.9 | 2.1 | 4.2 | 1.3 | 1.5 | 36.2 | 1.9 | 87.1 | 26.6 | 9.8 | 59.6 |
+| strings x200k | 109.8 | 20.9 | 22.5 | 8.2 | 6.9 | 13.2 | 108.8 | 7.8 | 97.6 | 53.8 | 11.3 | 112.0 |
+| json x200k | 490.2 | 202.7 | 61.2 | 1094.6 | 77.8 | 78.7 | 306.5 | 744.5 | 259.5 | 182.0 | 81.3 | 1328.2 |
+| vector 1M f64 x10 | 142.7 | 90.7 | 11.3 | 21.7 | 16.7 | 19.1 | 94.9 | 8.8 | 110.5 | 70.9 | 27.8 | 1281.3 |
+| arrays create/set/get x200k | 61.9 | 11.7 | 1.9 | 3.4 | 3.4 | 5.7 | 55.2 | 6.4 | 106.4 | 56.7 | 20.4 | 84.7 |
+| arrays scan x100k | 17.2 | 1.0 | 1.1 | 2.7 | 1.4 | 2.6 | 36.1 | 1.1 | 87.0 | 41.1 | 10.0 | 39.1 |
+| file write+read 44B x2000 | 38.0 | 30.2 | 31.3 | 53.2 | 34.1 | 33.1 | 127.5 | 28.7 | 118.4 | 85.7 | 37.4 | 93.9 |
+| startup | 1.5 | 0.2 | 1.2 | 2.0 | 0.8 | 0.8 | 31.7 | 0.6 | 78.3 | 22.2 | 5.1 | 24.2 |
+
+Đọc trung thực: Pmd native nhanh nhất ở khởi động (0.2 ms) và
+quét mảng (1.0 ms). Ghi+đọc file (30.2 ms) thua sát nút Zig
+(28.7 ms), thắng Rust (31.3), C++ (33.1), C (34.1), Bun (37.4) và
+Go (53.2) — khoảng cách với Zig/Rust nằm trong noise VM dùng
+chung. Fib (4.9 ms) thua C (1.3), C++ (1.5), Zig (1.9), Rust
+(2.1) và Go (4.2), thắng Bun (9.8), Deno (26.6), Java (36.2),
+Python (59.6) và Node (87.1). Chuỗi (20.9 ms) thắng
+Java/Node/Deno/Python, hòa Rust (22.5), thua Go/C/Zig/C++/Bun.
+Vector (90.7 ms) và mảng nhỏ tạo/sửa/đọc (11.7 ms) còn thua nhóm
+native (Rust/Go/C/C++/Zig); JSON (202.7 ms) thắng
+Go/Zig/Java/Node/Python, thua Bun/Deno — và thua Rust/C/C++, mà
+mục JSON của chúng (như Java) là parser tối thiểu viết tay cho
+document cố định, không phải thư viện JSON tổng quát, nên hàng đó
+không cùng điều kiện; Go/Zig/Node/Deno/Bun/Python/Pmd dùng JSON
+thật. Java tính cả khởi động JVM và JIT warmup; file I/O chạy
+trên tmpfs. Vì sao vector/JSON/mảng còn thua: codegen vector là
+SSE2 2-wide, chưa AVX2, và chạy 4 pass riêng chưa fusion; JSON
+cấp phát theo node; mảng copy-on-write mỗi lần set.
+
+Hai vòng tối ưu vào trong 1.0.5, đo so với lần ghi 1.0.2. Vòng 1:
+file I/O native đọc đúng kích thước `fstat` với buffer đường dẫn
+trên stack (trước reserve 64 KiB rồi nhân đôi, heap phình
+~192 KiB mỗi lần đọc nhỏ), đưa ghi+đọc file 44B x2000 native từ
+81.1 ms (0.4x, thua interpreter) xuống 30.2 ms. `array_len` /
+`array_i64_get` / `array_f64_get` của interpreter mượn slot thay
+vì clone cả mảng mỗi lần đọc, đưa quét mảng 100k (interpreter) từ
+2508.5 ms xuống 17.2 ms (~146x). Bỏ kiểm tra validity cho operand
+đã chứng minh được ở AOT (x86_64 + AArch64). Vòng 2: danh sách
+đối số cấp phát trên stack thay vì heap mỗi lần gọi — cùng với bỏ
+kiểm tra validity, fib(27) native từ 20.4 ms (1.0.2) xuống
+4.9 ms. Handler HTTP gọi trực tiếp trên thread kết nối, bỏ spawn
+thread stack 256 MB và verify lại mỗi request — `/api/hello` tăng
+~2.9x lên 9564 req/s, `/` tăng ~2.3x lên 7991 req/s, gần Go
+10531/11139. Copy-on-write mảng dùng `rep movsb`, vòng lặp vector
+unroll 4 cặp SSE2 (8 f64/vòng); không claim số gain cho hai mục
+đó — noise VM dùng chung lấn át, và hàng vector/strings dao động
+giữa các lần chạy cũng vì lý do đó.
+
+HTTP, request tuần tự trên một kết nối keep-alive, tốt nhất trong
+3 × 2000: Pmd `/api/hello` **9564 req/s** (p50 0.094 ms),
+`/health` 10201 req/s, `/` 7991 req/s; Go `net/http` phục vụ cùng
+body: `/api/hello` **10531 req/s**, `/health` 11064 req/s, `/`
+11139 req/s — Go dẫn cả ba, nhưng `/api/hello` và `/health` chỉ
+chênh ~10% (coi như hòa ở mức noise này); `/` là nơi Go thắng rõ.
+Bộ kiểm chứng kiểm tra 100k frame trong 133.7 ms (747,942
+frame/s). `pmd build` biên dịch fib(27) trong 2.4 ms thành binary
+4,104 B và hello trong 1.9 ms thành 98,312 B (rustc `-O`: 0.12 s,
+4,493,088 B; `go build`: 0.09 s, 2,346,618 B; gcc `-O2`: 0.09 s,
+16,000 B; Zig ReleaseFast: 24.05 s, 4,138,816 B; javac: 0.85 s,
+515 B .class; binary toolchain `pmd` là 3,037,344 B; build sạch
+toolchain 33.7 s).
+
 ## Cài đặt
 
-> **Trạng thái:** Pmd 1.0.4 là bản phát hành ổn định hiện tại. Pmd **chưa
+> **Trạng thái:** Pmd 1.0.5 là bản phát hành ổn định hiện tại. Pmd **chưa
 > có trong kho gói Ubuntu chính thức** — `sudo apt install pmd` hiện chưa
 > dùng được. Các đường hỗ trợ là gói `.deb`, tarball phát hành, script cài
 > đặt, hoặc build từ mã nguồn bằng Cargo. Kho APT riêng và, dài hạn, đưa
@@ -198,12 +289,12 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
 
 ### Ubuntu / Debian (gói `.deb`)
 
-Tải `pmd_1.0.4_amd64.deb` từ trang phát hành tại
+Tải `pmd_1.0.5_amd64.deb` từ trang phát hành tại
 <https://github.com/PMD-Lang/pmd/releases> (hoặc từ <https://pmdlang.com>),
 rồi cài bằng APT để phụ thuộc được xử lý tự động:
 
 ```bash
-sudo apt install ./pmd_1.0.4_amd64.deb
+sudo apt install ./pmd_1.0.5_amd64.deb
 pmd --version
 ```
 
@@ -213,14 +304,14 @@ việc hoặc VPS.
 ### Tarball Linux
 
 Tarball phát hành có cho `x86_64` và `AArch64`
-(`pmd-1.0.4-linux-x86_64.tar.gz`, `pmd-1.0.4-linux-aarch64.tar.gz`), kèm
+(`pmd-1.0.5-linux-x86_64.tar.gz`, `pmd-1.0.5-linux-aarch64.tar.gz`), kèm
 `SHA256SUMS` để kiểm tra. Archive giải nén thành thư mục con
-`pmd-1.0.4-linux-x86_64/` chứa binary `pmd`, các file giấy phép và script
+`pmd-1.0.5-linux-x86_64/` chứa binary `pmd`, các file giấy phép và script
 cài đặt:
 
 ```bash
-tar -xzf pmd-1.0.4-linux-x86_64.tar.gz
-cd pmd-1.0.4-linux-x86_64
+tar -xzf pmd-1.0.5-linux-x86_64.tar.gz
+cd pmd-1.0.5-linux-x86_64
 ./install.sh            # mặc định cài vào ~/.local
 pmd --version
 ```
@@ -232,8 +323,8 @@ hoặc tải archive phát hành phù hợp từ GitHub Releases:
 
 ```bash
 ./install.sh                          # từ thư mục này / tarball
-PMD_DOWNLOAD=1 ./install.sh           # tải Pmd 1.0.4 từ GitHub
-PMD_VERSION=1.0.4 PMD_DOWNLOAD=1 ./install.sh ~/.local
+PMD_DOWNLOAD=1 ./install.sh           # tải Pmd 1.0.5 từ GitHub
+PMD_VERSION=1.0.5 PMD_DOWNLOAD=1 ./install.sh ~/.local
 ```
 
 Script nằm ở [`install.sh`](./install.sh) trong repo; hãy đọc trước khi
@@ -249,7 +340,7 @@ git clone https://github.com/PMD-Lang/pmd.git
 cd pmd
 cargo build --release
 ./target/release/pmd --version
-# pmd 1.0.4
+# pmd 1.0.5
 ```
 
 Build chính Pmd chỉ cần Cargo — không có crate ngoài nào. Cài binary vào
@@ -552,7 +643,7 @@ Hướng dẫn cloud nằm trên website tại <https://pmdlang.com/cloud/>.
 
 ## Trạng thái dự án và lộ trình
 
-Pmd 1.0.4 là bản phát hành ổn định hiện tại: ngôn ngữ, bộ kiểm chứng,
+Pmd 1.0.5 là bản phát hành ổn định hiện tại: ngôn ngữ, bộ kiểm chứng,
 trình biên dịch native, framework web, runtime Lambda, quản lý gói, máy
 chủ MCP/LSP, trình định dạng và debugger đều hoàn chỉnh và đã kiểm tra —
 169 test, với CI chạy định dạng, clippy, toàn bộ bộ test và kiểm tra build

@@ -386,6 +386,11 @@ struct Segment {
     func: Option<usize>,
     /// Maximum loop nesting depth in this segment.
     max_loop_depth: usize,
+    /// Bytes of stack scratch for argument lists (1.0.5): Arg /
+    /// ArgPush values cannot escape the segment (verifier bans Args
+    /// as params/returns/captures), so each gets a 128-byte stack
+    /// area instead of a heap allocation per call.
+    arg_bytes: usize,
 }
 
 impl Segment {
@@ -406,6 +411,11 @@ impl Segment {
         (base + depth * 16) as i32
     }
     fn frame_size(&self) -> i32 {
+        let base = align_up(16 + self.len() * 16 + self.len(), 16);
+        align_up(base + self.max_loop_depth * 16 + self.arg_bytes, 16) as i32
+    }
+    /// Stack offset where argument-list scratch begins.
+    fn arg_base(&self) -> i32 {
         let base = align_up(16 + self.len() * 16 + self.len(), 16);
         align_up(base + self.max_loop_depth * 16, 16) as i32
     }
@@ -429,6 +439,50 @@ struct Plan {
     needs_rt: bool,
     /// Whether any frame is an FFI call (dynamic ELF required).
     needs_ffi: bool,
+    /// Forward jumps `(from, target)` per segment index, for
+    /// validity-check elision (see `proven_computed`).
+    jumps: Vec<Vec<(usize, usize)>>,
+    /// Loop ranges `(loop_start, loop_end)` per segment index.
+    loops: Vec<Vec<(usize, usize)>>,
+    /// Per segment: some operand use is not `proven_computed`, so
+    /// validity bytes must be zeroed in the prologue and set per
+    /// frame. Segments without it skip both entirely (1.0.5).
+    seg_needs_validity: Vec<bool>,
+    /// For Arg/ArgPush frames: stack offset of the 128-byte
+    /// argument-list scratch area (1.0.5).
+    arg_off: HashMap<usize, i32>,
+}
+
+/// Whether frame `operand` is guaranteed computed before `pc`
+/// executes, so the runtime validity-byte check can be elided
+/// (1.0.5). The verifier proves SSA order (operand earlier in the
+/// same segment); the only way the slot can still be empty at `pc`
+/// is a forward jump that skips the definition and lands at or
+/// before `pc`, or a loop containing the definition that may run
+/// zero times while `pc` sits after it. Everything else — straight
+/// line, definition before the loop `pc` is in, definition earlier
+/// in the same loop body — has executed the definition on every
+/// path to `pc`. Conservative: any doubt keeps the check.
+fn proven_computed(plan: &Plan, seg: usize, pc: usize, operand: i32) -> bool {
+    let segment = &plan.segments[seg];
+    if operand < segment.start as i32 {
+        return false;
+    }
+    let d = operand as usize;
+    if d >= pc {
+        return false;
+    }
+    for &(from, target) in &plan.jumps[seg] {
+        if from < d && d < target && target <= pc {
+            return false;
+        }
+    }
+    for &(start, end) in &plan.loops[seg] {
+        if start < d && d <= end && pc > end {
+            return false;
+        }
+    }
+    true
 }
 
 fn build_plan(prog: &Program, _target: AotTarget) -> Result<Plan, String> {
@@ -452,6 +506,7 @@ fn build_plan(prog: &Program, _target: AotTarget) -> Result<Plan, String> {
             end: f.entry as usize + f.len as usize,
             func: Some(fi),
             max_loop_depth: 0,
+            arg_bytes: 0,
         });
     }
     segments.push(Segment {
@@ -459,6 +514,7 @@ fn build_plan(prog: &Program, _target: AotTarget) -> Result<Plan, String> {
         end: prog.frames.len(),
         func: None,
         max_loop_depth: 0,
+        arg_bytes: 0,
     });
 
     // Loop matching / nesting (the verifier already proved nesting).
@@ -488,7 +544,37 @@ fn build_plan(prog: &Program, _target: AotTarget) -> Result<Plan, String> {
         }
     }
 
-    Ok(Plan {
+    // Argument-list stack scratch offsets (1.0.5).
+    let mut arg_off = HashMap::new();
+    for seg in segments.iter_mut() {
+        let mut next = seg.arg_base();
+        for (pc, frame) in prog.frames.iter().enumerate().take(seg.end).skip(seg.start) {
+            if matches!(frame.op, Op::Arg | Op::ArgPush) {
+                arg_off.insert(pc, next);
+                next += 128;
+            }
+        }
+        seg.arg_bytes = (next - seg.arg_base()) as usize;
+    }
+
+    // Jumps/loops per segment for validity-check elision.
+    let mut jumps: Vec<Vec<(usize, usize)>> = Vec::new();
+    let mut loops: Vec<Vec<(usize, usize)>> = Vec::new();
+    for seg in &segments {
+        let mut seg_jumps = Vec::new();
+        let mut seg_loops = Vec::new();
+        for (pc, frame) in prog.frames.iter().enumerate().take(seg.end).skip(seg.start) {
+            match frame.op {
+                Op::JumpIfFalse => seg_jumps.push((pc, frame.imm as usize)),
+                Op::LoopStart => seg_loops.push((pc, frame.imm as usize)),
+                _ => {}
+            }
+        }
+        jumps.push(seg_jumps);
+        loops.push(seg_loops);
+    }
+
+    let mut plan = Plan {
         lanes,
         segments,
         loop_start,
@@ -496,7 +582,29 @@ fn build_plan(prog: &Program, _target: AotTarget) -> Result<Plan, String> {
         loop_index_depth,
         needs_rt,
         needs_ffi,
-    })
+        jumps,
+        loops,
+        seg_needs_validity: Vec::new(),
+        arg_off,
+    };
+    // Conservative: any a/b/imm field that names an earlier frame of
+    // the segment and is not proven computed keeps validity bytes
+    // for the whole segment (imm is not always an operand, which
+    // only ever keeps checks that could have been elided).
+    plan.seg_needs_validity = (0..plan.segments.len())
+        .map(|seg| {
+            let segment = &plan.segments[seg];
+            (segment.start..segment.end).any(|pc| {
+                let f = prog.frames[pc];
+                [f.a, f.b, f.imm].iter().any(|&operand| {
+                    operand >= segment.start as i32
+                        && (operand as usize) < pc
+                        && !proven_computed(&plan, seg, pc, operand)
+                })
+            })
+        })
+        .collect();
+    Ok(plan)
 }
 
 // ---------- code emitter core (labels + fixups) ----------
@@ -1575,6 +1683,9 @@ mod x86 {
             }
         }
         fn check_valid(&mut self, seg: usize, cur: usize, operand: i32) {
+            if proven_computed(self.plan, seg, cur, operand) {
+                return;
+            }
             let off = self.seg(seg).valid_off(operand as usize);
             self.code.emit(&[0x80, 0xbb]); // cmp byte [rbx+disp32], 0
             self.code.emit(&off.to_le_bytes());
@@ -1583,6 +1694,9 @@ mod x86 {
             self.jcc(CC_E, stub);
         }
         fn set_valid(&mut self, seg: usize, pc: usize) {
+            if !self.plan.seg_needs_validity[seg] {
+                return;
+            }
             let off = self.seg(seg).valid_off(pc);
             self.code.emit(&[0xc6, 0x83]); // mov byte [rbx+disp32], 1
             self.code.emit(&off.to_le_bytes());
@@ -1669,15 +1783,18 @@ mod x86 {
             self.mov_rr(RBX, RSP);
             self.store_off(RDI, 0);
             self.store_off(RSI, 8); // capture list pointer
-                                    // Zero the validity bytes: rep stosb
-            let valid_base = 16 + (self.seg(seg).len() * 16) as i32;
-            self.rex(true, false, false, false);
-            self.code.emit(&[0x8d]);
-            self.modrm(2, RDI, RBX);
-            self.code.emit(&valid_base.to_le_bytes()); // lea rdi,[rbx+valid]
-            self.mov_imm64(RCX, self.seg(seg).len() as u64);
-            self.xor_rr(RAX, RAX);
-            self.code.emit(&[0xf3, 0xaa]); // rep stosb
+                                    // Zero the validity bytes: rep stosb (skipped when every
+                                    // operand use in this segment is proven computed).
+            if self.plan.seg_needs_validity[seg] {
+                let valid_base = 16 + (self.seg(seg).len() * 16) as i32;
+                self.rex(true, false, false, false);
+                self.code.emit(&[0x8d]);
+                self.modrm(2, RDI, RBX);
+                self.code.emit(&valid_base.to_le_bytes()); // lea rdi,[rbx+valid]
+                self.mov_imm64(RCX, self.seg(seg).len() as u64);
+                self.xor_rr(RAX, RAX);
+                self.code.emit(&[0xf3, 0xaa]); // rep stosb
+            }
             for pc in self.seg(seg).start..self.seg(seg).end {
                 self.emit_frame(seg, pc, epilogue);
             }
@@ -1727,8 +1844,11 @@ mod x86 {
                 }
                 Op::Arg => {
                     self.check_valid(seg, pc, f.a);
-                    self.mov_imm64(RDI, 128);
-                    self.call(self.alloc);
+                    // lea rax,[rbx+arg_off] — stack argument list.
+                    self.rex(true, false, false, false);
+                    self.code.emit(&[0x8d]);
+                    self.modrm(2, RAX, RBX);
+                    self.code.emit(&self.plan.arg_off[&pc].to_le_bytes());
                     let off = self.seg(seg).slot_off(pc);
                     self.store_off(RAX, off);
                     self.store_imm_off(off + 8, 1);
@@ -1742,8 +1862,10 @@ mod x86 {
                 Op::ArgPush => {
                     self.check_valid(seg, pc, f.a);
                     self.check_valid(seg, pc, f.b);
-                    self.mov_imm64(RDI, 128);
-                    self.call(self.alloc);
+                    self.rex(true, false, false, false);
+                    self.code.emit(&[0x8d]);
+                    self.modrm(2, RAX, RBX);
+                    self.code.emit(&self.plan.arg_off[&pc].to_le_bytes());
                     self.mov_rr(RDI, RAX); // new list
                     let off = self.seg(seg).slot_off(pc);
                     self.store_off(RAX, off);
@@ -2470,9 +2592,38 @@ mod x86 {
                 self.load_off(RDX, off);
             }
             self.xor_rr(8, 8);
-            // SSE2 pair loop (2 f64/iter), scalar tail below.
+            // Unrolled SSE2 loop: 4 pairs (8 f64) per iteration with
+            // independent xmm accumulators for ILP (1.0.5), then the
+            // pair loop and scalar tail below.
+            let quad_l = self.code.label();
             let pair_l = self.code.label();
             let tail_l = self.code.label();
+            self.code.place(quad_l);
+            self.mov_rr(RSI, 8);
+            self.add_imm(RSI, 8);
+            self.cmp_rr(RSI, 9);
+            self.jcc(CC_A, pair_l);
+            for k in 0..4u8 {
+                if k > 0 {
+                    self.mov_rr(RSI, 8);
+                    self.add_imm(RSI, (k * 2) as i32);
+                }
+                let idx = if k == 0 { 8 } else { RSI };
+                if a_vec {
+                    self.movupd_load_indexed(k, RCX, idx);
+                } else {
+                    self.broadcast_off(k, self.seg(seg).slot_off(f.a as usize));
+                }
+                if b_vec {
+                    self.movupd_load_indexed(4 + k, RDX, idx);
+                } else {
+                    self.broadcast_off(4 + k, self.seg(seg).slot_off(f.b as usize));
+                }
+                self.packed_op(opcode, k, 4 + k);
+                self.movupd_store_indexed(k, RAX, idx);
+            }
+            self.add_imm(8, 8);
+            self.jmp(quad_l);
             self.code.place(pair_l);
             self.pair_guard(RSI, tail_l);
             if a_vec {
@@ -2957,21 +3108,14 @@ mod x86 {
             self.load_operand_len(RCX, seg, f.a);
             self.store_off(RCX, off + 8);
             self.set_valid(seg, pc);
-            // Copy old elements (copy-on-write), then store the new value.
-            self.mov_rr(9, RCX);
+            // Copy old elements (copy-on-write) with rep movsb
+            // (1.0.5; ERMS string copy beats the scalar loop), then
+            // store the new value. RCX = element count here.
+            self.shl_imm(RCX, 3);
             let aoff = self.seg(seg).slot_off(f.a as usize);
             self.load_off(RSI, aoff);
-            self.xor_rr(8, 8);
-            let loop_l = self.code.label();
-            let done_l = self.code.label();
-            self.code.place(loop_l);
-            self.cmp_rr(8, 9);
-            self.jcc(CC_AE, done_l);
-            self.load_indexed(RCX, RSI, 8, 3);
-            self.store_indexed(RCX, RAX, 8, 3);
-            self.inc_reg(8);
-            self.jmp(loop_l);
-            self.code.place(done_l);
+            self.mov_rr(RDI, RAX);
+            self.code.emit(&[0xf3, 0xa4]); // rep movsb
             self.load_operand(8, seg, pc, f.b);
             let voff = self.seg(seg).slot_off(f.imm as usize);
             self.load_off(RCX, voff);
@@ -3614,6 +3758,9 @@ mod arm {
             }
         }
         fn check_valid(&mut self, seg: usize, cur: usize, operand: i32) {
+            if proven_computed(self.plan, seg, cur, operand) {
+                return;
+            }
             let off = self.seg(seg).valid_off(operand as usize);
             if off < 4096 {
                 self.ldrb_off(16, 19, off);
@@ -3625,6 +3772,9 @@ mod arm {
             self.cbz(16, stub);
         }
         fn set_valid(&mut self, seg: usize, pc: usize) {
+            if !self.plan.seg_needs_validity[seg] {
+                return;
+            }
             let off = self.seg(seg).valid_off(pc);
             self.mov_imm(17, 1);
             if off < 4096 {
@@ -3678,19 +3828,21 @@ mod arm {
             self.add_imm(19, SP, 0); // mov x19,sp
             self.str_off(0, 19, 0); // argument list pointer
             self.str_off(1, 19, 8); // capture list pointer
-                                    // Zero the validity bytes.
-            let valid_base = 16 + (self.seg(seg).len() * 16) as i64;
-            self.add_imm(0, 19, valid_base);
-            self.mov_imm(1, self.seg(seg).len() as u64);
-            let zero_loop = self.code.label();
-            let zero_done = self.code.label();
-            self.code.place(zero_loop);
-            self.cbz(1, zero_done);
-            self.strb_off(XZR, 0, 0);
-            self.add_imm(0, 0, 1);
-            self.sub_imm(1, 1, 1);
-            self.b(zero_loop);
-            self.code.place(zero_done);
+                                    // Zero the validity bytes (skipped when proven).
+            if self.plan.seg_needs_validity[seg] {
+                let valid_base = 16 + (self.seg(seg).len() * 16) as i64;
+                self.add_imm(0, 19, valid_base);
+                self.mov_imm(1, self.seg(seg).len() as u64);
+                let zero_loop = self.code.label();
+                let zero_done = self.code.label();
+                self.code.place(zero_loop);
+                self.cbz(1, zero_done);
+                self.strb_off(XZR, 0, 0);
+                self.add_imm(0, 0, 1);
+                self.sub_imm(1, 1, 1);
+                self.b(zero_loop);
+                self.code.place(zero_done);
+            }
             for pc in self.seg(seg).start..self.seg(seg).end {
                 self.emit_frame(seg, pc, epilogue);
             }
@@ -3739,8 +3891,7 @@ mod arm {
                 }
                 Op::Arg => {
                     self.check_valid(seg, pc, f.a);
-                    self.mov_imm(0, 128);
-                    self.bl(self.alloc);
+                    self.add_imm(0, 19, self.plan.arg_off[&pc] as i64);
                     let off = self.seg(seg).slot_off(pc);
                     self.store_off(0, off);
                     self.mov_imm(2, 1);
@@ -3755,8 +3906,7 @@ mod arm {
                 Op::ArgPush => {
                     self.check_valid(seg, pc, f.a);
                     self.check_valid(seg, pc, f.b);
-                    self.mov_imm(0, 128);
-                    self.bl(self.alloc);
+                    self.add_imm(0, 19, self.plan.arg_off[&pc] as i64);
                     self.mov_reg(11, 0); // new list
                     let off = self.seg(seg).slot_off(pc);
                     self.store_off(11, off);

@@ -1,6 +1,6 @@
 # Pmd
 
-> Pmd (`.pd`) 1.0.4 is a general-purpose programming language designed
+> Pmd (`.pd`) 1.0.5 is a general-purpose programming language designed
 > for software written by AI agents. Programs are fixed 16-byte
 > (128-bit) binary instruction frames in SSA form — 112 opcodes, typed
 > lanes, declared capabilities, bounded recursion — verified in a
@@ -14,7 +14,28 @@
 - Source: https://github.com/PMD-Lang/pmd
 - Contact: thuong@pmdlang.com
 - License: MIT OR Apache-2.0
-- Current release: Pmd 1.0.4
+- Current release: Pmd 1.0.5
+
+## Performance (1.0.5 benchmarks)
+
+Same workloads across 11 languages (Pmd, Rust, Go, C, C++, Java,
+Zig, Node, Deno, Bun, Python), best of 5 including startup
+(startup best of 20), outputs cross-checked equal; full
+tables/caveats in `benchmarks/RESULTS.md`. Shared VM noise:
+differences under ~20% are ties, and vector/strings numbers move
+between runs with shared memory-bandwidth/CPU contention. Pmd
+native is fastest at startup (0.2 ms) and array scan (1.0 ms);
+file write+read (30.2 ms) is just behind Zig (28.7), ahead of
+Rust/C/C++/Go; fib (4.9 ms) loses to C/C++/Zig/Rust/Go, beats
+Bun/Java/Node/Deno/Python; strings 20.9 ms tie Rust, lose to
+Go/C/Zig/C++/Bun; JSON 202.7 ms beats Go/Zig/Java/Node/Python,
+loses to Bun/Deno and the hand-rolled Rust/C/C++ parsers (not
+like-for-like); vector (90.7 ms) and arrays (11.7 ms) still trail
+the native group. Native vs interpreter: fib 92.4x, scan 17.1x,
+strings 5.2x, file I/O 1.3x. HTTP single keep-alive: Pmd
+`/api/hello` 9564 req/s vs Go `net/http` 10531 (close; `/health`
+10201 vs 11064, `/` 7991 vs 11139). Verifier: 100k frames in
+133.7 ms. `pmd build` fib: 2.4 ms, 4,104 B binary.
 
 ## For AI agents
 
@@ -25,7 +46,7 @@
   the full reference in one file — all 112 opcodes with byte codes and
   required capabilities, lanes, CLI, web/Lambda contracts, examples.
 - [SPEC.md](https://github.com/PMD-Lang/pmd/blob/main/SPEC.md):
-  the complete language specification (binary format v1.2, verifier
+  the complete language specification (binary format version 1.2, verifier
   rules, assembler syntax, AOT, HTTP, MCP, packages, LSP, Lambda).
 - MCP server: run `pmd mcp` (stdio, JSON-RPC 2.0). Tools (16):
   `check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`,

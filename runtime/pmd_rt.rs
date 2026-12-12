@@ -130,6 +130,7 @@ mod sys {
     pub const READ: i64 = 0;
     pub const WRITE: i64 = 1;
     pub const CLOSE: i64 = 3;
+    pub const FSTAT: i64 = 5;
     pub const EXIT: i64 = 60;
     pub const CLOCK_GETTIME: i64 = 228;
     pub const OPENAT: i64 = 257;
@@ -141,6 +142,7 @@ mod sys {
     pub const READ: i64 = 63;
     pub const WRITE: i64 = 64;
     pub const CLOSE: i64 = 57;
+    pub const FSTAT: i64 = 80;
     pub const EXIT: i64 = 93;
     pub const CLOCK_GETTIME: i64 = 113;
     pub const OPENAT: i64 = 56;
@@ -725,21 +727,30 @@ fn file_fail(rt: &Rt, opname: &str, path: &str, errno: i64) -> ! {
     ))
 }
 
-/// NUL-terminated copy of a path on the heap. A path containing a NUL
-/// byte can never name a file (the interpreter's std::fs agrees).
-fn path_cstr(rt: &Rt, opname: &str, path: &[u8]) -> *const u8 {
+/// Run `f` with a NUL-terminated copy of `path`: on the stack for
+/// ordinary paths (the common case — a heap bump per file op used to
+/// cost a fresh page fault per call in write+read loops), on the
+/// heap only for very long paths. A path containing a NUL byte can
+/// never name a file (the interpreter's std::fs agrees).
+fn with_path_cstr(rt: &Rt, opname: &str, path: &[u8], f: impl FnOnce(*const u8)) {
     if path.contains(&0) {
         let s = unsafe { core::str::from_utf8_unchecked(path) };
         rt.fail(format_args!(
             "{opname} {s:?}: file name contained an unexpected NUL byte"
         ));
     }
-    let p = rt.alloc(path.len() + 1);
-    unsafe {
-        core::ptr::copy_nonoverlapping(path.as_ptr(), p, path.len());
-        *p.add(path.len()) = 0;
+    if path.len() < 1024 {
+        let mut buf = [0u8; 1024];
+        buf[..path.len()].copy_from_slice(path);
+        f(buf.as_ptr());
+    } else {
+        let p = rt.alloc(path.len() + 1);
+        unsafe {
+            core::ptr::copy_nonoverlapping(path.as_ptr(), p, path.len());
+            *p.add(path.len()) = 0;
+        }
+        f(p);
     }
-    p
 }
 
 fn exec_file_op(rt: &Rt, opcode: u64) {
@@ -751,73 +762,131 @@ fn exec_file_op(rt: &Rt, opcode: u64) {
                 rt.set_dst_bool(false);
                 return;
             }
-            let cstr = path_cstr(rt, "file_exists", path);
-            let mut statbuf = [0u8; 144];
-            let r = unsafe {
-                syscall6(
-                    sys::NEWFSTATAT,
-                    AT_FDCWD,
-                    cstr as i64,
-                    statbuf.as_mut_ptr() as i64,
-                    0,
-                    0,
-                    0,
-                )
-            };
-            rt.set_dst_bool(r == 0);
-        }
-        op::FILE_READ_STR => {
-            let cstr = path_cstr(rt, "file_read_str", path);
-            let fd = unsafe { syscall6(sys::OPENAT, AT_FDCWD, cstr as i64, O_RDONLY, 0, 0, 0) };
-            if fd < 0 {
-                file_fail(rt, "file_read_str", path_str, -fd);
-            }
-            let mut buf = Buf::new(
-                rt,
-                MAX_STRING_BYTES + 1,
-                "file_read_str: file exceeds size limit",
-            );
-            loop {
-                buf.reserve(65536);
-                let spare = buf.cap - buf.len;
-                let n = unsafe {
+            with_path_cstr(rt, "file_exists", path, |cstr| {
+                let mut statbuf = [0u8; 144];
+                let r = unsafe {
                     syscall6(
-                        sys::READ,
-                        fd,
-                        buf.ptr.add(buf.len) as i64,
-                        spare as i64,
+                        sys::NEWFSTATAT,
+                        AT_FDCWD,
+                        cstr as i64,
+                        statbuf.as_mut_ptr() as i64,
                         0,
                         0,
                         0,
                     )
                 };
-                if n < 0 {
-                    let errno = -n;
-                    if errno == 4 {
-                        continue; // EINTR: retry the read
-                    }
-                    unsafe { syscall6(sys::CLOSE, fd, 0, 0, 0, 0, 0) };
-                    file_fail(rt, "file_read_str", path_str, errno);
+                rt.set_dst_bool(r == 0);
+            });
+        }
+        op::FILE_READ_STR => {
+            with_path_cstr(rt, "file_read_str", path, |cstr| {
+                let fd =
+                    unsafe { syscall6(sys::OPENAT, AT_FDCWD, cstr as i64, O_RDONLY, 0, 0, 0) };
+                if fd < 0 {
+                    file_fail(rt, "file_read_str", path_str, -fd);
                 }
-                if n == 0 {
-                    break;
-                }
-                buf.len += n as usize;
-                if buf.len > MAX_STRING_BYTES {
+                // Size the buffer from fstat (st_size at offset 48 in
+                // the kernel stat struct on both x86_64 and AArch64)
+                // and read exactly that many bytes: one allocation,
+                // one read for ordinary files. The old grow-by-64KiB
+                // loop bumped the heap ~192 KiB per small read, and
+                // every fresh buffer cost page faults in loops.
+                let mut statbuf = [0u8; 144];
+                let stat_ok =
+                    unsafe { syscall6(sys::FSTAT, fd, statbuf.as_mut_ptr() as i64, 0, 0, 0, 0) }
+                        == 0;
+                let size = if stat_ok {
+                    i64::from_le_bytes(statbuf[48..56].try_into().unwrap())
+                } else {
+                    -1
+                };
+                if size > MAX_STRING_BYTES as i64 {
                     unsafe { syscall6(sys::CLOSE, fd, 0, 0, 0, 0, 0) };
                     rt.fail(format_args!(
                         "file_read_str {path_str:?}: file exceeds size limit"
                     ));
                 }
-            }
-            unsafe { syscall6(sys::CLOSE, fd, 0, 0, 0, 0, 0) };
-            let bytes = buf.as_slice();
-            if core::str::from_utf8(bytes).is_err() {
-                rt.fail(format_args!(
-                    "file_read_str {path_str:?}: stream did not contain valid UTF-8"
-                ));
-            }
-            rt.set_dst_bytes(buf.ptr, buf.len);
+                if size >= 0 {
+                    let cap = (size as usize).max(1);
+                    let buf = rt.alloc(cap);
+                    let mut len = 0usize;
+                    while len < size as usize {
+                        let n = unsafe {
+                            syscall6(
+                                sys::READ,
+                                fd,
+                                buf.add(len) as i64,
+                                (size as usize - len) as i64,
+                                0,
+                                0,
+                                0,
+                            )
+                        };
+                        if n < 0 {
+                            if -n == 4 {
+                                continue; // EINTR
+                            }
+                            let errno = -n;
+                            unsafe { syscall6(sys::CLOSE, fd, 0, 0, 0, 0, 0) };
+                            file_fail(rt, "file_read_str", path_str, errno);
+                        }
+                        if n == 0 {
+                            break; // file shrank after fstat
+                        }
+                        len += n as usize;
+                    }
+                    // Probe for growth after fstat: one extra byte
+                    // means the exact-size buffer is not the whole
+                    // file; fall through to the growing path with
+                    // what was read so far.
+                    let mut probe = [0u8; 1];
+                    let extra = if len == size as usize {
+                        loop {
+                            let n = unsafe {
+                                syscall6(sys::READ, fd, probe.as_mut_ptr() as i64, 1, 0, 0, 0)
+                            };
+                            if n < 0 && -n == 4 {
+                                continue;
+                            }
+                            break n;
+                        }
+                    } else {
+                        0
+                    };
+                    if extra <= 0 {
+                        unsafe { syscall6(sys::CLOSE, fd, 0, 0, 0, 0, 0) };
+                        let bytes = unsafe { core::slice::from_raw_parts(buf, len) };
+                        if core::str::from_utf8(bytes).is_err() {
+                            rt.fail(format_args!(
+                                "file_read_str {path_str:?}: stream did not contain valid UTF-8"
+                            ));
+                        }
+                        rt.set_dst_bytes(buf, len);
+                        return;
+                    }
+                    // Grew: continue with a growing buffer seeded
+                    // with the bytes already read plus the probe.
+                    let mut grow = Buf::new(
+                        rt,
+                        MAX_STRING_BYTES + 1,
+                        "file_read_str: file exceeds size limit",
+                    );
+                    grow.push(unsafe { core::slice::from_raw_parts(buf, len) });
+                    grow.push(&probe);
+                    read_rest(rt, fd, path_str, &mut grow);
+                    finish_read(rt, path_str, &grow);
+                    return;
+                }
+                // No usable size (special file): growing reads with
+                // a small first chunk.
+                let mut grow = Buf::new(
+                    rt,
+                    MAX_STRING_BYTES + 1,
+                    "file_read_str: file exceeds size limit",
+                );
+                read_rest(rt, fd, path_str, &mut grow);
+                finish_read(rt, path_str, &grow);
+            });
         }
         op::FILE_WRITE_STR | op::FILE_APPEND_STR => {
             let opname = if opcode == op::FILE_WRITE_STR {
@@ -826,50 +895,101 @@ fn exec_file_op(rt: &Rt, opcode: u64) {
                 "file_append_str"
             };
             let content = rt.bytes_of(1);
-            let cstr = path_cstr(rt, opname, path);
-            let flags = O_WRONLY
-                | O_CREAT
-                | if opcode == op::FILE_WRITE_STR {
-                    O_TRUNC
-                } else {
-                    O_APPEND
+            with_path_cstr(rt, opname, path, |cstr| {
+                let flags = O_WRONLY
+                    | O_CREAT
+                    | if opcode == op::FILE_WRITE_STR {
+                        O_TRUNC
+                    } else {
+                        O_APPEND
+                    };
+                let fd = unsafe {
+                    syscall6(sys::OPENAT, AT_FDCWD, cstr as i64, flags, 0o666, 0, 0)
                 };
-            let fd = unsafe { syscall6(sys::OPENAT, AT_FDCWD, cstr as i64, flags, 0o666, 0, 0) };
-            if fd < 0 {
-                file_fail(rt, opname, path_str, -fd);
-            }
-            let mut done = 0usize;
-            while done < content.len() {
-                let n = unsafe {
-                    syscall6(
-                        sys::WRITE,
-                        fd,
-                        content.as_ptr().add(done) as i64,
-                        (content.len() - done) as i64,
-                        0,
-                        0,
-                        0,
-                    )
-                };
-                if n < 0 {
-                    if -n == 4 {
-                        continue; // EINTR
+                if fd < 0 {
+                    file_fail(rt, opname, path_str, -fd);
+                }
+                let mut done = 0usize;
+                while done < content.len() {
+                    let n = unsafe {
+                        syscall6(
+                            sys::WRITE,
+                            fd,
+                            content.as_ptr().add(done) as i64,
+                            (content.len() - done) as i64,
+                            0,
+                            0,
+                            0,
+                        )
+                    };
+                    if n < 0 {
+                        if -n == 4 {
+                            continue; // EINTR
+                        }
+                        let errno = -n;
+                        unsafe { syscall6(sys::CLOSE, fd, 0, 0, 0, 0, 0) };
+                        file_fail(rt, opname, path_str, errno);
                     }
-                    let errno = -n;
-                    unsafe { syscall6(sys::CLOSE, fd, 0, 0, 0, 0, 0) };
-                    file_fail(rt, opname, path_str, errno);
+                    if n == 0 {
+                        unsafe { syscall6(sys::CLOSE, fd, 0, 0, 0, 0, 0) };
+                        file_fail(rt, opname, path_str, 28);
+                    }
+                    done += n as usize;
                 }
-                if n == 0 {
-                    unsafe { syscall6(sys::CLOSE, fd, 0, 0, 0, 0, 0) };
-                    file_fail(rt, opname, path_str, 28);
-                }
-                done += n as usize;
-            }
-            unsafe { syscall6(sys::CLOSE, fd, 0, 0, 0, 0, 0) };
-            rt.set_dst_i64(content.len() as i64);
+                unsafe { syscall6(sys::CLOSE, fd, 0, 0, 0, 0, 0) };
+                rt.set_dst_i64(content.len() as i64);
+            });
         }
         _ => unreachable_op(rt, opcode),
     }
+}
+
+/// Read `fd` to EOF into `grow` (8 KiB chunks, doubling), then close.
+fn read_rest(rt: &Rt, fd: i64, path_str: &str, grow: &mut Buf) {
+    loop {
+        grow.reserve(8192);
+        let spare = grow.cap - grow.len;
+        let n = unsafe {
+            syscall6(
+                sys::READ,
+                fd,
+                grow.ptr.add(grow.len) as i64,
+                spare as i64,
+                0,
+                0,
+                0,
+            )
+        };
+        if n < 0 {
+            if -n == 4 {
+                continue; // EINTR
+            }
+            let errno = -n;
+            unsafe { syscall6(sys::CLOSE, fd, 0, 0, 0, 0, 0) };
+            file_fail(rt, "file_read_str", path_str, errno);
+        }
+        if n == 0 {
+            break;
+        }
+        grow.len += n as usize;
+        if grow.len > MAX_STRING_BYTES {
+            unsafe { syscall6(sys::CLOSE, fd, 0, 0, 0, 0, 0) };
+            rt.fail(format_args!(
+                "file_read_str {path_str:?}: file exceeds size limit"
+            ));
+        }
+    }
+    unsafe { syscall6(sys::CLOSE, fd, 0, 0, 0, 0, 0) };
+}
+
+fn finish_read(rt: &Rt, path_str: &str, grow: &Buf) {
+    let bytes = grow.as_slice();
+    if core::str::from_utf8(bytes).is_err() {
+        rt.fail(format_args!(
+            "file_read_str {path_str:?}: stream did not contain valid UTF-8"
+        ));
+    }
+    rt.set_dst_bytes(grow.ptr, grow.len);
 }
 
 // ---- JSON ----

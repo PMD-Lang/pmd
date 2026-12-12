@@ -22,11 +22,11 @@ linker.
 - Website: <https://pmdlang.com>
 - Source repository: <https://github.com/PMD-Lang/pmd>
 - Contact: <thuong@pmdlang.com>
-- Current release: **Pmd 1.0.4**
+- Current release: **Pmd 1.0.5**
 - License: **MIT OR Apache-2.0**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.4](https://img.shields.io/badge/Version-1.0.4-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.5](https://img.shields.io/badge/Version-1.0.5-informational.svg)](./CHANGELOG.md)
 [![Spec: 112 opcodes](https://img.shields.io/badge/Spec-112%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -35,7 +35,7 @@ linker.
 | Item | Value |
 | :--- | :--- |
 | Language | Pmd |
-| Binary format | `.pd` v1.2 — fixed 16-byte (128-bit) instruction frames, magic `PMDC` |
+| Binary format | `.pd`, binary format version 1.2 — fixed 16-byte (128-bit) instruction frames, magic `PMDC` |
 | Text format | `.pds` — human-readable symbolic listing, losslessly convertible to/from `.pd` |
 | Instruction set | 112 opcodes |
 | Verifier | Single-pass static verification (SSA order, bounds, type lanes, signatures, call limits, capabilities) |
@@ -103,19 +103,30 @@ Pmd removes that text layer from the machine-facing side of programming:
   `dlopen`/`dlsym` instead.
 - **SIMD vector code** — vector arithmetic and reductions compile to SSE2
   (x86_64) or NEON (AArch64) instructions with scalar tails.
-- **Measured performance** (best of five runs, process startup
-  included, shared AMD EPYC VM; full tables, method, and limitations in
-  [`benchmarks/RESULTS.md`](./benchmarks/RESULTS.md)): native vs
-  interpreter — recursion **22.4x**, strings **10.7x**, small-array churn
-  **7.4x**, JSON **2.1x**, vectors **1.8x**, and native **loses** file
-  I/O (**0.4x**). Against Rust (`rustc -O`) on the same workloads, Pmd
-  native wins strings, startup (0.2 ms), binary size (8.2–98 KB vs
-  337 KB stripped Rust hello), and compile time (~2 ms vs ~0.1 s), but
-  loses fib, vector, and array churn. Pmd Web served `/api/hello` at
-  **2,948 req/s** (p50 0.29 ms, single keep-alive connection, Python
-  client), and the verifier checked a generated 100k-frame program in
-  **246 ms**. Go was not measured (not installed on the benchmark
-  machine). Reproduce with `python3 benchmarks/bench.py`.
+- **Measured performance (1.0.5)** — the same workloads across
+  11 languages (Pmd interpreter/native, Rust, Go, C, C++, Java, Zig,
+  Node, Deno, Bun, Python; best of five runs, process startup
+  included, shared AMD EPYC VM; full tables, method, and caveats in
+  [`benchmarks/RESULTS.md`](./benchmarks/RESULTS.md), summarized in
+  [Benchmarks](#benchmarks) below). The shared VM is noisy:
+  differences under ~20% are ties, and the vector/strings numbers
+  move between runs with shared memory-bandwidth/CPU contention.
+  Pmd native is fastest at startup (0.2 ms) and array scan
+  (1.0 ms); file write+read (30.2 ms) is just behind Zig (28.7)
+  and ahead of Rust/C/C++/Go; fib (4.9 ms) loses to
+  C/C++/Zig/Rust/Go and beats Bun/Java/Node/Deno/Python; strings
+  (20.9 ms) beat Java/Node/Deno/Python (Rust 22.5 is a tie) and
+  lose to Go/C/Zig/C++/Bun; JSON (202.7 ms) beats
+  Go/Zig/Java/Node/Python and loses to Bun/Deno and the hand-rolled
+  Rust/C/C++ parsers; vector (90.7 ms) and arrays (11.7 ms) still
+  trail the native group. Native vs interpreter: fib **92.4x**,
+  array scan **17.1x**, startup **7.1x**, arrays **5.3x**, strings
+  **5.2x**, JSON **2.4x**, vector **1.6x**, file I/O **1.3x**. Pmd
+  Web served `/api/hello` at **9564 req/s** against Go `net/http`
+  at **10531 req/s** (single keep-alive connection, close;
+  `/health` 10201 vs 11064, `/` 7991 vs 11139), and the verifier
+  checked a generated 100k-frame program in **133.7 ms**.
+  Reproduce with `python3 benchmarks/bench.py`.
 - **Pmd Web** — `pmd new --web <dir>` scaffolds a complete website whose
   request handler is written in Pmd itself, and `pmd serve` / `pmd dev` runs
   it: HTTP/1.1 keep-alive, chunked bodies, custom handler headers, gzip,
@@ -189,9 +200,90 @@ Pmd removes that text layer from the machine-facing side of programming:
   embedded native runtime is compiled from `runtime/pmd_rt.rs` and shipped
   in-tree.
 
+## Benchmarks
+
+Recorded 2026-12-12 for Pmd 1.0.5 on a shared AMD EPYC 9D25 VM
+(4 vCPU, 7.8 GiB, Ubuntu 24.04.5): best of 5 runs including process
+startup (startup row best of 20), outputs cross-checked equal
+across implementations, differences under ~20% are ties, and the vector/strings
+numbers move between runs with shared memory-bandwidth/CPU
+contention on this shared VM. Versions:
+rustc 1.100.1 (`-O`), Go 1.27.5, gcc/g++ 13.3.0 (`-O2`), OpenJDK
+25.0.5.1, Zig 0.17.1 (ReleaseFast), Node v24.22.1, Deno 2.9.9,
+Bun 1.4.4, Python 3.12.3. Full method, HTTP/verifier/compile
+tables, and limitations: [`benchmarks/RESULTS.md`](./benchmarks/RESULTS.md).
+Reproduce with `python3 benchmarks/bench.py`.
+
+Milliseconds, lower is better:
+
+| Workload | Pmd interp | Pmd native | Rust -O | Go | C -O2 | C++ -O2 | Java | Zig | Node | Deno | Bun | Python |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| fib(27) | 457.0 | 4.9 | 2.1 | 4.2 | 1.3 | 1.5 | 36.2 | 1.9 | 87.1 | 26.6 | 9.8 | 59.6 |
+| strings x200k | 109.8 | 20.9 | 22.5 | 8.2 | 6.9 | 13.2 | 108.8 | 7.8 | 97.6 | 53.8 | 11.3 | 112.0 |
+| json x200k | 490.2 | 202.7 | 61.2 | 1094.6 | 77.8 | 78.7 | 306.5 | 744.5 | 259.5 | 182.0 | 81.3 | 1328.2 |
+| vector 1M f64 x10 | 142.7 | 90.7 | 11.3 | 21.7 | 16.7 | 19.1 | 94.9 | 8.8 | 110.5 | 70.9 | 27.8 | 1281.3 |
+| arrays create/set/get x200k | 61.9 | 11.7 | 1.9 | 3.4 | 3.4 | 5.7 | 55.2 | 6.4 | 106.4 | 56.7 | 20.4 | 84.7 |
+| arrays scan x100k | 17.2 | 1.0 | 1.1 | 2.7 | 1.4 | 2.6 | 36.1 | 1.1 | 87.0 | 41.1 | 10.0 | 39.1 |
+| file write+read 44B x2000 | 38.0 | 30.2 | 31.3 | 53.2 | 34.1 | 33.1 | 127.5 | 28.7 | 118.4 | 85.7 | 37.4 | 93.9 |
+| startup | 1.5 | 0.2 | 1.2 | 2.0 | 0.8 | 0.8 | 31.7 | 0.6 | 78.3 | 22.2 | 5.1 | 24.2 |
+
+Honest reading: Pmd native is fastest at startup (0.2 ms) and
+array scan (1.0 ms). File write+read (30.2 ms) is just behind Zig
+(28.7 ms) and ahead of Rust (31.3), C++ (33.1), C (34.1), Bun
+(37.4), and Go (53.2) — the Zig/Rust gaps are within shared-VM
+noise. Fib (4.9 ms) loses to C (1.3), C++ (1.5), Zig (1.9), Rust
+(2.1), and Go (4.2), and beats Bun (9.8), Deno (26.6), Java
+(36.2), Python (59.6), and Node (87.1). Strings (20.9 ms) beat
+Java/Node/Deno/Python, tie Rust (22.5), and lose to Go/C/Zig/C++/
+Bun. Vector (90.7 ms) and small-array churn (11.7 ms) still trail
+the native group (Rust/Go/C/C++/Zig); JSON (202.7 ms) beats
+Go/Zig/Java/Node/Python and loses to Bun/Deno — and to Rust/C/C++,
+whose JSON entries (like Java's) are hand-rolled minimal parsers
+for the fixed document, not a general JSON library, so that row is
+not like-for-like; Go/Zig/Node/Deno/Bun/Python/Pmd use real JSON.
+Java includes JVM startup and JIT warmup; file I/O ran on tmpfs.
+Why vector/JSON/arrays still trail: vector codegen is SSE2 2-wide,
+not AVX2, and runs 4 separate passes with no fusion; JSON
+allocates per node; arrays copy-on-write on every set.
+
+Two rounds of optimizations landed in 1.0.5, measured against the
+recorded 1.0.2 run. Round 1: native file I/O reads exactly the
+`fstat` size with a stack path buffer (was 64 KiB reserve plus
+doubling, ~192 KiB heap growth per small read), taking file
+write+read 44B x2000 native from 81.1 ms (0.4x, slower than the
+interpreter) to 30.2 ms. The interpreter's `array_len` /
+`array_i64_get` / `array_f64_get` borrow the slot instead of
+cloning the whole array per read, taking the 100k array scan
+(interpreter) from 2508.5 ms to 17.2 ms (~146x). AOT
+validity-check elision for proven operands (x86_64 + AArch64).
+Round 2: argument lists are allocated on the stack instead of the
+heap on every call — together with validity-check elision, fib(27)
+native goes from 20.4 ms (1.0.2) to 4.9 ms. The HTTP handler is
+called directly on the connection thread, with no 256 MB-stack
+thread spawn and no re-verification per request — `/api/hello`
+rises ~2.9x to 9564 req/s and `/` ~2.3x to 7991 req/s, near Go's
+10531/11139. Array copy-on-write uses `rep movsb`, and the vector
+loop is unrolled 4 SSE2 pairs (8 f64/iteration); no gain is
+claimed for those two — shared-VM noise swamps it, and the
+vector/strings rows move between runs for the same reason.
+
+HTTP, sequential requests on a single keep-alive connection, best
+of 3 × 2000: Pmd `/api/hello` **9564 req/s** (p50 0.094 ms),
+`/health` 10201 req/s, `/` 7991 req/s; Go `net/http` serving the
+same bodies: `/api/hello` **10531 req/s**, `/health` 11064 req/s,
+`/` 11139 req/s — Go is ahead on all three, but `/api/hello` and
+`/health` are within ~10% (a tie at this noise level); `/` is
+where Go clearly wins. The verifier checked 100k frames in
+133.7 ms (747,942 frames/s). `pmd build` compiles fib(27) in
+2.4 ms to a 4,104 B binary and hello in 1.9 ms to 98,312 B
+(rustc `-O`: 0.12 s, 4,493,088 B; `go build`: 0.09 s,
+2,346,618 B; gcc `-O2`: 0.09 s, 16,000 B; Zig ReleaseFast:
+24.05 s, 4,138,816 B; javac: 0.85 s, 515 B .class; the `pmd`
+toolchain binary is 3,037,344 B; clean toolchain build 33.7 s).
+
 ## Installation
 
-> **Status:** Pmd 1.0.4 is the current stable release. Pmd is **not yet in
+> **Status:** Pmd 1.0.5 is the current stable release. Pmd is **not yet in
 > the official Ubuntu package archive** — `sudo apt install pmd` does not
 > work today. The supported routes are the `.deb` package, the release
 > tarball, the install script, or building from source with Cargo. A
@@ -202,12 +294,12 @@ Pmd removes that text layer from the machine-facing side of programming:
 
 ### Ubuntu / Debian (`.deb` package)
 
-Download `pmd_1.0.4_amd64.deb` from the release page at
+Download `pmd_1.0.5_amd64.deb` from the release page at
 <https://github.com/PMD-Lang/pmd/releases> (or from <https://pmdlang.com>),
 then install it with APT so dependencies are resolved automatically:
 
 ```bash
-sudo apt install ./pmd_1.0.4_amd64.deb
+sudo apt install ./pmd_1.0.5_amd64.deb
 pmd --version
 ```
 
@@ -217,14 +309,14 @@ or a VPS.
 ### Linux tarball
 
 Release tarballs are published for `x86_64` and `AArch64`
-(`pmd-1.0.4-linux-x86_64.tar.gz`, `pmd-1.0.4-linux-aarch64.tar.gz`),
+(`pmd-1.0.5-linux-x86_64.tar.gz`, `pmd-1.0.5-linux-aarch64.tar.gz`),
 together with `SHA256SUMS` for verification. The archive extracts into a
-`pmd-1.0.4-linux-x86_64/` subdirectory containing the `pmd` binary, the
+`pmd-1.0.5-linux-x86_64/` subdirectory containing the `pmd` binary, the
 license files, and an install script:
 
 ```bash
-tar -xzf pmd-1.0.4-linux-x86_64.tar.gz
-cd pmd-1.0.4-linux-x86_64
+tar -xzf pmd-1.0.5-linux-x86_64.tar.gz
+cd pmd-1.0.5-linux-x86_64
 ./install.sh            # installs to ~/.local by default
 pmd --version
 ```
@@ -237,8 +329,8 @@ Releases:
 
 ```bash
 ./install.sh                          # from this directory / tarball
-PMD_DOWNLOAD=1 ./install.sh           # download Pmd 1.0.4 from GitHub
-PMD_VERSION=1.0.4 PMD_DOWNLOAD=1 ./install.sh ~/.local
+PMD_DOWNLOAD=1 ./install.sh           # download Pmd 1.0.5 from GitHub
+PMD_VERSION=1.0.5 PMD_DOWNLOAD=1 ./install.sh ~/.local
 ```
 
 The script is [`install.sh`](./install.sh) in this repository; read it
@@ -254,7 +346,7 @@ git clone https://github.com/PMD-Lang/pmd.git
 cd pmd
 cargo build --release
 ./target/release/pmd --version
-# pmd 1.0.4
+# pmd 1.0.5
 ```
 
 Building Pmd itself needs only Cargo — there are no external crates.
@@ -563,7 +655,7 @@ The cloud guide is on the website at <https://pmdlang.com/cloud/>.
 
 ## Project Status and Roadmap
 
-Pmd 1.0.4 is the current stable release: the language, verifier, native
+Pmd 1.0.5 is the current stable release: the language, verifier, native
 compiler, web framework, Lambda runtime, package manager, MCP/LSP servers,
 formatter, and debugger are complete and tested — 169 tests, with CI
 running format, clippy, the full test suite, and an AArch64 build check on

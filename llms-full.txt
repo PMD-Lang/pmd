@@ -1,12 +1,12 @@
 # Pmd — full reference for AI agents
 
-> Pmd (`.pd`) 1.0.4: a general-purpose programming language designed
+> Pmd (`.pd`) 1.0.5: a general-purpose programming language designed
 > for software written by AI agents. Fixed 16-byte (128-bit) binary
 > instruction frames in SSA form, 112 opcodes, typed lanes, declared
 > capabilities, bounded recursion, single-pass static verification,
 > an interpreter, and zero-LLVM AOT compilation to standalone static
 > Linux executables (x86_64 + AArch64). The symbolic text form is
-> `.pds`; the binary form is `.pd` (format v1.2, magic `PMDC`).
+> `.pds`; the binary form is `.pd` (binary format version 1.2, magic `PMDC`).
 >
 > Website: https://pmdlang.com · Source: https://github.com/PMD-Lang/pmd
 > Contact: thuong@pmdlang.com · License: MIT OR Apache-2.0
@@ -431,6 +431,70 @@ MCP tools. None executes the analyzed program.
 - MCP: `certify`, `verify_cert`, `record`, `replay` (16 tools total).
   `record` executes like `run`; `replay` touches nothing outside.
 
+## Performance and benchmarks (1.0.5)
+
+Recorded 2026-12-12, shared AMD EPYC 9D25 VM (4 vCPU, 7.8 GiB,
+Ubuntu 24.04.5), best of 5 including process startup (startup
+best of 20), outputs cross-checked equal; differences under ~20%
+are ties, and the vector/strings numbers move between runs with
+shared memory-bandwidth/CPU contention. Full tables, method, and
+limitations: `benchmarks/RESULTS.md`; reproduce with
+`python3 benchmarks/bench.py`. Milliseconds, lower is better:
+
+| Workload | Pmd interp | Pmd native | Rust -O | Go | C -O2 | C++ -O2 | Java | Zig | Node | Deno | Bun | Python |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| fib(27) | 457.0 | 4.9 | 2.1 | 4.2 | 1.3 | 1.5 | 36.2 | 1.9 | 87.1 | 26.6 | 9.8 | 59.6 |
+| strings x200k | 109.8 | 20.9 | 22.5 | 8.2 | 6.9 | 13.2 | 108.8 | 7.8 | 97.6 | 53.8 | 11.3 | 112.0 |
+| json x200k | 490.2 | 202.7 | 61.2 | 1094.6 | 77.8 | 78.7 | 306.5 | 744.5 | 259.5 | 182.0 | 81.3 | 1328.2 |
+| vector 1M f64 x10 | 142.7 | 90.7 | 11.3 | 21.7 | 16.7 | 19.1 | 94.9 | 8.8 | 110.5 | 70.9 | 27.8 | 1281.3 |
+| arrays create/set/get x200k | 61.9 | 11.7 | 1.9 | 3.4 | 3.4 | 5.7 | 55.2 | 6.4 | 106.4 | 56.7 | 20.4 | 84.7 |
+| arrays scan x100k | 17.2 | 1.0 | 1.1 | 2.7 | 1.4 | 2.6 | 36.1 | 1.1 | 87.0 | 41.1 | 10.0 | 39.1 |
+| file write+read 44B x2000 | 38.0 | 30.2 | 31.3 | 53.2 | 34.1 | 33.1 | 127.5 | 28.7 | 118.4 | 85.7 | 37.4 | 93.9 |
+| startup | 1.5 | 0.2 | 1.2 | 2.0 | 0.8 | 0.8 | 31.7 | 0.6 | 78.3 | 22.2 | 5.1 | 24.2 |
+
+Pmd native is fastest at startup (0.2 ms) and array scan
+(1.0 ms); file write+read (30.2 ms) is just behind Zig (28.7) and
+ahead of Rust/C/C++/Go; fib (4.9 ms) loses to C/C++/Zig/Rust/Go
+and beats Bun/Java/Node/Deno/Python; strings (20.9 ms) tie Rust
+(22.5) and lose to Go/C/Zig/C++/Bun; JSON (202.7 ms) beats
+Go/Zig/Java/Node/Python and loses to Bun/Deno; vector (90.7 ms)
+and arrays (11.7 ms) still trail the native group. Caveats:
+Rust/C/C++/Java JSON is a hand-rolled minimal parser for the
+fixed document (less work, not like-for-like) while
+Go/Zig/Node/Deno/Bun/Python/Pmd use real JSON; Java includes JVM
+startup + JIT warmup; Deno ran `--quiet -A` with synchronous file
+APIs; file I/O ran on tmpfs. Native vs interpreter speedups: fib
+92.4x, strings 5.2x, JSON 2.4x, vector 1.6x, arrays 5.3x, array
+scan 17.1x, file I/O 1.3x, startup 7.1x. The 1.0.5 fixes behind
+the numbers, round 1: native file I/O reads exactly the `fstat`
+size with a stack path buffer (file x2000 native 81.1 → 30.2 ms
+vs the recorded 1.0.2 run), interpreter `array_len`/
+`array_i64_get`/`array_f64_get` borrow the slot instead of
+cloning the array (scan interpreter 2508.5 → 17.2 ms), and AOT
+validity-check elision for proven operands on x86_64 + AArch64.
+Round 2: argument lists allocated on the stack instead of the
+heap per call (with validity elision, fib native 20.4 → 4.9 ms),
+HTTP handler called directly on the connection thread with no
+256 MB-stack thread spawn or per-request re-verification
+(`/api/hello` ~2.9x to 9564 req/s, `/` ~2.3x to 7991, near Go
+10531/11139), array copy-on-write via `rep movsb`, and vector
+loop unrolled 4 SSE2 pairs (8 f64/iteration) — no gain claimed
+for the last two, shared-VM noise swamps it. Why vector/JSON/
+arrays still trail: SSE2 2-wide not AVX2 plus 4 separate passes
+with no fusion, JSON node allocation, array copy-on-write per
+set. HTTP, single keep-alive connection, best of 3 × 2000: Pmd
+`/api/hello` 9564 req/s (p50 0.094 ms), `/health` 10201, `/`
+7991; Go `net/http` same bodies: 10531 / 11064 / 11139 (Go ahead
+on all three, `/api/hello` and `/health` within ~10%). Verifier:
+100k frames in 133.7 ms (747,942 frames/s). Compile/size:
+`pmd build` fib 2.4 ms / 4,104 B, hello 1.9 ms / 98,312 B;
+rustc `-O` 0.12 s / 4,493,088 B; `go build` 0.09 s / 2,346,618 B;
+gcc `-O2` 0.09 s / 16,000 B; Zig ReleaseFast 24.05 s /
+4,138,816 B; javac 0.85 s / 515 B .class; toolchain binary
+3,037,344 B; clean toolchain build 33.7 s. Versions: rustc
+1.100.1, Go 1.27.5, gcc/g++ 13.3.0, OpenJDK 25.0.5.1, Zig
+0.17.1, Node v24.22.1, Deno 2.9.9, Bun 1.4.4, Python 3.12.3.
+
 ## MCP server (`pmd mcp`)
 
 JSON-RPC 2.0 over stdio, one message per line. Methods: `initialize`,
@@ -526,7 +590,7 @@ fn handle(str, str, str, str, str) -> str
 is also accepted. Payloads up to 6 MiB, JSON text only, one
 invocation at a time per process. `main` runs only under `pmd run`.
 
-## Binary format (.pd v1.2) in brief
+## Binary format (.pd, binary format version 1.2) in brief
 
 64-byte header (magic `PMDC`, format version, frame/constant/arena/
 string/function/global counts, capability mask, FNV-1a body

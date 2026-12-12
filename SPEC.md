@@ -455,16 +455,20 @@ x86_64 vector `cmp_eq_f` clobbered its input pointer.
 
 ### Measured performance (2026-12-12)
 
-Best of 5 runs including process start, release build, AMD EPYC
-9D25 (4 vCPU) in this environment; `benchmarks/bench.py`
-reproduces it. Outputs verified identical.
+Best of 5 runs including process start, release build (Pmd
+1.0.5), AMD EPYC 9D25 (4 vCPU) in this environment;
+`benchmarks/bench.py` reproduces it and `benchmarks/RESULTS.md`
+records the full 11-language tables (Pmd, Rust, Go, C, C++, Java,
+Zig, Node, Deno, Bun, Python), HTTP against Go `net/http`, and
+the 1.0.5 before/after optimization numbers. Outputs verified
+identical across implementations.
 
 | program | interpreter | AOT native (x86_64) | speedup |
 | --- | ---: | ---: | ---: |
-| vector (arena 1M, 10 passes) | 146.5 ms | 46.4 ms | 3.2x |
-| fib(27) recursion | 435.6 ms | 15.0 ms | 29.0x |
-| JSON parse/get/stringify x200k | 501.6 ms | 180.4 ms | 2.8x |
-| string concat/slice x200k | 105.1 ms | 9.8 ms | 10.7x |
+| vector (arena 1M, 10 passes) | 142.7 ms | 90.7 ms | 1.6x |
+| fib(27) recursion | 457.0 ms | 4.9 ms | 92.4x |
+| JSON parse/get/stringify x200k | 490.2 ms | 202.7 ms | 2.4x |
+| string concat/slice x200k | 109.8 ms | 20.9 ms | 5.2x |
 
 Phase 9: vector element loops are SIMD (SSE2 2-wide f64 on x86_64,
 NEON 2-wide on AArch64, scalar tails) and the AOT bump heap is
@@ -472,8 +476,13 @@ mapped with best-effort MADV_HUGEPAGE. The previous native vector
 slowdown (0.7x) was mostly virgin-page faults on each allocation,
 not the loops. Packed reduce_sum reassociates the sum; last bits
 may differ from the interpreter for non-exact inputs. Native
-vector time varied 46-87 ms across repeated runs (huge-page
-allocation variance), always faster than the interpreter.
+vector time moves between runs on this shared VM (shared
+memory-bandwidth/CPU contention; the strings row moves too, and
+differences under ~20% are ties), always faster than the
+interpreter in the recorded run. Vector codegen is SSE2 2-wide,
+not AVX2, with 4 separate passes and no fusion, which is why the
+native vector row still trails the native-language group in
+`benchmarks/RESULTS.md`.
 
 ## 10. HTTP server and Pmd Web (Phase 4, completed Phase 7)
 
@@ -1066,7 +1075,7 @@ Two evidence mechanisms over a verified program, implemented in
 `src/proof.rs` and exposed as CLI subcommands (`pmd certify`,
 `pmd verify-cert`, `pmd record`, `pmd replay`, each with `--json`) and
 as the MCP tools `certify`, `verify_cert`, `record`, `replay` (§11).
-The `.pd` format (v1.2), opcode set, and verifier rules are unchanged;
+The `.pd` binary format version 1.2, opcode set, and verifier rules are unchanged;
 neither mechanism adds opcodes or changes program semantics.
 
 ### Proof certificate (`pmd certify` / `pmd verify-cert`)
@@ -1166,7 +1175,7 @@ should have happened, and it does not re-check the outside world.
 Phase 9 adds SIMD vector codegen, a huge-page AOT heap, release
 packaging, CI, and 12-language summary docs on top of the Phase 8
 ecosystem around the Phase 7 language core:
-format v1.2, 112 opcodes (no new opcodes in Phase 8, so AOT coverage
+binary format version 1.2, 112 opcodes (no new opcodes in Phase 8, so AOT coverage
 stays **all 112 opcodes on x86_64 and AArch64** — 60 inline + 52 via
 an embedded native runtime; static ELFs, dynamic only for FFI
 programs), closures with captures, module globals/constants,
@@ -1180,8 +1189,13 @@ debugger/tracer, a Lambda custom runtime, the 1.0.3 agent
 analysis tools (repair loop, capability audit, semantic
 fingerprint/diff, budget estimate; §16), and the 1.0.4 proof
 certificates and deterministic replay (certify/verify-cert,
-record/replay; §17; MCP server at 16 tools). Toolchain version
-1.0.4; no external crates (git dependencies use the system git CLI;
+record/replay; §17; MCP server at 16 tools), and the 1.0.5
+performance work (native file I/O exact-size reads, interpreter
+array peek, AOT validity-check elision on both backends,
+stack-allocated argument lists, direct HTTP handler call on the
+connection thread, `rep movsb` array copy-on-write, vector loop
+unroll; 11-language benchmarks in `benchmarks/RESULTS.md`). Toolchain
+version 1.0.5; no external crates (git dependencies use the system git CLI;
 the embedded runtime blobs are built from `runtime/pmd_rt.rs` with
 rustc and committed; building Pmd itself needs only cargo).
 
