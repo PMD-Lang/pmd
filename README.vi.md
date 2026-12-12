@@ -10,8 +10,8 @@
 
 # Pmd (`.pd`) — Ngôn ngữ lập trình nhị phân 128 bit cho AI agent
 
-**Pmd** là ngôn ngữ lập trình hệ thống đa dụng được thiết kế cho phần mềm do
-AI agent viết. Thay vì sinh ra hàng nghìn dòng văn bản để trình biên dịch
+**Pmd** là ngôn ngữ lập trình hệ thống đa dụng được thiết kế để AI agent
+viết phần mềm bằng nó. Thay vì sinh ra hàng nghìn dòng văn bản để trình biên dịch
 phải phân tích, suy luận và tối ưu lại, AI agent sinh trực tiếp các **lệnh
 nhị phân 128 bit (16 byte)** đã chứa sẵn phép toán, toán hạng, kiểu kết quả
 và bằng chứng để bộ kiểm chứng chứng minh chương trình an toàn. Pmd kiểm

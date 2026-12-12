@@ -10,8 +10,8 @@
 
 # Pmd (`.pd`) — A 128-Bit Binary Programming Language for AI Agents
 
-**Pmd** is a general-purpose systems programming language designed for software
-written by AI agents. Instead of emitting thousands of lines of text that a
+**Pmd** is a general-purpose systems programming language designed for AI
+agents to write software in. Instead of emitting thousands of lines of text that a
 compiler then has to parse, infer, and optimize, an AI agent emits compact
 **128-bit (16-byte) binary instructions** that already carry the operation,
 its operands, its result type, and the evidence a verifier needs to prove the
