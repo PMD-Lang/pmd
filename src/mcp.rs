@@ -48,6 +48,20 @@
 //! - `explain` — explain a program's structure, or explain an `error`
 //!   string (code, position, fix hint). A program that fails to
 //!   assemble/verify gets its failure explained instead.
+//! - `repair` — repair loop for a broken program: per-round
+//!   diagnostic plus machine-readable patches; safe fixes (missing
+//!   capability, unambiguous opcode/capability typo) are applied and
+//!   re-checked until the program verifies. Returns the repaired
+//!   source; never executes anything.
+//! - `audit` — capability audit: declared vs used, every effect
+//!   site (file/clock/random/FFI/stdio), and a policy verdict
+//!   against `allow` / `deny` lists, for CI gating.
+//! - `diff` — semantic diff of two programs (`sourceA`/`pathA` vs
+//!   `sourceB`/`pathB`): canonical fingerprints, opcode/capability/
+//!   signature/frame changes, behavior-risk flags.
+//! - `budget` — static budget estimate: executed frames with
+//!   constant loops folded, call depth/calls, arena memory, and a
+//!   verdict against `max*` budgets.
 //!
 //! Every tool result carries both human-readable `content` text and a
 //! `structuredContent` object for programmatic clients. Tool failures
@@ -344,6 +358,93 @@ fn tools_list() -> JsonValue {
                         "An error message to explain (from check/run or the CLI). May be combined with source/path for context.",
                     ),
                 )]),
+            ),
+            tool(
+                "repair",
+                "Repair a broken Pmd program: returns the structured diagnostic for each round plus concrete machine-readable patches (add_capability, fix_opcode, swap_lane_opcode, insert_conversion, ...). Safe, unambiguous fixes (missing capability declaration, opcode/capability-name typo with a single closest match) are applied automatically and re-checked until the program verifies or maxRounds is reached; other patches are suggestions to apply yourself. Returns repairedSource and ok. Does not execute the program and does not write files.",
+                program_schema(vec![(
+                    "maxRounds",
+                    prop(
+                        "integer",
+                        "Maximum repair rounds, 1..=32. Default: 8.",
+                    ),
+                )]),
+            ),
+            tool(
+                "audit",
+                "Capability audit of a Pmd program: capabilities declared vs actually used, unused declarations, every effect site (file/clock/random/FFI/stdio with frame and literal path or library:symbol when known), and a policy verdict. Pass allow and/or deny as arrays of capability names (stdio, fs_read, fs_write, net, clock, random, ffi) to gate CI; ok/verdict is fail on any violation. Does not execute the program.",
+                program_schema(vec![
+                    (
+                        "allow",
+                        obj(vec![
+                            ("type", text("array")),
+                            (
+                                "items",
+                                obj(vec![("type", text("string"))]),
+                            ),
+                            (
+                                "description",
+                                text("Allow list: any declared/used capability outside it is a violation."),
+                            ),
+                        ]),
+                    ),
+                    (
+                        "deny",
+                        obj(vec![
+                            ("type", text("array")),
+                            (
+                                "items",
+                                obj(vec![("type", text("string"))]),
+                            ),
+                            (
+                                "description",
+                                text("Deny list: any declared/used capability on it is a violation."),
+                            ),
+                        ]),
+                    ),
+                    (
+                        "failOnUnused",
+                        prop(
+                            "boolean",
+                            "Fail when a declared capability is never used. Default: false (warning only).",
+                        ),
+                    ),
+                ]),
+            ),
+            tool(
+                "diff",
+                "Semantic diff of two Pmd programs: canonical SHA-256 fingerprints (comments, source lines, SSA names, and pool ordering are invisible; values, operands, effects, capabilities, signatures, and limits are not), opcode-mix delta, capability/function/signature/global changes, frames added/removed by canonical frame hash, and behavior-risk flags (capability widened, new effect site, limits raised). Pass sourceA or pathA, and sourceB or pathB. Does not execute either program.",
+                obj(vec![
+                    ("type", text("object")),
+                    (
+                        "properties",
+                        obj(vec![
+                            ("sourceA", prop("string", "First program (.pds text). Mutually exclusive with pathA.")),
+                            ("pathA", prop("string", "First program file (.pds/.pd). Mutually exclusive with sourceA.")),
+                            ("sourceB", prop("string", "Second program (.pds text). Mutually exclusive with pathB.")),
+                            ("pathB", prop("string", "Second program file (.pds/.pd). Mutually exclusive with sourceB.")),
+                        ]),
+                    ),
+                    ("additionalProperties", JsonValue::Bool(false)),
+                ]),
+            ),
+            tool(
+                "budget",
+                "Static budget estimate for a Pmd program: frame counts, estimated executed frames (constant loop counts folded, non-recursive calls expanded; an upper bound when jumps skip frames), estimated calls, static call depth, recursive functions, loop bounds, arena/string/frame memory, and a verdict against optional budgets. Runtime loop counts, recursion, and closure targets are reported as unknown, never as zero; strictUnknown fails when a budgeted estimate is unknown. Does not execute the program.",
+                program_schema(vec![
+                    ("maxFrames", prop("integer", "Budget: total frame count.")),
+                    ("maxExecutedFrames", prop("integer", "Budget: estimated executed frames per run.")),
+                    ("maxArenaBytes", prop("integer", "Budget: arena memory in bytes (f64 elements x 8).")),
+                    ("maxCallDepth", prop("integer", "Budget: declared limit call_depth.")),
+                    ("maxCallBudget", prop("integer", "Budget: declared limit call_budget.")),
+                    (
+                        "strictUnknown",
+                        prop(
+                            "boolean",
+                            "Fail when an estimate a budget depends on is unknown. Default: false.",
+                        ),
+                    ),
+                ]),
             ),
         ]),
     )])
@@ -939,6 +1040,172 @@ fn explain_tool(args: &JsonValue) -> JsonValue {
     }
 }
 
+/// Capability list argument: an array of names, or one
+/// comma-separated string. Unknown names are an error, so a typo in
+/// a policy cannot silently allow everything.
+fn capability_list_arg(args: &JsonValue, key: &str) -> Result<Option<Vec<String>>, String> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(JsonValue::Str(list)) => Ok(Some(crate::agent::parse_capability_list(list)?)),
+        Some(JsonValue::Arr(items)) => {
+            let mut names = Vec::new();
+            for item in items {
+                match item {
+                    JsonValue::Str(name) => names.push(name.clone()),
+                    _ => return Err(format!("`{key}` must be an array of capability names")),
+                }
+            }
+            Ok(Some(crate::agent::parse_capability_list(&names.join(","))?))
+        }
+        Some(_) => Err(format!(
+            "`{key}` must be an array of capability names or a comma-separated string"
+        )),
+    }
+}
+
+fn u64_arg(args: &JsonValue, key: &str) -> Result<Option<u64>, String> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(JsonValue::Num(n))
+            if *n >= 0.0 && n.fract() == 0.0 && *n <= 9.007_199_254_740_992e15 =>
+        {
+            Ok(Some(*n as u64))
+        }
+        Some(_) => Err(format!("`{key}` must be a non-negative integer")),
+    }
+}
+
+fn bool_arg(args: &JsonValue, key: &str) -> Result<bool, String> {
+    match args.get(key) {
+        None => Ok(false),
+        Some(JsonValue::Bool(b)) => Ok(*b),
+        Some(_) => Err(format!("`{key}` must be a boolean")),
+    }
+}
+
+/// Source text for `repair`: inline `source`, or a file `path`
+/// (`.pds` read as text, `.pd` decompiled first).
+fn source_text_from_arguments(args: &JsonValue) -> Result<String, String> {
+    match (args.get("source"), args.get("path")) {
+        (Some(JsonValue::Str(src)), None) => Ok(src.clone()),
+        (None, Some(JsonValue::Str(p))) => {
+            let path = PathBuf::from(p);
+            if path.extension().map(|e| e == "pd").unwrap_or(false) {
+                Ok(decompile(&load_program_file(&path)?))
+            } else {
+                std::fs::read_to_string(&path)
+                    .map_err(|e| format!("cannot read {}: {e}", path.display()))
+            }
+        }
+        (Some(_), Some(_)) => Err("pass exactly one of `source` and `path`, not both".into()),
+        (Some(_), None) => Err("`source` must be a string".into()),
+        (None, Some(_)) => Err("`path` must be a string".into()),
+        (None, None) => Err("pass one of `source` (.pds text) or `path` (.pds/.pd file)".into()),
+    }
+}
+
+/// `repair`: the agent repair loop (see `agent::repair_source`).
+/// A program that cannot be repaired automatically is still a
+/// successful tool call: `ok: false` plus the suggested patches.
+fn repair_tool(args: &JsonValue) -> JsonValue {
+    let max_rounds = match u64_arg(args, "maxRounds") {
+        Ok(Some(n)) if (1..=32).contains(&n) => n as usize,
+        Ok(Some(_)) => return tool_error("repair `maxRounds` must be an integer in 1..=32".into()),
+        Ok(None) => 8,
+        Err(e) => return tool_error(e),
+    };
+    let source = match source_text_from_arguments(args) {
+        Ok(source) => source,
+        Err(e) => return tool_error(e),
+    };
+    let report = crate::agent::repair_source(&source, max_rounds);
+    let human = report.to_human();
+    tool_result(report.to_json(), human, false)
+}
+
+/// `audit`: capability audit + policy verdict (see
+/// `agent::audit_program`). A failed verdict is `ok: false` in the
+/// structured content, not a tool error, so CI clients can read the
+/// violations.
+fn audit_tool(args: &JsonValue) -> JsonValue {
+    let policy = match (|| -> Result<crate::agent::AuditPolicy, String> {
+        Ok(crate::agent::AuditPolicy {
+            allow: capability_list_arg(args, "allow")?,
+            deny: capability_list_arg(args, "deny")?.unwrap_or_default(),
+            fail_on_unused: bool_arg(args, "failOnUnused")?,
+        })
+    })() {
+        Ok(policy) => policy,
+        Err(e) => return tool_error(e),
+    };
+    let prog = match load_from_arguments(args) {
+        Ok(prog) => prog,
+        Err(e) => return tool_error(e),
+    };
+    let report = crate::agent::audit_program(&prog, &policy);
+    let human = report.to_human();
+    tool_result(report.to_json(), human, false)
+}
+
+/// One side of `diff`: `sourceA`/`pathA` or `sourceB`/`pathB`.
+fn diff_side(args: &JsonValue, source_key: &str, path_key: &str) -> Result<Program, String> {
+    match (args.get(source_key), args.get(path_key)) {
+        (Some(JsonValue::Str(src)), None) => {
+            let root = find_project_root(Path::new("."));
+            assemble_source(src, root.as_deref())
+        }
+        (None, Some(JsonValue::Str(p))) => load_program_file(&PathBuf::from(p)),
+        (Some(_), Some(_)) => Err(format!(
+            "pass exactly one of `{source_key}` and `{path_key}`, not both"
+        )),
+        (Some(_), None) => Err(format!("`{source_key}` must be a string")),
+        (None, Some(_)) => Err(format!("`{path_key}` must be a string")),
+        (None, None) => Err(format!(
+            "pass one of `{source_key}` (.pds text) or `{path_key}` (.pds/.pd file)"
+        )),
+    }
+}
+
+/// `diff`: semantic diff (see `agent::diff_programs`).
+fn diff_tool(args: &JsonValue) -> JsonValue {
+    let prog_a = match diff_side(args, "sourceA", "pathA") {
+        Ok(prog) => prog,
+        Err(e) => return tool_error(e),
+    };
+    let prog_b = match diff_side(args, "sourceB", "pathB") {
+        Ok(prog) => prog,
+        Err(e) => return tool_error(e),
+    };
+    let report = crate::agent::diff_programs(&prog_a, &prog_b);
+    let human = report.to_human();
+    tool_result(report.to_json(), human, false)
+}
+
+/// `budget`: static budget estimate + verdict (see
+/// `agent::estimate_budget`).
+fn budget_tool(args: &JsonValue) -> JsonValue {
+    let limits = match (|| -> Result<crate::agent::BudgetLimits, String> {
+        Ok(crate::agent::BudgetLimits {
+            max_frames: u64_arg(args, "maxFrames")?,
+            max_executed_frames: u64_arg(args, "maxExecutedFrames")?,
+            max_arena_bytes: u64_arg(args, "maxArenaBytes")?,
+            max_call_depth: u64_arg(args, "maxCallDepth")?,
+            max_call_budget: u64_arg(args, "maxCallBudget")?,
+            strict_unknown: bool_arg(args, "strictUnknown")?,
+        })
+    })() {
+        Ok(limits) => limits,
+        Err(e) => return tool_error(e),
+    };
+    let prog = match load_from_arguments(args) {
+        Ok(prog) => prog,
+        Err(e) => return tool_error(e),
+    };
+    let report = crate::agent::estimate_budget(&prog, &limits);
+    let human = report.to_human();
+    tool_result(report.to_json(), human, false)
+}
+
 fn call_tool(name: &str, args: &JsonValue) -> Result<JsonValue, (i64, String)> {
     // Accept the pmd_ prefix as an alias; tools/list advertises the
     // short names.
@@ -1048,6 +1315,10 @@ fn call_tool(name: &str, args: &JsonValue) -> Result<JsonValue, (i64, String)> {
         }
         "new" => Ok(new_tool(args)),
         "explain" => Ok(explain_tool(args)),
+        "repair" => Ok(repair_tool(args)),
+        "audit" => Ok(audit_tool(args)),
+        "diff" => Ok(diff_tool(args)),
+        "budget" => Ok(budget_tool(args)),
         "fmt" => {
             let source = match args.get("source") {
                 Some(JsonValue::Str(s)) => s.clone(),
@@ -1072,7 +1343,7 @@ fn call_tool(name: &str, args: &JsonValue) -> Result<JsonValue, (i64, String)> {
         other => Err((
             -32602,
             format!(
-                "unknown tool {other:?} (available: check, run, inspect, fmt, decompile, new, benchmark, explain)"
+                "unknown tool {other:?} (available: check, run, inspect, fmt, decompile, new, benchmark, explain, repair, audit, diff, budget)"
             ),
         )),
     }
@@ -1450,7 +1721,10 @@ fn prompts_get(params: &JsonValue) -> Result<JsonValue, (i64, String)> {
         pmd://examples/* program \
         (pmd://llms-full has the full reference). Verify your result with the `check` \
         tool and run it with the `run` tool; when a call fails, apply the structured \
-        error code/position/hint, or pass the error to the `explain` tool.";
+        error code/position/hint, pass the error to the `explain` tool, or run the \
+        `repair` tool for machine-readable patches. Use `audit` to check capability \
+        grants against a policy, `budget` for static cost, and `diff` to compare two \
+        program versions semantically.";
     let body = match name {
         "write-program" => format!(
             "{grounding}\n\nTask: {}\nAllowed capabilities: {}\n\nWrite the complete .pds \

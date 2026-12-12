@@ -16,7 +16,30 @@ const VERSION: &str = concat!(
 
 fn usage() -> ! {
     eprintln!(
-        "{VERSION}\n\nUsage:\n  pmd new <dir>            create a new Pmd project\n  pmd new --web <dir>      create a Pmd Web project (handler + static site)\n  pmd serve [dir|.pds] [--port N] [--host IP] [--docroot DIR] [--no-gzip] [--chunked-response]\n                             run the HTTP server (default: current dir,\n                             127.0.0.1:8080; --host 0.0.0.0 exposes it)\n  pmd dev [dir] [...]      alias for pmd serve\n  pmd check <file.pds|.pd> verify a program\n  pmd build <file.pds|.pd> [-o out] [--target pd|x86_64|aarch64]\n                             build .pd bytecode (default) or a native\n                             Linux executable (x86_64 / aarch64)\n  pmd run <file.pds|.pd>   verify and run\n  pmd inspect <file>       show header summary\n  pmd decompile <file.pd>  print symbolic listing\n  pmd install [dir] [--locked]\n                             resolve path/git/registry dependencies,\n                             fetch into .pmd/packages, write pmd.lock\n                             (--locked verifies checksums, no refresh)\n  pmd publish [dir] --registry <dir>\n                             publish this package version into a\n                             registry directory (immutable versions)\n  pmd fmt [file...] [--check]  format .pds source\n  pmd debug <file>         interactive frame debugger (stdin commands)\n  pmd trace <file>         run and print every frame as it executes\n  pmd mcp                  MCP server over stdio (tools/resources/prompts)\n  pmd lsp                  LSP server over stdio\n  pmd --version"
+        "{VERSION}\n\nUsage:\n  pmd new <dir>            create a new Pmd project\n  pmd new --web <dir>      create a Pmd Web project (handler + static site)\n  pmd serve [dir|.pds] [--port N] [--host IP] [--docroot DIR] [--no-gzip] [--chunked-response]\n                             run the HTTP server (default: current dir,\n                             127.0.0.1:8080; --host 0.0.0.0 exposes it)\n  pmd dev [dir] [...]      alias for pmd serve\n  pmd check <file.pds|.pd> verify a program\n  pmd build <file.pds|.pd> [-o out] [--target pd|x86_64|aarch64]\n                             build .pd bytecode (default) or a native\n                             Linux executable (x86_64 / aarch64)\n  pmd run <file.pds|.pd>   verify and run\n  pmd inspect <file>       show header summary\n  pmd decompile <file.pd>  print symbolic listing\n  pmd install [dir] [--locked]\n                             resolve path/git/registry dependencies,\n                             fetch into .pmd/packages, write pmd.lock\n                             (--locked verifies checksums, no refresh)\n  pmd publish [dir] --registry <dir>\n                             publish this package version into a\n                             registry directory (immutable versions)\n  pmd fmt [file...] [--check]  format .pds source\n  pmd repair <file.pds> [--json] [--max-rounds N] [--write] [--out FILE]
+                             repair loop for agents: structured
+                             diagnostic + machine-readable patches;
+                             safe fixes (missing capability, opcode /
+                             capability typo) are applied and re-checked
+                             until the program verifies (--write saves
+                             the repaired source back, --out writes it
+                             to FILE; exit 1 when not repaired)
+  pmd audit <file> [--json] [--allow a,b] [--deny a,b] [--fail-on-unused]
+                             capability audit: declared vs used,
+                             effect sites (file/clock/random/FFI),
+                             policy verdict for CI (exit 1 on violation)
+  pmd diff <a> <b> [--json] [--fail-on-diff]
+                             semantic diff: canonical fingerprint,
+                             opcode/capability/signature/frame changes,
+                             behavior-risk flags
+  pmd budget <file> [--json] [--max-frames N]
+             [--max-executed-frames N] [--max-arena-bytes N]
+             [--max-call-depth N] [--max-call-budget N]
+             [--strict-unknown]
+                             static budget estimate: executed frames
+                             (constant loops folded), call depth/calls,
+                             arena memory; exit 1 over budget
+  pmd debug <file>         interactive frame debugger (stdin commands)\n  pmd trace <file>         run and print every frame as it executes\n  pmd mcp                  MCP server over stdio (tools/resources/prompts)\n  pmd lsp                  LSP server over stdio\n  pmd --version"
     );
     exit(2);
 }
@@ -230,6 +253,10 @@ fn main() {
                 Ok(())
             }
             "fmt" => cmd_fmt(&args[1..]),
+            "repair" => cmd_repair(&args[1..]),
+            "audit" => cmd_audit(&args[1..]),
+            "diff" => cmd_diff(&args[1..]),
+            "budget" => cmd_budget(&args[1..]),
             "resolve" | "install" => cmd_install(&args[1..], args[0] == "install"),
             "publish" => cmd_publish(&args[1..]),
             "debug" => cmd_debug(&args[1..], false),
@@ -601,4 +628,248 @@ fn write_scaffold(root: &Path, template: Template, name: &str) -> Result<(), Str
         }
     }
     Ok(())
+}
+
+/// Print a report as JSON (one line, for CI/agents) or human text.
+fn print_report(json: bool, value: &pmd::JsonValue, human: &str) -> Result<(), String> {
+    if json {
+        println!("{}", pmd::stringify_json(value)?);
+    } else {
+        print!("{human}");
+    }
+    Ok(())
+}
+
+fn parse_u64_flag(value: &str, flag: &str) -> Result<u64, String> {
+    value
+        .parse::<u64>()
+        .map_err(|_| format!("{flag} needs a non-negative integer, got {value:?}"))
+}
+
+/// `pmd repair <file.pds|.pd> [--json] [--max-rounds N] [--write]
+/// [--out FILE]`: the agent repair loop (see `agent::repair_source`).
+/// A `.pd` input is decompiled first. `--write` / `--out` save the
+/// repaired source only when it verifies; exit code is 1 when the
+/// program could not be repaired automatically (the report still
+/// carries the suggested patches).
+fn cmd_repair(args: &[String]) -> Result<(), String> {
+    let mut json = false;
+    let mut write_back = false;
+    let mut out: Option<PathBuf> = None;
+    let mut max_rounds = 8usize;
+    let mut input: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--json" {
+            json = true;
+        } else if a == "--write" {
+            write_back = true;
+        } else if a == "--out" {
+            i += 1;
+            out = Some(PathBuf::from(args.get(i).ok_or("--out needs a path")?));
+        } else if let Some(v) = a.strip_prefix("--out=") {
+            out = Some(PathBuf::from(v));
+        } else if a == "--max-rounds" {
+            i += 1;
+            max_rounds = parse_u64_flag(
+                args.get(i).ok_or("--max-rounds needs a value")?,
+                "--max-rounds",
+            )? as usize;
+        } else if let Some(v) = a.strip_prefix("--max-rounds=") {
+            max_rounds = parse_u64_flag(v, "--max-rounds")? as usize;
+        } else if a.starts_with('-') {
+            return Err(format!("unknown repair option {a}"));
+        } else if input.is_none() {
+            input = Some(PathBuf::from(a));
+        } else {
+            return Err(format!("unexpected argument {a}"));
+        }
+        i += 1;
+    }
+    let path = input
+        .ok_or("usage: pmd repair <file.pds> [--json] [--max-rounds N] [--write] [--out FILE]")?;
+    let source = if path.extension().map(|e| e == "pd").unwrap_or(false) {
+        decompile(&load(&path)?)
+    } else {
+        fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?
+    };
+    let report = pmd::agent::repair_source(&source, max_rounds);
+    print_report(json, &report.to_json(), &report.to_human())?;
+    if !json && (write_back || out.is_some()) && report.ok {
+        // Human mode with a save target: the source goes to the file.
+    } else if !json && out.is_none() && !write_back {
+        println!("--- repaired source ---");
+        print!("{}", report.repaired_source);
+        if !report.repaired_source.ends_with('\n') {
+            println!();
+        }
+    }
+    if report.ok {
+        if write_back {
+            fs::write(&path, &report.repaired_source)
+                .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+            if !json {
+                println!("Wrote repaired source to {}", path.display());
+            }
+        }
+        if let Some(out) = &out {
+            fs::write(out, &report.repaired_source)
+                .map_err(|e| format!("cannot write {}: {e}", out.display()))?;
+            if !json {
+                println!("Wrote repaired source to {}", out.display());
+            }
+        }
+        Ok(())
+    } else {
+        if write_back || out.is_some() {
+            eprintln!("not writing: the program was not repaired to a verifying state");
+        }
+        exit(1);
+    }
+}
+
+/// `pmd audit <file> [--json] [--allow a,b] [--deny a,b]
+/// [--fail-on-unused]`: capability audit + policy verdict
+/// (see `agent::audit_program`). Exit 1 on any violation, so it can
+/// gate CI: `pmd audit prog.pds --deny ffi,fs_write`.
+fn cmd_audit(args: &[String]) -> Result<(), String> {
+    let mut json = false;
+    let mut policy = pmd::agent::AuditPolicy::default();
+    let mut input: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--json" {
+            json = true;
+        } else if a == "--fail-on-unused" {
+            policy.fail_on_unused = true;
+        } else if a == "--allow" || a == "--deny" {
+            i += 1;
+            let value = args
+                .get(i)
+                .ok_or_else(|| format!("{a} needs a capability list"))?;
+            let list = pmd::agent::parse_capability_list(value)?;
+            if a == "--allow" {
+                policy.allow = Some(list);
+            } else {
+                policy.deny = list;
+            }
+        } else if let Some(v) = a.strip_prefix("--allow=") {
+            policy.allow = Some(pmd::agent::parse_capability_list(v)?);
+        } else if let Some(v) = a.strip_prefix("--deny=") {
+            policy.deny = pmd::agent::parse_capability_list(v)?;
+        } else if a.starts_with('-') {
+            return Err(format!("unknown audit option {a}"));
+        } else if input.is_none() {
+            input = Some(PathBuf::from(a));
+        } else {
+            return Err(format!("unexpected argument {a}"));
+        }
+        i += 1;
+    }
+    let path = input
+        .ok_or("usage: pmd audit <file> [--json] [--allow a,b] [--deny a,b] [--fail-on-unused]")?;
+    let prog = load(&path)?;
+    let report = pmd::agent::audit_program(&prog, &policy);
+    print_report(json, &report.to_json(), &report.to_human())?;
+    if report.passed() {
+        Ok(())
+    } else {
+        exit(1);
+    }
+}
+
+/// `pmd diff <a> <b> [--json] [--fail-on-diff]`: semantic diff
+/// (see `agent::diff_programs`). Exit 0 unless `--fail-on-diff` is
+/// given and the fingerprints differ.
+fn cmd_diff(args: &[String]) -> Result<(), String> {
+    let mut json = false;
+    let mut fail_on_diff = false;
+    let mut inputs: Vec<PathBuf> = Vec::new();
+    for a in args {
+        if a == "--json" {
+            json = true;
+        } else if a == "--fail-on-diff" {
+            fail_on_diff = true;
+        } else if a.starts_with('-') {
+            return Err(format!("unknown diff option {a}"));
+        } else {
+            inputs.push(PathBuf::from(a));
+        }
+    }
+    if inputs.len() != 2 {
+        return Err("usage: pmd diff <a.pds|.pd> <b.pds|.pd> [--json] [--fail-on-diff]".into());
+    }
+    let prog_a = load(&inputs[0])?;
+    let prog_b = load(&inputs[1])?;
+    let report = pmd::agent::diff_programs(&prog_a, &prog_b);
+    print_report(json, &report.to_json(), &report.to_human())?;
+    if fail_on_diff && !report.identical {
+        exit(1);
+    }
+    Ok(())
+}
+
+/// `pmd budget <file> [--json] [--max-* N] [--strict-unknown]`:
+/// static budget estimate + verdict (see `agent::estimate_budget`).
+/// Exit 1 when a set budget is exceeded (or, with
+/// `--strict-unknown`, when a needed estimate is unknown).
+fn cmd_budget(args: &[String]) -> Result<(), String> {
+    let mut json = false;
+    let mut limits = pmd::agent::BudgetLimits::default();
+    let mut input: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        let flag_value = |i: &mut usize, flag: &str| -> Result<u64, String> {
+            *i += 1;
+            parse_u64_flag(
+                args.get(*i)
+                    .ok_or_else(|| format!("{flag} needs a value"))?,
+                flag,
+            )
+        };
+        if a == "--json" {
+            json = true;
+        } else if a == "--strict-unknown" {
+            limits.strict_unknown = true;
+        } else if a == "--max-frames" {
+            limits.max_frames = Some(flag_value(&mut i, a)?);
+        } else if a == "--max-executed-frames" {
+            limits.max_executed_frames = Some(flag_value(&mut i, a)?);
+        } else if a == "--max-arena-bytes" {
+            limits.max_arena_bytes = Some(flag_value(&mut i, a)?);
+        } else if a == "--max-call-depth" {
+            limits.max_call_depth = Some(flag_value(&mut i, a)?);
+        } else if a == "--max-call-budget" {
+            limits.max_call_budget = Some(flag_value(&mut i, a)?);
+        } else if let Some((flag, value)) = a.split_once('=') {
+            let value = parse_u64_flag(value, flag)?;
+            match flag {
+                "--max-frames" => limits.max_frames = Some(value),
+                "--max-executed-frames" => limits.max_executed_frames = Some(value),
+                "--max-arena-bytes" => limits.max_arena_bytes = Some(value),
+                "--max-call-depth" => limits.max_call_depth = Some(value),
+                "--max-call-budget" => limits.max_call_budget = Some(value),
+                _ => return Err(format!("unknown budget option {a}")),
+            }
+        } else if a.starts_with('-') {
+            return Err(format!("unknown budget option {a}"));
+        } else if input.is_none() {
+            input = Some(PathBuf::from(a));
+        } else {
+            return Err(format!("unexpected argument {a}"));
+        }
+        i += 1;
+    }
+    let path = input.ok_or("usage: pmd budget <file> [--json] [--max-frames N] [--max-executed-frames N] [--max-arena-bytes N] [--max-call-depth N] [--max-call-budget N] [--strict-unknown]")?;
+    let prog = load(&path)?;
+    let report = pmd::agent::estimate_budget(&prog, &limits);
+    print_report(json, &report.to_json(), &report.to_human())?;
+    if report.passed() {
+        Ok(())
+    } else {
+        exit(1);
+    }
 }

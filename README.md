@@ -22,11 +22,11 @@ linker.
 - Website: <https://pmdlang.com>
 - Source repository: <https://github.com/PMD-Lang/pmd>
 - Contact: <thuong@pmdlang.com>
-- Current release: **Pmd 1.0.2**
+- Current release: **Pmd 1.0.3**
 - License: **MIT OR Apache-2.0**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.2](https://img.shields.io/badge/Version-1.0.2-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.3](https://img.shields.io/badge/Version-1.0.3-informational.svg)](./CHANGELOG.md)
 [![Spec: 112 opcodes](https://img.shields.io/badge/Spec-112%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -103,7 +103,7 @@ Pmd removes that text layer from the machine-facing side of programming:
   `dlopen`/`dlsym` instead.
 - **SIMD vector code** — vector arithmetic and reductions compile to SSE2
   (x86_64) or NEON (AArch64) instructions with scalar tails.
-- **Measured performance** (Pmd 1.0.2, best of five runs, process startup
+- **Measured performance** (best of five runs, process startup
   included, shared AMD EPYC VM; full tables, method, and limitations in
   [`benchmarks/RESULTS.md`](./benchmarks/RESULTS.md)): native vs
   interpreter — recursion **22.4x**, strings **10.7x**, small-array churn
@@ -127,21 +127,36 @@ Pmd removes that text layer from the machine-facing side of programming:
   `pmd.toml`, immutable published versions, and a checksum lockfile
   (`pmd.lock`) verified with `pmd install --locked`.
 - **Agent and editor tooling** — `pmd mcp` exposes the toolchain over the
-  Model Context Protocol with **8 tools** (`check`, `run`, `inspect`,
-  `fmt`, `decompile`, `new`, `benchmark`, `explain`), resources, and
-  prompts; failed calls return structured diagnostics (stable error
-  code, frame/line position, fix hint). `llms.txt`, `llms-full.txt`,
-  `AGENTS.md`, and `examples/agent/` ground AI agents before they write
-  code. `pmd lsp` serves editors with diagnostics, formatting,
-  completion, hover, and go-to-definition, `pmd fmt` formats `.pds`
-  source, and `pmd debug` is a frame-level debugger.
+  Model Context Protocol with **12 tools** (`check`, `run`, `inspect`,
+  `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`,
+  `diff`, `budget`), resources, and prompts; failed calls return
+  structured diagnostics (stable error code, frame/line position, fix
+  hint). `llms.txt`, `llms-full.txt`, `AGENTS.md`, and `examples/agent/`
+  ground AI agents before they write code. `pmd lsp` serves editors with
+  diagnostics, formatting, completion, hover, and go-to-definition,
+  `pmd fmt` formats `.pds` source, and `pmd debug` is a frame-level
+  debugger.
+- **Agent analysis tools (1.0.3)** — four machine-readable answers about
+  a program, as CLI subcommands and MCP tools, none of which executes
+  the program: `pmd repair` returns a structured diagnostic plus
+  concrete patches for a broken program and applies the safe ones
+  (missing capability, unambiguous opcode/capability typo) in a loop
+  until it verifies; `pmd audit` reports declared vs used capabilities
+  and every effect site (file/clock/random/FFI) with an allow/deny
+  policy verdict for CI; `pmd diff` compares two programs by canonical
+  SHA-256 fingerprint — comments, source lines, and SSA renames are
+  invisible, value/operand/effect changes are not — with
+  opcode/capability/signature deltas and behavior-risk flags;
+  `pmd budget` estimates executed frames (constant loops folded),
+  call depth/calls, and arena memory against caller-supplied budgets.
+  All four support `--json` and CI exit codes.
 - **No external dependencies** — the toolchain builds with Cargo alone; the
   embedded native runtime is compiled from `runtime/pmd_rt.rs` and shipped
   in-tree.
 
 ## Installation
 
-> **Status:** Pmd 1.0.2 is the current stable release. Pmd is **not yet in
+> **Status:** Pmd 1.0.3 is the current stable release. Pmd is **not yet in
 > the official Ubuntu package archive** — `sudo apt install pmd` does not
 > work today. The supported routes are the `.deb` package, the release
 > tarball, the install script, or building from source with Cargo. A
@@ -152,12 +167,12 @@ Pmd removes that text layer from the machine-facing side of programming:
 
 ### Ubuntu / Debian (`.deb` package)
 
-Download `pmd_1.0.2_amd64.deb` from the release page at
+Download `pmd_1.0.3_amd64.deb` from the release page at
 <https://github.com/PMD-Lang/pmd/releases> (or from <https://pmdlang.com>),
 then install it with APT so dependencies are resolved automatically:
 
 ```bash
-sudo apt install ./pmd_1.0.2_amd64.deb
+sudo apt install ./pmd_1.0.3_amd64.deb
 pmd --version
 ```
 
@@ -167,14 +182,14 @@ or a VPS.
 ### Linux tarball
 
 Release tarballs are published for `x86_64` and `AArch64`
-(`pmd-1.0.2-linux-x86_64.tar.gz`, `pmd-1.0.2-linux-aarch64.tar.gz`),
+(`pmd-1.0.3-linux-x86_64.tar.gz`, `pmd-1.0.3-linux-aarch64.tar.gz`),
 together with `SHA256SUMS` for verification. The archive extracts into a
-`pmd-1.0.2-linux-x86_64/` subdirectory containing the `pmd` binary, the
+`pmd-1.0.3-linux-x86_64/` subdirectory containing the `pmd` binary, the
 license files, and an install script:
 
 ```bash
-tar -xzf pmd-1.0.2-linux-x86_64.tar.gz
-cd pmd-1.0.2-linux-x86_64
+tar -xzf pmd-1.0.3-linux-x86_64.tar.gz
+cd pmd-1.0.3-linux-x86_64
 ./install.sh            # installs to ~/.local by default
 pmd --version
 ```
@@ -187,8 +202,8 @@ Releases:
 
 ```bash
 ./install.sh                          # from this directory / tarball
-PMD_DOWNLOAD=1 ./install.sh           # download Pmd 1.0.2 from GitHub
-PMD_VERSION=1.0.2 PMD_DOWNLOAD=1 ./install.sh ~/.local
+PMD_DOWNLOAD=1 ./install.sh           # download Pmd 1.0.3 from GitHub
+PMD_VERSION=1.0.3 PMD_DOWNLOAD=1 ./install.sh ~/.local
 ```
 
 The script is [`install.sh`](./install.sh) in this repository; read it
@@ -204,7 +219,7 @@ git clone https://github.com/PMD-Lang/pmd.git
 cd pmd
 cargo build --release
 ./target/release/pmd --version
-# pmd 1.0.2
+# pmd 1.0.3
 ```
 
 Building Pmd itself needs only Cargo — there are no external crates.
@@ -342,6 +357,10 @@ The toolchain is a single binary, `pmd`:
 | `pmd install [dir] [--locked]` | Resolve path/registry/git dependencies, write `pmd.lock` |
 | `pmd publish [dir] --registry <dir>` | Publish an immutable package version into a registry directory |
 | `pmd fmt [file...] [--check]` | Format `.pds` source |
+| `pmd repair <file> [--json] [--max-rounds N] [--write] [--out FILE]` | Repair loop: diagnostic + machine-readable patches; safe fixes applied until it verifies (exit 1 if not repaired) |
+| `pmd audit <file> [--json] [--allow a,b] [--deny a,b] [--fail-on-unused]` | Capability audit: declared vs used, effect sites, policy verdict (exit 1 on violation) |
+| `pmd diff <a> <b> [--json] [--fail-on-diff]` | Semantic diff by canonical fingerprint, with behavior-risk flags |
+| `pmd budget <file> [--json] [--max-* N] [--strict-unknown]` | Static budget estimate: executed frames, call depth/calls, arena memory (exit 1 over budget) |
 | `pmd debug <file>` | Interactive frame-level debugger |
 | `pmd trace <file>` | Run and print every frame as it executes |
 | `pmd inspect <file>` | Summarize a module: header, capabilities, functions, frames |
@@ -425,10 +444,16 @@ registry, a web server, TLS proxy samples, and a Lambda function.
 ### MCP server (`pmd mcp`)
 
 `pmd mcp` is a stdio JSON-RPC 2.0 Model Context Protocol server that lets
-an AI agent use the whole toolchain natively. It exposes **8 tools** —
+an AI agent use the whole toolchain natively. It exposes **12 tools** —
 `check`, `run`, `inspect`, `fmt`, `decompile`, `new` (scaffold a
-hello/web/lambda project), `benchmark` (time interpreter vs native), and
-`explain` (explain a program or an error); **resources** that ground the
+hello/web/lambda project), `benchmark` (time interpreter vs native),
+`explain` (explain a program or an error), and the 1.0.3 agent analysis
+tools `repair` (diagnostic + machine-readable patches, safe fixes
+applied in a loop), `audit` (declared vs used capabilities, effect
+sites, allow/deny policy verdict), `diff` (semantic diff by canonical
+fingerprint), and `budget` (static executed-frame/call/memory estimate
+against caller budgets) — none of the four executes the analyzed
+program; **resources** that ground the
 agent before it writes code (`pmd://spec`, `pmd://readme`,
 `pmd://opcodes` with all 112 opcodes and their required capabilities,
 `pmd://llms`, `pmd://llms-full`, `pmd://agents`, and bundled examples
@@ -495,9 +520,9 @@ The cloud guide is on the website at <https://pmdlang.com/cloud/>.
 
 ## Project Status and Roadmap
 
-Pmd 1.0.2 is the current stable release: the language, verifier, native
+Pmd 1.0.3 is the current stable release: the language, verifier, native
 compiler, web framework, Lambda runtime, package manager, MCP/LSP servers,
-formatter, and debugger are complete and tested — 136 tests, with CI
+formatter, and debugger are complete and tested — 156 tests, with CI
 running format, clippy, the full test suite, and an AArch64 build check on
 every push. Release packages (`.deb`, `x86_64` and `AArch64` tarballs,
 `SHA256SUMS`) are published on GitHub Releases, and the official website,

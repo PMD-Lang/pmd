@@ -21,11 +21,11 @@ binary native độc lập, nhỏ gọn — không cần LLVM, không cần link
 - Website: <https://pmdlang.com>
 - Mã nguồn: <https://github.com/PMD-Lang/pmd>
 - Liên hệ: <thuong@pmdlang.com>
-- Bản phát hành hiện tại: **Pmd 1.0.2**
+- Bản phát hành hiện tại: **Pmd 1.0.3**
 - Giấy phép: **MIT OR Apache-2.0**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.2](https://img.shields.io/badge/Version-1.0.2-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.3](https://img.shields.io/badge/Version-1.0.3-informational.svg)](./CHANGELOG.md)
 [![Spec: 112 opcodes](https://img.shields.io/badge/Spec-112%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -101,7 +101,7 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
   `dlopen`/`dlsym`.
 - **Mã vector SIMD** — phép toán và rút gọn vector biên dịch thành lệnh
   SSE2 (x86_64) hoặc NEON (AArch64) với phần đuôi vô hướng.
-- **Hiệu năng đo thật** (Pmd 1.0.2, tốt nhất trong năm lần chạy, tính cả
+- **Hiệu năng đo thật** (Pmd 1.0.3, tốt nhất trong năm lần chạy, tính cả
   khởi động tiến trình, VM AMD EPYC dùng chung; bảng đầy đủ, phương pháp
   và giới hạn ở [`benchmarks/RESULTS.md`](./benchmarks/RESULTS.md)):
   native so với interpreter — đệ quy **22,4x**, chuỗi **10,7x**, mảng nhỏ
@@ -126,20 +126,34 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
   `pmd.toml`, phiên bản đã xuất bản là bất biến, và lockfile checksum
   (`pmd.lock`) được kiểm tra bằng `pmd install --locked`.
 - **Công cụ cho agent và trình soạn thảo** — `pmd mcp` mở toolchain qua
-  Model Context Protocol với **8 tool** (`check`, `run`, `inspect`,
-  `fmt`, `decompile`, `new`, `benchmark`, `explain`), resources và
-  prompts; lời gọi thất bại trả chẩn đoán có cấu trúc (mã lỗi ổn định,
-  vị trí frame/dòng, gợi ý sửa). `llms.txt`, `llms-full.txt`,
-  `AGENTS.md` và `examples/agent/` giúp AI agent nắm nền trước khi viết
-  mã. `pmd lsp` phục vụ trình soạn thảo với chẩn đoán, định dạng, hoàn
-  thành, hover và nhảy tới định nghĩa, `pmd fmt` định dạng mã `.pds`, và
-  `pmd debug` là trình gỡ lỗi theo frame.
+  Model Context Protocol với **12 tool** (`check`, `run`, `inspect`,
+  `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`,
+  `diff`, `budget`), resources và prompts; lời gọi thất bại trả chẩn
+  đoán có cấu trúc (mã lỗi ổn định, vị trí frame/dòng, gợi ý sửa).
+  `llms.txt`, `llms-full.txt`, `AGENTS.md` và `examples/agent/` giúp AI
+  agent nắm nền trước khi viết mã. `pmd lsp` phục vụ trình soạn thảo với
+  chẩn đoán, định dạng, hoàn thành, hover và nhảy tới định nghĩa,
+  `pmd fmt` định dạng mã `.pds`, và `pmd debug` là trình gỡ lỗi theo
+  frame.
+- **Công cụ phân tích cho agent (1.0.3)** — bốn câu trả lời máy đọc được
+  về một chương trình, dạng lệnh CLI và MCP tool, không cái nào chạy
+  chương trình: `pmd repair` trả chẩn đoán có cấu trúc kèm patch cụ thể
+  cho chương trình lỗi và tự áp dụng sửa an toàn (thiếu capability,
+  typo opcode/capability không mơ hồ) lặp tới khi verify pass;
+  `pmd audit` báo cáo capability khai báo so với dùng thật và mọi điểm
+  hiệu ứng (file/clock/random/FFI) kèm verdict policy allow/deny cho
+  CI; `pmd diff` so sánh hai chương trình bằng fingerprint SHA-256
+  chuẩn hoá — comment, số dòng và đổi tên SSA không ảnh hưởng, thay đổi
+  giá trị/toán hạng/hiệu ứng thì có — kèm delta opcode/capability/
+  signature và cờ rủi ro hành vi; `pmd budget` ước tính frame thực thi
+  (gấp vòng lặp hằng số), độ sâu/số lần gọi và bộ nhớ arena theo ngân
+  sách người gọi đặt. Cả bốn hỗ trợ `--json` và exit code cho CI.
 - **Không phụ thuộc ngoài** — toolchain chỉ cần Cargo để build; runtime
   native nhúng được biên dịch từ `runtime/pmd_rt.rs` và đi kèm trong repo.
 
 ## Cài đặt
 
-> **Trạng thái:** Pmd 1.0.2 là bản phát hành ổn định hiện tại. Pmd **chưa
+> **Trạng thái:** Pmd 1.0.3 là bản phát hành ổn định hiện tại. Pmd **chưa
 > có trong kho gói Ubuntu chính thức** — `sudo apt install pmd` hiện chưa
 > dùng được. Các đường hỗ trợ là gói `.deb`, tarball phát hành, script cài
 > đặt, hoặc build từ mã nguồn bằng Cargo. Kho APT riêng và, dài hạn, đưa
@@ -149,12 +163,12 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
 
 ### Ubuntu / Debian (gói `.deb`)
 
-Tải `pmd_1.0.2_amd64.deb` từ trang phát hành tại
+Tải `pmd_1.0.3_amd64.deb` từ trang phát hành tại
 <https://github.com/PMD-Lang/pmd/releases> (hoặc từ <https://pmdlang.com>),
 rồi cài bằng APT để phụ thuộc được xử lý tự động:
 
 ```bash
-sudo apt install ./pmd_1.0.2_amd64.deb
+sudo apt install ./pmd_1.0.3_amd64.deb
 pmd --version
 ```
 
@@ -164,14 +178,14 @@ việc hoặc VPS.
 ### Tarball Linux
 
 Tarball phát hành có cho `x86_64` và `AArch64`
-(`pmd-1.0.2-linux-x86_64.tar.gz`, `pmd-1.0.2-linux-aarch64.tar.gz`), kèm
+(`pmd-1.0.3-linux-x86_64.tar.gz`, `pmd-1.0.3-linux-aarch64.tar.gz`), kèm
 `SHA256SUMS` để kiểm tra. Archive giải nén thành thư mục con
-`pmd-1.0.2-linux-x86_64/` chứa binary `pmd`, các file giấy phép và script
+`pmd-1.0.3-linux-x86_64/` chứa binary `pmd`, các file giấy phép và script
 cài đặt:
 
 ```bash
-tar -xzf pmd-1.0.2-linux-x86_64.tar.gz
-cd pmd-1.0.2-linux-x86_64
+tar -xzf pmd-1.0.3-linux-x86_64.tar.gz
+cd pmd-1.0.3-linux-x86_64
 ./install.sh            # mặc định cài vào ~/.local
 pmd --version
 ```
@@ -183,8 +197,8 @@ hoặc tải archive phát hành phù hợp từ GitHub Releases:
 
 ```bash
 ./install.sh                          # từ thư mục này / tarball
-PMD_DOWNLOAD=1 ./install.sh           # tải Pmd 1.0.2 từ GitHub
-PMD_VERSION=1.0.2 PMD_DOWNLOAD=1 ./install.sh ~/.local
+PMD_DOWNLOAD=1 ./install.sh           # tải Pmd 1.0.3 từ GitHub
+PMD_VERSION=1.0.3 PMD_DOWNLOAD=1 ./install.sh ~/.local
 ```
 
 Script nằm ở [`install.sh`](./install.sh) trong repo; hãy đọc trước khi
@@ -200,7 +214,7 @@ git clone https://github.com/PMD-Lang/pmd.git
 cd pmd
 cargo build --release
 ./target/release/pmd --version
-# pmd 1.0.2
+# pmd 1.0.3
 ```
 
 Build chính Pmd chỉ cần Cargo — không có crate ngoài nào. Cài binary vào
@@ -418,10 +432,16 @@ server, mẫu TLS proxy và một hàm Lambda.
 ### Máy chủ MCP (`pmd mcp`)
 
 `pmd mcp` là máy chủ Model Context Protocol JSON-RPC 2.0 qua stdio, cho AI
-agent dùng toàn bộ toolchain một cách native. Nó mở **8 tool** —
+agent dùng toàn bộ toolchain một cách native. Nó mở **12 tool** —
 `check`, `run`, `inspect`, `fmt`, `decompile`, `new` (tạo khung dự án
-hello/web/lambda), `benchmark` (đo interpreter so với native) và
-`explain` (giải thích chương trình hoặc lỗi); **resources** giúp agent
+hello/web/lambda), `benchmark` (đo interpreter so với native),
+`explain` (giải thích chương trình hoặc lỗi), và bốn công cụ phân tích
+1.0.3 `repair` (chẩn đoán + patch máy đọc được, tự áp dụng sửa an toàn
+theo vòng lặp), `audit` (capability khai báo so với dùng thật, điểm
+hiệu ứng, verdict policy allow/deny), `diff` (so sánh ngữ nghĩa bằng
+fingerprint chuẩn hoá) và `budget` (ước tính tĩnh frame thực thi/lần
+gọi/bộ nhớ theo ngân sách người gọi) — cả bốn đều không chạy chương
+trình được phân tích; **resources** giúp agent
 nắm nền trước khi viết mã (`pmd://spec`, `pmd://readme`,
 `pmd://opcodes` với cả 112 opcode và capability yêu cầu của chúng,
 `pmd://llms`, `pmd://llms-full`, `pmd://agents`, cùng các ví dụ đi kèm
@@ -486,10 +506,10 @@ Hướng dẫn cloud nằm trên website tại <https://pmdlang.com/cloud/>.
 
 ## Trạng thái dự án và lộ trình
 
-Pmd 1.0.2 là bản phát hành ổn định hiện tại: ngôn ngữ, bộ kiểm chứng,
+Pmd 1.0.3 là bản phát hành ổn định hiện tại: ngôn ngữ, bộ kiểm chứng,
 trình biên dịch native, framework web, runtime Lambda, quản lý gói, máy
 chủ MCP/LSP, trình định dạng và debugger đều hoàn chỉnh và đã kiểm tra —
-136 test, với CI chạy định dạng, clippy, toàn bộ bộ test và kiểm tra build
+156 test, với CI chạy định dạng, clippy, toàn bộ bộ test và kiểm tra build
 AArch64 ở mỗi lần push. Gói phát hành (`.deb`, tarball `x86_64` và
 `AArch64`, `SHA256SUMS`) được xuất bản trên GitHub Releases, và website
 chính thức <https://pmdlang.com> đang hoạt động. Các giới hạn đã biết được

@@ -390,7 +390,7 @@ fn mcp_llms_agents_and_agent_example_resources() {
         llms.contains("Pmd") && llms.contains("112 opcodes"),
         "{llms:.200}"
     );
-    assert!(llms.contains("1.0.2"), "llms.txt records the release");
+    assert!(llms.contains("1.0.3"), "llms.txt records the release");
     let full = read(2, "pmd://llms-full");
     assert!(full.contains("0xd2 ffi_call_str"), "full opcode table");
     assert!(
@@ -493,7 +493,14 @@ fn mcp_new_tools_over_real_stdio() {
             .unwrap()
     };
     let tools = as_arr(get(get(by_id(2.0), "result"), "tools"));
-    assert_eq!(tools.len(), 8);
+    assert_eq!(tools.len(), 12);
+    let tool_names: Vec<&str> = tools
+        .iter()
+        .filter_map(|t| t.get("name").and_then(|n| n.as_str()))
+        .collect();
+    for expected in ["repair", "audit", "diff", "budget"] {
+        assert!(tool_names.contains(&expected), "{tool_names:?}");
+    }
     let new_structured = structured_of(by_id(3.0));
     assert_eq!(get(&new_structured, "written"), &JsonValue::Bool(false));
     assert_eq!(as_arr(get(&new_structured, "files")).len(), 3);

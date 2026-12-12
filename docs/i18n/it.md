@@ -29,11 +29,13 @@ cargo build --release
 ./target/release/pmd new --lambda myfn  # AWS Lambda custom runtime scaffold
 ```
 
-**Pmd 1.0.2 — benchmark e supporto IA:** confronto misurato nativo vs interprete (migliore di 5 esecuzioni, avvio incluso; metodo e limiti completi in `benchmarks/RESULTS.md`, riproducibile con `python3 benchmarks/bench.py`): fib(27) **22,4x**, stringhe **10,7x**, JSON **2,1x**, vettori **1,8x**, e il nativo **perde** sull'I/O su file (**0,4x**); Pmd Web ha servito `/api/hello` a **2.948 req/s** e il verificatore ha controllato un programma da 100k frame in **246 ms**. Il server MCP espone ora **8 strumenti** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`) con diagnostica strutturata (codice di errore stabile, posizione frame/riga, suggerimento di correzione), più `llms.txt`, `llms-full.txt`, `AGENTS.md` ed esempi eseguibili in `examples/agent/` per gli agenti IA.
+**Benchmark e supporto IA:** confronto misurato nativo vs interprete (migliore di 5 esecuzioni, avvio incluso; metodo e limiti completi in `benchmarks/RESULTS.md`, riproducibile con `python3 benchmarks/bench.py`): fib(27) **22,4x**, stringhe **10,7x**, JSON **2,1x**, vettori **1,8x**, e il nativo **perde** sull'I/O su file (**0,4x**); Pmd Web ha servito `/api/hello` a **2.948 req/s** e il verificatore ha controllato un programma da 100k frame in **246 ms**. Il server MCP espone ora **12 strumenti** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`) con diagnostica strutturata (codice di errore stabile, posizione frame/riga, suggerimento di correzione), più `llms.txt`, `llms-full.txt`, `AGENTS.md` ed esempi eseguibili in `examples/agent/` per gli agenti IA.
+
+**Pmd 1.0.3 — strumenti di analisi per agenti:** `pmd repair` trasforma un programma rotto in una diagnostica strutturata più patch leggibili da macchina, applicando correzioni sicure (capability mancante, refuso opcode/capability non ambiguo) in un ciclo finché la verifica passa; `pmd audit` riporta le capability dichiarate rispetto a quelle realmente usate e ogni sito di effetto, con un verdetto di policy allow/deny per CI; `pmd diff` confronta due programmi tramite impronta SHA-256 canonica (commenti e rinominazioni SSA invisibili), con modifiche di opcode/capability/firma e flag di rischio comportamentale; `pmd budget` stima i frame eseguiti (cicli costanti ripiegati), profondità/numero di chiamate e memoria arena rispetto ai budget del chiamante. Tutti e quattro sono anche strumenti MCP (12 in totale), supportano `--json` e codici di uscita CI, e non eseguono mai il programma analizzato.
 
 ## Stato
 
-Versione 1.0.2 (fase 9). La specifica completa è SPEC.md (inglese); questa pagina è un riassunto.
+Versione 1.0.3 (fase 9). La specifica completa è SPEC.md (inglese); questa pagina è un riassunto.
 
 ## Limiti noti
 

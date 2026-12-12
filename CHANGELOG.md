@@ -9,6 +9,80 @@ for the toolchain. The `.pd` binary format is versioned separately; see
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-12
+
+Agent analysis tools: four machine-readable answers about a program —
+repair, audit, diff, budget — as CLI subcommands and MCP tools (the
+MCP server grows from 8 to 12 tools). None of them executes the
+program it analyzes. The `.pd` format (v1.2), the 112-opcode
+instruction set, and the verifier rules are unchanged from 1.0.2.
+
+### Added
+
+- **Repair loop** (`pmd repair <file> [--json] [--max-rounds N]
+  [--write] [--out FILE]`, MCP `repair`): feed it a broken program
+  and get, per round, the structured diagnostic plus concrete
+  machine-readable patches (`kind`, `description`, `line`,
+  `before`/`after`, `applied`). Safe, unambiguous fixes are applied
+  automatically and re-checked until the program verifies (default
+  8 rounds, max 32): `add_capability` (declare a required
+  capability), `fix_opcode` / `fix_capability_name` (unique closest
+  name within edit distance 2 — `prnt_i` → `print_i`, while
+  ambiguous `add` is only suggested, never applied). Everything
+  else is a suggestion patch for the agent: `swap_lane_opcode`
+  (`add_f` → `add_i`), `insert_conversion`, `fix_value_name`,
+  `clamp_limit`, `manual`. `--write`/`--out` save only a verifying
+  result; exit code 1 when the program was not repaired. A `.pd`
+  input is decompiled first.
+- **Capability audit** (`pmd audit <file> [--json] [--allow a,b]
+  [--deny a,b] [--fail-on-unused]`, MCP `audit`): declared vs
+  actually used capabilities, unused declarations, used-but-
+  undeclared (never-verified `.pd` only), and every effect site —
+  frame, opcode, capability, literal file path or FFI
+  `library:symbol` when statically known (`net` counts as used for
+  an HTTP `handle`). Policy verdict for CI with exit code 1 on
+  violation; unknown capability names in a policy are an error,
+  never a silent pass.
+- **Semantic diff / fingerprint** (`pmd diff <a> <b> [--json]
+  [--fail-on-diff]`, MCP `diff`): canonical SHA-256 fingerprint of
+  the frame graph — per-frame hashes cover opcode, segment
+  signature, operand frame hashes (Merkle-style through the SSA
+  graph), and resolved immediates, so comments, source lines, SSA
+  names, and pool ordering are invisible while value/operand/effect
+  changes propagate downstream. The diff reports opcode-mix delta,
+  capability/function/signature/global/limit changes, frames
+  added/removed, and behavior-risk flags (capability widened,
+  signature removed/changed, new effect sites, limits raised).
+  SHA-256 is implemented in-tree (no external crates) and checked
+  against the standard test vectors.
+- **Budget estimate** (`pmd budget <file> [--json] [--max-frames N]
+  [--max-executed-frames N] [--max-arena-bytes N]
+  [--max-call-depth N] [--max-call-budget N] [--strict-unknown]`,
+  MCP `budget`): frame counts, estimated executed frames (constant
+  loop counts folded, including nesting and constant arithmetic;
+  non-recursive calls expanded; an upper bound when jumps skip
+  frames), estimated calls, static call depth, recursive functions,
+  loop bounds, and arena/string/frame memory, with a verdict
+  against caller-supplied budgets (exit 1 over budget). Runtime
+  loop counts, recursion, and closure calls are reported as
+  unknown with reasons, never as zero.
+- **Documentation updated in all 12 languages:** README and
+  `docs/i18n/` summaries describe the four analysis tools and the
+  12-tool MCP server in each language; `SPEC.md` gains §16 (agent
+  analysis tools), and `AGENTS.md`, `llms.txt`, and `llms-full.txt`
+  teach agents when to reach for each tool. Benchmark figures are
+  unchanged and still attributed to the recorded 1.0.2 run in
+  `benchmarks/RESULTS.md`.
+
+### Changed
+
+- Test suite grown to 156 tests, including `tests/agent_tools.rs`
+  (repair-to-pass simulation, audit policy, fingerprint/diff,
+  budget verdicts, MCP tools, CLI exit codes).
+- Release packaging rebuilt for 1.0.3: musl-static x86_64 and
+  AArch64 tarballs, the amd64 `.deb`, and `SHA256SUMS`, via
+  `scripts/package-release.sh`; `install.sh` pins 1.0.3 by default.
+
 ## [1.0.2] - 2026-12-12
 
 Benchmarks and first-class AI-agent support: a reproducible benchmark
@@ -134,6 +208,7 @@ Repository: <https://github.com/PMD-Lang/pmd>.
   `LICENSE-APACHE`, and `NOTICE`. The Pmd name and logo are covered by
   `TRADEMARK.md`.
 
-[Unreleased]: https://github.com/PMD-Lang/pmd/compare/v1.0.2...HEAD
+[Unreleased]: https://github.com/PMD-Lang/pmd/compare/v1.0.3...HEAD
+[1.0.3]: https://github.com/PMD-Lang/pmd/releases/tag/v1.0.3
 [1.0.2]: https://github.com/PMD-Lang/pmd/releases/tag/v1.0.2
 [1.0.1]: https://github.com/PMD-Lang/pmd/releases/tag/v1.0.1

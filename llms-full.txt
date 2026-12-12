@@ -1,6 +1,6 @@
 # Pmd — full reference for AI agents
 
-> Pmd (`.pd`) 1.0.2: a general-purpose programming language designed
+> Pmd (`.pd`) 1.0.3: a general-purpose programming language designed
 > for software written by AI agents. Fixed 16-byte (128-bit) binary
 > instruction frames in SSA form, 112 opcodes, typed lanes, declared
 > capabilities, bounded recursion, single-pass static verification,
@@ -302,6 +302,15 @@ pmd decompile <file.pd>       # re-assemblable .pds listing
 pmd fmt [file...] [--check]   # canonical .pds formatting (idempotent)
 pmd install [dir] [--locked]  # resolve path/git/registry deps, pmd.lock
 pmd publish [dir] --registry <dir>
+pmd repair <file> [--json] [--max-rounds N] [--write] [--out FILE]
+                              # repair loop: diagnostic + patches (below)
+pmd audit <file> [--json] [--allow a,b] [--deny a,b] [--fail-on-unused]
+                              # capability audit + policy verdict (exit 1)
+pmd diff <a> <b> [--json] [--fail-on-diff]
+                              # semantic diff by canonical fingerprint
+pmd budget <file> [--json] [--max-frames N] [--max-executed-frames N]
+        [--max-arena-bytes N] [--max-call-depth N] [--max-call-budget N]
+        [--strict-unknown]    # static budget estimate (exit 1 over budget)
 pmd debug <file>              # interactive frame debugger (stdin commands)
 pmd trace <file>              # run and print every frame as it executes
 pmd mcp                       # MCP server over stdio
@@ -312,6 +321,62 @@ pmd --version
 Workflow: write `.pds` → `pmd check` → `pmd run` → `pmd build`
 (native when shipping). Errors name the frame and, for assembled
 source, the source line, and end with `; hint: ...` giving the fix.
+Broken program: `pmd repair` (below). Before shipping: `pmd audit`
+(capability policy) and `pmd budget` (static cost); to review an
+edit: `pmd diff`.
+
+## Agent analysis tools (1.0.3)
+
+Four analyses, as CLI subcommands (all `--json`, CI exit codes) and
+MCP tools. None executes the analyzed program.
+
+- `repair` — input `.pds` source (`.pd` is decompiled first). Each
+  round assembles + verifies; on failure it returns the diagnostic
+  plus concrete patches (`kind`, `description`, `line`,
+  `before`/`after`, `applied`) and applies at most one safe patch,
+  then re-checks (default 8 rounds, max 32). Safe = unambiguous:
+  `add_capability` (declare a required capability — this widens
+  what the program may do; gate with `audit` if untrusted),
+  `fix_opcode` / `fix_capability_name` (unique closest name within
+  edit distance 2; `prnt_i` → `print_i`, but ambiguous `add` is
+  only suggested). Suggestions you apply yourself:
+  `swap_lane_opcode` (`add_f` → `add_i`), `insert_conversion`
+  (`%converted = i64_to_f64 %operand`), `fix_value_name`,
+  `clamp_limit`, `manual`. `--write`/`--out` save only a verifying
+  result; exit 1 when not repaired. MCP: `source`/`path` +
+  `maxRounds`; returns `ok`, `steps`, `repairedSource`.
+- `audit` — declared vs used capabilities (`net` used when a
+  5-str `handle` exists), unused declarations, used-but-undeclared
+  (never-verified `.pd` only), and every effect site (frame,
+  opcode, capability, literal path / FFI `library:symbol`).
+  Policy: `--allow a,b`, `--deny a,b`, `--fail-on-unused`; unknown
+  policy names are an error. Exit 1 on violation. MCP: `allow` /
+  `deny` name arrays, `failOnUnused`; `ok`/`verdict` + violations.
+- `diff` — canonical SHA-256 fingerprint per program: frame hashes
+  cover opcode, segment signature, operand frame hashes
+  (Merkle-style), and resolved immediates (constant value, string
+  bytes, arena, callee signature, global, FFI spec, jump distance);
+  the program fingerprint adds caps, limits, arenas, globals, and
+  the function table. Comments, lines, SSA names, and pool order
+  are invisible; value/operand/effect changes propagate downstream.
+  Report: opcode-mix delta, capabilities/functions/signatures/
+  globals/limits changed, frames added/removed (multiset over frame
+  hashes), behavior-risk flags (capability widened, signature
+  removed/changed, new effect sites, limits raised).
+  `--fail-on-diff` exits 1 when fingerprints differ. MCP:
+  `sourceA`/`pathA` vs `sourceB`/`pathB`. Not a behavior-equivalence
+  proof: reordering independent frames changes the fingerprint.
+- `budget` — frames (main vs functions), call sites, recursive
+  functions, static call depth, declared limits, loop bounds,
+  arena/string/frame memory, estimated executed frames (constant
+  loop counts folded incl. nesting and constant arithmetic,
+  non-recursive calls expanded; upper bound when jumps skip
+  frames) and estimated calls. Runtime loop counts, recursion, and
+  closure calls make estimates unknown (listed with reasons, never
+  zero). Budgets `--max-frames`, `--max-executed-frames`,
+  `--max-arena-bytes`, `--max-call-depth`, `--max-call-budget`;
+  `--strict-unknown` fails on unknown budgeted estimates. Exit 1
+  over budget. MCP: `maxFrames` etc. + `strictUnknown`.
 
 ## MCP server (`pmd mcp`)
 
@@ -350,6 +415,8 @@ nearest `pmd.toml`):
   opcode mix) or, given an `error` string, explain that error:
   code, position, and fix hint. Given a program that fails to
   assemble/verify, explains the failure instead.
+- `repair` / `audit` / `diff` / `budget` — the agent analysis tools
+  above (12 tools total); none executes the analyzed program.
 
 Resources (read-only, bundled): `pmd://spec`, `pmd://readme`,
 `pmd://opcodes`, `pmd://llms`, `pmd://llms-full`, `pmd://agents`,
@@ -360,7 +427,8 @@ file_io}`. Prompts: `write-program`, `review-program`,
 
 Security: a stdio MCP server runs with the user's privileges and the
 `run`/`benchmark` tools execute the program they are given, including
-file I/O its capabilities allow. Connect only trusted local clients.
+file I/O its capabilities allow (`repair`/`audit`/`diff`/`budget` do
+not execute anything). Connect only trusted local clients.
 
 ## Pmd Web contract
 

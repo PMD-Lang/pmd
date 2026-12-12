@@ -29,11 +29,13 @@ cargo build --release
 ./target/release/pmd new --lambda myfn  # AWS Lambda custom runtime scaffold
 ```
 
-**Pmd 1.0.2 — benchmark và hỗ trợ AI:** đo thật native so với interpreter (tốt nhất trong 5 lần chạy, tính cả khởi động; phương pháp và giới hạn đầy đủ ở `benchmarks/RESULTS.md`, chạy lại bằng `python3 benchmarks/bench.py`): fib(27) **22,4x**, chuỗi **10,7x**, JSON **2,1x**, vector **1,8x**, và native **thua** I/O file (**0,4x**); Pmd Web phục vụ `/api/hello` ở **2.948 req/s** và bộ kiểm chứng kiểm tra chương trình 100k frame trong **246 ms**. Máy chủ MCP nay có **8 tool** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`) với chẩn đoán có cấu trúc (mã lỗi ổn định, vị trí frame/dòng, gợi ý sửa), kèm `llms.txt`, `llms-full.txt`, `AGENTS.md` và các chương trình chạy được trong `examples/agent/` cho AI agent.
+**Benchmark và hỗ trợ AI:** đo thật native so với interpreter (tốt nhất trong 5 lần chạy, tính cả khởi động; phương pháp và giới hạn đầy đủ ở `benchmarks/RESULTS.md`, chạy lại bằng `python3 benchmarks/bench.py`): fib(27) **22,4x**, chuỗi **10,7x**, JSON **2,1x**, vector **1,8x**, và native **thua** I/O file (**0,4x**); Pmd Web phục vụ `/api/hello` ở **2.948 req/s** và bộ kiểm chứng kiểm tra chương trình 100k frame trong **246 ms**. Máy chủ MCP nay có **12 tool** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`) với chẩn đoán có cấu trúc (mã lỗi ổn định, vị trí frame/dòng, gợi ý sửa), kèm `llms.txt`, `llms-full.txt`, `AGENTS.md` và các chương trình chạy được trong `examples/agent/` cho AI agent.
+
+**Pmd 1.0.3 — công cụ phân tích cho agent:** `pmd repair` biến chương trình lỗi thành chẩn đoán có cấu trúc kèm patch máy đọc được, tự áp dụng sửa an toàn (thiếu capability, typo opcode/capability không mơ hồ) lặp tới khi verify pass; `pmd audit` báo cáo capability khai báo so với dùng thật và mọi điểm hiệu ứng, kèm verdict policy allow/deny cho CI; `pmd diff` so sánh hai chương trình bằng fingerprint SHA-256 chuẩn hoá (comment và đổi tên SSA không ảnh hưởng), kèm thay đổi opcode/capability/signature và cờ rủi ro hành vi; `pmd budget` ước tính frame thực thi (gấp vòng lặp hằng số), độ sâu/số lần gọi và bộ nhớ arena theo ngân sách người gọi đặt. Cả bốn đều là MCP tool (tổng 12), hỗ trợ `--json`, exit code cho CI, và không bao giờ chạy chương trình được phân tích.
 
 ## Trạng thái
 
-Phiên bản 1.0.2 (Giai đoạn 9). Đặc tả đầy đủ ở SPEC.md (tiếng Anh); trang này là bản tóm tắt.
+Phiên bản 1.0.3 (Giai đoạn 9). Đặc tả đầy đủ ở SPEC.md (tiếng Anh); trang này là bản tóm tắt.
 
 ## Giới hạn đã biết
 

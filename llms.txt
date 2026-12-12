@@ -1,6 +1,6 @@
 # Pmd
 
-> Pmd (`.pd`) 1.0.2 is a general-purpose programming language designed
+> Pmd (`.pd`) 1.0.3 is a general-purpose programming language designed
 > for software written by AI agents. Programs are fixed 16-byte
 > (128-bit) binary instruction frames in SSA form — 112 opcodes, typed
 > lanes, declared capabilities, bounded recursion — verified in a
@@ -14,7 +14,7 @@
 - Source: https://github.com/PMD-Lang/pmd
 - Contact: thuong@pmdlang.com
 - License: MIT OR Apache-2.0
-- Current release: Pmd 1.0.2
+- Current release: Pmd 1.0.3
 
 ## For AI agents
 
@@ -27,8 +27,17 @@
 - [SPEC.md](https://github.com/PMD-Lang/pmd/blob/main/SPEC.md):
   the complete language specification (binary format v1.2, verifier
   rules, assembler syntax, AOT, HTTP, MCP, packages, LSP, Lambda).
-- MCP server: run `pmd mcp` (stdio, JSON-RPC 2.0). Tools: `check`,
-  `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`.
+- MCP server: run `pmd mcp` (stdio, JSON-RPC 2.0). Tools (12):
+  `check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`,
+  `explain`, `repair`, `audit`, `diff`, `budget`. The last four are
+  agent analysis tools that never execute the program: `repair`
+  returns machine-readable patches for a broken program and applies
+  safe fixes (missing capability, unambiguous typo) until it
+  verifies; `audit` reports declared vs used capabilities and effect
+  sites with an allow/deny policy verdict; `diff` compares two
+  programs by canonical SHA-256 fingerprint (comments/renames
+  invisible) with behavior-risk flags; `budget` estimates executed
+  frames/call depth/memory against caller budgets.
   Resources: `pmd://spec`, `pmd://opcodes`, `pmd://llms`,
   `pmd://llms-full`, `pmd://agents`, `pmd://examples/*`.
   Prompts: `write-program`, `review-program`, `explain-program`,
@@ -95,6 +104,10 @@ pmd decompile <file.pd>       # print re-assemblable .pds listing
 pmd fmt [file...] [--check]   # format .pds source
 pmd install [dir] [--locked]  # resolve dependencies, write pmd.lock
 pmd publish [dir] --registry <dir>
+pmd repair <file> [--json] [--write]   # diagnostic + patches, safe fixes applied
+pmd audit <file> [--json] [--allow a,b] [--deny a,b]  # capability policy verdict
+pmd diff <a> <b> [--json]     # semantic diff by canonical fingerprint
+pmd budget <file> [--json] [--max-executed-frames N]  # static cost estimate
 pmd debug <file>              # interactive frame debugger
 pmd trace <file>              # run, printing every frame
 pmd mcp                       # MCP server over stdio

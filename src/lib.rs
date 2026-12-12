@@ -30,8 +30,13 @@
 //! dependencies beside path dependencies (see `pkg`), MCP resources
 //! and prompts (see `mcp`), LSP completion/hover/definition (see
 //! `lsp`), and an interactive frame debugger/tracer (see `debug`).
-//! See SPEC.md.
+//! 1.0.3 adds agent-facing program analysis (see `agent`): a repair
+//! loop that returns machine-readable patches for broken programs, a
+//! capability audit with policy verdicts for CI, a canonical semantic
+//! fingerprint/diff of the frame graph, and static budget estimation
+//! — each exposed as a CLI subcommand and an MCP tool. See SPEC.md.
 
+pub mod agent;
 pub mod aot;
 pub mod debug;
 #[path = "fmt.rs"]

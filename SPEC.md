@@ -618,7 +618,7 @@ program is served static-only. `examples/web_server/` is the same
 project, checked into the repo and exercised by the test suite over
 real TCP on an ephemeral port.
 
-## 11. MCP server (Phase 5 tools, Phase 8 resources/prompts, agent tools)
+## 11. MCP server (Phase 5 tools, Phase 8 resources/prompts, 1.0.3 agent analysis tools)
 
 `pmd mcp` serves the Model Context Protocol over stdio: JSON-RPC 2.0,
 one message per line, no external dependencies. Methods:
@@ -670,6 +670,25 @@ information as `(source line N)` plus a `; hint: ...` suffix.
   opcode mix) or an `error` string (code, position, hint); a program
   that fails to assemble/verify gets its failure explained, with
   `valid: false` in the structured content.
+- `repair` — repair loop for a broken program (§16): per-round
+  diagnostic plus machine-readable patches; safe fixes applied and
+  re-checked until the program verifies. Takes `source`/`path` (a
+  `.pd` path is decompiled first) and optional `maxRounds` (1..=32,
+  default 8). Returns `ok`, `steps`, `appliedPatches`, and
+  `repairedSource`; an unrepairable program is `ok: false` with
+  suggested patches, not a tool error.
+- `audit` — capability audit (§16): declared vs used, effect sites,
+  and a policy verdict against optional `allow`/`deny` capability
+  name arrays and `failOnUnused`.
+- `diff` — semantic diff (§16) of `sourceA`/`pathA` against
+  `sourceB`/`pathB`: canonical fingerprints, opcode/capability/
+  signature/global deltas, frames added/removed, behavior risks.
+- `budget` — static budget estimate (§16) against optional
+  `maxFrames` / `maxExecutedFrames` / `maxArenaBytes` /
+  `maxCallDepth` / `maxCallBudget` and `strictUnknown`.
+
+The four analysis tools never execute the program they analyze and
+write no files.
 
 Resources (Phase 8) are bundled, read-only documents so a client can
 ground itself before writing `.pds` source; `resources/read` never
@@ -697,6 +716,7 @@ required arguments and unknown prompts are `-32602` errors.
 
 Security note: a stdio MCP server runs with the user's privileges and
 the `run` / `benchmark` tools execute the program they are given
+(the `repair` / `audit` / `diff` / `budget` analysis tools do not)
 (benchmark repeatedly), including any file I/O its capability
 declarations allow; `new` writes files only for an explicit `path`.
 Connect only trusted local clients, as with any local MCP server.
@@ -931,7 +951,103 @@ globals, output so far, and call stack; returning
 `DebugAction::Quit` aborts with `Err(DEBUG_QUIT)`. Normal `run` pays
 only an `Option` check per frame.
 
-## 16. Overall status and roadmap
+## 16. Agent analysis tools (1.0.3)
+
+Four analyses over a program, implemented once in `src/agent.rs` and
+exposed as CLI subcommands (`pmd repair|audit|diff|budget`, each with
+`--json`) and as the MCP tools of the same names (§11). None of them
+executes the analyzed program. The `.pd` format, opcode set, and
+verifier rules are unchanged.
+
+### Repair loop (`pmd repair`)
+
+Input is `.pds` source (a `.pd` file is decompiled first). Each round
+assembles + verifies; on failure it derives concrete patches from
+the structured diagnostic and applies at most one **safe** patch,
+then re-checks, up to `--max-rounds` (default 8, max 32). Safe means
+unambiguous and logic-preserving:
+
+- `add_capability` — declare a capability a frame requires
+  (`cap stdio` prepended). This widens what the program may do; the
+  report says so, and `audit` can gate it.
+- `fix_opcode` / `fix_capability_name` — a typo whose closest valid
+  name is unique and within edit distance 2 (`prnt_i` → `print_i`).
+  An ambiguous typo (`add`, equally close to `add_f` and `add_i`) is
+  suggested, never applied.
+
+Everything else is a suggestion patch for the calling agent:
+`swap_lane_opcode` (`add_f` → `add_i` when both operands are `i64`),
+`insert_conversion` (`%converted = i64_to_f64 %operand`),
+`fix_value_name` (closest defined `%name`), `clamp_limit`, or
+`manual` (the diagnostic hint). Patches carry `kind`, `description`,
+`line`, `before`/`after` text, and `applied`. The loop stops when
+the program verifies, when no safe patch exists, when a patch makes
+no progress, or when rounds run out. `--write` / `--out FILE` save
+the repaired source only when it verifies; the exit code is 1 when
+the program was not repaired.
+
+### Capability audit (`pmd audit`)
+
+Reports capabilities **declared** in the header vs **used** by frames
+(`net` counts as used when a `fn handle(str, str, str, str, str) ->
+str` handler exists), declared-but-unused (least-privilege warning),
+used-but-undeclared (only possible for a never-verified `.pd`), and
+every **effect site**: frame, opcode, capability, and the literal
+file path or FFI `library:symbol` when statically known. Policy:
+`--allow a,b` (anything declared/used outside the list violates),
+`--deny a,b`, and `--fail-on-unused`. Unknown capability names in a
+policy are an error, never a silent pass. Exit code 1 on any
+violation, so `pmd audit prog.pds --deny ffi,fs_write --json` gates
+CI. Audit is a report, not a sandbox: it does not change what the
+program may do at run time.
+
+### Semantic fingerprint and diff (`pmd diff`)
+
+Each frame gets a canonical SHA-256 hash over its opcode, its
+segment signature, the hashes of the frames it reads (Merkle-style
+through the SSA graph), and the resolved meaning of its immediate
+(constant value, string bytes, arena descriptor, callee signature,
+global identity, FFI spec, jump/loop distance). Comments, source
+lines, SSA names, and constant/string pool ordering do not affect
+frame hashes; changing any value, operand, or effect does, and the
+change propagates to downstream frames. The program **fingerprint**
+hashes the capability mask, call limits, arenas, globals, function
+table (name + signature + ordered body hashes), and ordered main
+frame hashes. Equal fingerprints mean the same frame graph,
+effects, and limits.
+
+`pmd diff a b` reports both fingerprints, opcode-mix delta,
+capabilities added/removed, functions added/removed, signature
+changes, globals added/removed, limit changes, frames added/removed
+(multiset difference over frame hashes, with opcode and short hash),
+and **behavior-risk** flags: capability widened, function
+removed/signature changed, new effect sites, call limits raised, or
+a frame-graph change with none of those. `--fail-on-diff` exits 1
+when fingerprints differ. Limits: the fingerprint is syntactic over
+the frame graph, not a proof of equivalent behavior — reordering
+independent frames changes it, and two different graphs can compute
+the same result.
+
+### Budget estimate (`pmd budget`)
+
+Static cost estimate: frame counts (main vs functions), call sites,
+recursive functions, longest static call chain from main, declared
+`call_depth`/`call_budget`, loop bounds, and memory (arena bytes =
+elements × 8, string pool bytes, frame bytes = frames × 16). The
+**executed-frame estimate** folds constant loop counts (including
+constant arithmetic for the count and nesting) and expands
+non-recursive calls; forward jumps make it an upper bound, since a
+jump may skip frames the estimate counts. Runtime loop counts,
+recursion, and closure calls make the affected estimate **unknown**
+(reported in `unknowns` with the reason, never treated as zero);
+loop counts are still bounded at run time (10,000,000 iterations per
+entry) and recursion by the declared limits. Budgets:
+`--max-frames`, `--max-executed-frames`, `--max-arena-bytes`,
+`--max-call-depth`, `--max-call-budget` (the last two check the
+declared limits); `--strict-unknown` fails when a budgeted estimate
+is unknown. Exit code 1 over budget.
+
+## 17. Overall status and roadmap
 
 Phase 9 adds SIMD vector codegen, a huge-page AOT heap, release
 packaging, CI, and 12-language summary docs on top of the Phase 8
@@ -946,8 +1062,10 @@ ways, gzip; TLS via reverse proxy), MCP server with tools +
 resources + prompts, a package manager with path/registry/git
 dependencies and a checksum lockfile, formatter + LSP with
 diagnostics/formatting/completion/hover/definition, a frame
-debugger/tracer, and a Lambda custom runtime. Toolchain version
-1.0.2; no external crates (git dependencies use the system git CLI;
+debugger/tracer, a Lambda custom runtime, and the 1.0.3 agent
+analysis tools (repair loop, capability audit, semantic
+fingerprint/diff, budget estimate; §16). Toolchain version
+1.0.3; no external crates (git dependencies use the system git CLI;
 the embedded runtime blobs are built from `runtime/pmd_rt.rs` with
 rustc and committed; building Pmd itself needs only cargo).
 

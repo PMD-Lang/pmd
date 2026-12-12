@@ -447,7 +447,11 @@ fn mcp_protocol_and_tools() {
             "decompile",
             "new",
             "benchmark",
-            "explain"
+            "explain",
+            "repair",
+            "audit",
+            "diff",
+            "budget"
         ]
     );
     for tool in &tools {

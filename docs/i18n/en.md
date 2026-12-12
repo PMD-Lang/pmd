@@ -29,11 +29,13 @@ cargo build --release
 ./target/release/pmd new --lambda myfn  # AWS Lambda custom runtime scaffold
 ```
 
-**Pmd 1.0.2 — benchmarks and AI support:** measured native vs interpreter (best of 5, startup included; full method and limits in `benchmarks/RESULTS.md`, reproduce with `python3 benchmarks/bench.py`): fib(27) **22.4x**, strings **10.7x**, JSON **2.1x**, vectors **1.8x**, and native **loses** file I/O (**0.4x**); Pmd Web served `/api/hello` at **2,948 req/s** and the verifier checked a 100k-frame program in **246 ms**. The MCP server now exposes **8 tools** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`) with structured diagnostics (stable error code, frame/line position, fix hint), plus `llms.txt`, `llms-full.txt`, `AGENTS.md`, and runnable `examples/agent/` programs for AI agents.
+**Benchmarks and AI support:** measured native vs interpreter (best of 5, startup included; full method and limits in `benchmarks/RESULTS.md`, reproduce with `python3 benchmarks/bench.py`): fib(27) **22.4x**, strings **10.7x**, JSON **2.1x**, vectors **1.8x**, and native **loses** file I/O (**0.4x**); Pmd Web served `/api/hello` at **2,948 req/s** and the verifier checked a 100k-frame program in **246 ms**. The MCP server now exposes **12 tools** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`) with structured diagnostics (stable error code, frame/line position, fix hint), plus `llms.txt`, `llms-full.txt`, `AGENTS.md`, and runnable `examples/agent/` programs for AI agents.
+
+**Pmd 1.0.3 — agent analysis tools:** `pmd repair` turns a broken program into a structured diagnostic plus machine-readable patches, applying safe fixes (missing capability, unambiguous opcode/capability typo) in a loop until it verifies; `pmd audit` reports declared vs used capabilities and every effect site with an allow/deny policy verdict for CI; `pmd diff` compares two programs by canonical SHA-256 fingerprint (comments and SSA renames are invisible) with opcode/capability/signature changes and behavior-risk flags; `pmd budget` estimates executed frames (constant loops folded), call depth/calls, and arena memory against caller budgets. All four are also MCP tools (12 total), support `--json`, use CI exit codes, and never execute the analyzed program.
 
 ## Status
 
-Version 1.0.2 (Phase 9). The full specification is SPEC.md (English); this page is a summary.
+Version 1.0.3 (Phase 9). The full specification is SPEC.md (English); this page is a summary.
 
 ## Known limits
 

@@ -1,6 +1,6 @@
 # AGENTS.md — writing Pmd as an AI agent
 
-Pmd 1.0.2 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
+Pmd 1.0.3 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
 language designed for agent-written software. This file is the short
 operating manual for writing correct `.pds` programs. The full
 reference is `llms-full.txt`; the specification is `SPEC.md`; runnable
@@ -11,7 +11,12 @@ If you have the MCP server (`pmd mcp`), prefer it: read the
 first, then use the `check` / `run` / `explain` tools in a loop
 instead of guessing. Failed tool calls return `structuredContent`
 with a stable error `code`, `frame`/`line`, and a fix `hint` — apply
-the hint, don't retry blindly.
+the hint, don't retry blindly. When a program is broken, the
+`repair` tool (CLI `pmd repair`) returns machine-readable patches
+and applies the safe ones itself; before shipping, `audit` checks
+capability grants against a policy, `budget` estimates static cost,
+and `diff` compares two versions semantically (see "Analysis
+tools" below).
 
 ## Workflow
 
@@ -43,6 +48,40 @@ the hint, don't retry blindly.
 8. **Web:** `pmd new --web <dir>`, edit `src/main.pds`, `pmd serve
    <dir>` (loopback by default). **Lambda:** `pmd new --lambda <dir>`,
    edit `src/handler.pds`.
+
+## Analysis tools (1.0.3)
+
+Four tools answer questions about a program without executing it —
+CLI subcommands with `--json`, and MCP tools of the same names:
+
+- **`repair`** (`pmd repair file.pds [--write]`) — feed it a broken
+  program. It returns each round's diagnostic plus concrete patches
+  (`add_capability`, `fix_opcode`, `swap_lane_opcode`,
+  `insert_conversion`, ...). Safe fixes — a missing capability, an
+  unambiguous opcode/capability typo — are applied automatically and
+  re-checked until the program verifies; the rest are suggestions
+  with `before`/`after` text for you to apply. It never guesses at
+  logic: a lane mismatch is suggested, not auto-fixed, and an
+  ambiguous typo (`add` → `add_f` or `add_i`?) is never applied.
+  Note `add_capability` widens what the program may do — check the
+  result with `audit` when the source is untrusted.
+- **`audit`** (`pmd audit file.pds --deny ffi,fs_write`) — declared
+  vs used capabilities, unused declarations, every effect site
+  (frame, opcode, literal path or FFI `library:symbol`), and a
+  policy verdict (`--allow`, `--deny`, `--fail-on-unused`; exit 1
+  on violation). Use it as a CI gate for least privilege.
+- **`diff`** (`pmd diff a.pds b.pds`) — semantic diff by canonical
+  SHA-256 fingerprint: comments, line numbers, and SSA renames are
+  invisible; value/operand/effect changes show up as frames
+  added/removed, plus opcode/capability/signature deltas and
+  behavior-risk flags (capability widened, new effect, limits
+  raised). Use it to review what an edit actually changed.
+- **`budget`** (`pmd budget file.pds --max-executed-frames N`) —
+  static estimate: executed frames with constant loops folded
+  (upper bound when jumps skip frames), estimated calls, static
+  call depth, recursive functions, loop bounds, arena memory.
+  Runtime loop counts, recursion, and closure calls are reported
+  as unknown, never as zero; `--strict-unknown` fails CI on them.
 
 ## Core syntax
 
