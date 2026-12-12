@@ -1,0 +1,7 @@
+# Bounded loop with an iteration index.
+cap stdio
+%n = const_i64 5
+loop %n {
+  %i = loop_index
+  %p = print_i %i
+}

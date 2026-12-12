@@ -1,0 +1,11 @@
+# Pmd clean-room example: sum of squares of arena values above 100.
+cap stdio
+arena a0 f64 4096 gen seq_mod 200
+%data = load_arena a0
+%limit = const_f64 100.0
+%mask = cmp_gt %data %limit
+%sq = mul_f %data %data
+%kept = select_zero %mask %sq
+%total = reduce_sum %kept
+%ok = assert_finite %total
+%out = print_f %ok
