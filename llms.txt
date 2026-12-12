@@ -1,8 +1,8 @@
 # Pmd
 
-> Pmd (`.pd`) 1.0.6 is a general-purpose programming language designed
-> for software written by AI agents. Programs are fixed 16-byte
-> (128-bit) binary instruction frames in SSA form — 112 opcodes, typed
+> Pmd (`.pd`) 1.0.7 is a general-purpose programming language designed
+> for AI agents to write software in. Programs are fixed 16-byte
+> (128-bit) binary instruction frames in SSA form — 116 opcodes, typed
 > lanes, declared capabilities, bounded recursion — verified in a
 > single linear pass before execution, then run in an interpreter or
 > compiled ahead-of-time to standalone static Linux executables
@@ -14,7 +14,7 @@
 - Source: https://github.com/PMD-Lang/pmd
 - Contact: thuong@pmdlang.com
 - License: MIT OR Apache-2.0
-- Current release: Pmd 1.0.6
+- Current release: Pmd 1.0.7
 
 ## Performance (1.0.6 benchmarks)
 
@@ -45,7 +45,7 @@ Pmd `/api/hello` 4964 req/s vs Go `net/http` 4893 (`/health`
   how to write correct `.pds` — core syntax, capabilities, the
   check → run → build workflow, and common errors with fixes.
 - [llms-full.txt](https://github.com/PMD-Lang/pmd/blob/main/llms-full.txt):
-  the full reference in one file — all 112 opcodes with byte codes and
+  the full reference in one file — all 116 opcodes with byte codes and
   required capabilities, lanes, CLI, web/Lambda contracts, examples.
 - [SPEC.md](https://github.com/PMD-Lang/pmd/blob/main/SPEC.md):
   the complete language specification (binary format version 1.2, verifier
@@ -85,7 +85,7 @@ Pmd `/api/hello` 4964 req/s vs Go `net/http` 4893 (`/health`
   `str`, `bytes`, `arr_i64`, `arr_f64`, `json`, `closure`,
   `result_i64` (plus internal `args`).
 - Capabilities are declared up front and enforced by the verifier:
-  `cap stdio, fs_read, fs_write, net, clock, random, ffi`. A program
+  `cap stdio, fs_read, fs_write, net, clock, random, ffi, db`. A program
   cannot print, touch files, read the clock, or call native code
   unless it declared the matching capability.
 - Control flow is bounded and deterministic: forward-only jumps
@@ -99,7 +99,9 @@ Pmd `/api/hello` 4964 req/s vs Go `net/http` 4893 (`/health`
   are built in.
 - Standard library is opcodes: strings/bytes, bounded copy-on-write
   arrays, JSON (parse/stringify/get/set), file I/O, time, seeded
-  random, vector dataflow over arenas, and capability-gated C-ABI FFI.
+  random, vector dataflow over arenas, capability-gated C-ABI FFI,
+  and SQLite (`sqlite_open`/`sqlite_exec`/`sqlite_query`/
+  `sqlite_close`, cap `db`, system `libsqlite3` via dlopen).
 
 ## Example
 
@@ -129,7 +131,7 @@ pmd new --web <dir>           # Pmd Web project (handler + static site)
 pmd new --lambda <dir>        # AWS Lambda custom-runtime project
 pmd check <file.pds|.pd>      # assemble + statically verify
 pmd run <file.pds|.pd>        # verify and run in the interpreter
-pmd build <file> [-o out] [--target pd|x86_64|aarch64]
+pmd build <file> [-o out] [--target pd|x86_64|aarch64|windows-x86_64|macos-arm64]
 pmd serve [dir|.pds] [--port N] [--host IP]   # HTTP server (Pmd Web)
 pmd inspect <file>            # header summary + function table
 pmd decompile <file.pd>       # print re-assemblable .pds listing
@@ -158,17 +160,21 @@ pmd --version
   logic live in Pmd: `fn handle(method, path, query, body, headers)
   -> str` returning `"<status>\n<content-type>\n<body>"` (status 0 =
   pass to static files). Handler programs declare `cap net`. HTTP/1.1
-  keep-alive, chunked bodies, gzip, custom headers; no built-in TLS
-  (terminate at a reverse proxy, keep the server on loopback).
+  keep-alive, chunked bodies, gzip, custom headers; built-in TLS
+  via system OpenSSL (`--tls-cert PEM --tls-key PEM`, missing
+  libssl is a startup error) and an RFC 6455 WebSocket echo
+  endpoint at `/ws`.
 - AWS Lambda: `pmd new --lambda` scaffolds a `provided.al2023`
   custom runtime; `fn handle(event, context) -> str` takes and
   returns JSON text.
 
 ## Honest limits
 
-- Native targets are Linux x86_64/AArch64 ELF only. The web server
-  runs handlers in the interpreter (handler programs themselves also
-  compile natively). No HTTP/2, WebSockets, or built-in TLS.
+- Native targets: Linux x86_64/AArch64 ELF cover all 116 opcodes;
+  Windows PE and macOS Mach-O cover the 59-opcode inline core
+  subset only (host-operation opcodes rejected by name). The web
+  server runs handlers in the interpreter. No HTTP/2; `/ws` is
+  echo-only; TLS needs system OpenSSL on a Unix-like platform.
 - Capabilities gate access but are not a filesystem sandbox: file
   paths resolve with the host process's permissions. `cap ffi` is a
   full native-code trust boundary.

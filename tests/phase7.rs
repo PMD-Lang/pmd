@@ -192,11 +192,12 @@ fn assert_native_matches(name: &str, prog: &Program, expected: &str, ffi: bool) 
         write_executable(&path, &bytes);
         let out = match target {
             AotTarget::X86_64 => {
-                if !cfg!(target_arch = "x86_64") {
+                if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
                     continue;
                 }
                 run_executable(Command::new(&path).current_dir(&dir))
             }
+            AotTarget::WindowsX86_64 | AotTarget::MacosArm64 => continue,
             AotTarget::AArch64 => match qemu_aarch64() {
                 Some(qemu) => run_executable(Command::new(qemu).arg(&path).current_dir(&dir)),
                 None => {
@@ -237,7 +238,7 @@ fn language_phase7_interpreter_and_native() {
 
 #[test]
 fn new_opcodes_all_aot_supported_and_covered() {
-    assert_eq!(Op::ALL.len(), 112);
+    assert_eq!(Op::ALL.len(), 116);
     for op in Op::ALL {
         assert!(aot_supported_op(*op), "{} must be AOT-supported", op.name());
     }
@@ -334,7 +335,7 @@ fn result_unwrap_err_is_runtime_error_everywhere() {
     let prog = assemble(src).unwrap();
     let err = run(&prog).unwrap_err();
     assert!(err.contains("result_unwrap on Err: boom"), "{err}");
-    if cfg!(target_arch = "x86_64") {
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         let dir = temp_dir("unwrap");
         let bytes = compile_aot(&prog, AotTarget::X86_64).unwrap();
         let path = dir.join("prog");

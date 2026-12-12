@@ -93,11 +93,12 @@ fn assert_native_matches(name: &str, src: &str) {
         write_executable(&path, &bytes);
         let out = match target {
             AotTarget::X86_64 => {
-                if !cfg!(target_arch = "x86_64") {
+                if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
                     continue;
                 }
                 run_executable(Command::new(&path).current_dir(&dir))
             }
+            AotTarget::WindowsX86_64 | AotTarget::MacosArm64 => continue,
             AotTarget::AArch64 => match qemu_aarch64() {
                 Some(qemu) => run_executable(Command::new(qemu).arg(&path).current_dir(&dir)),
                 None => {
@@ -134,11 +135,12 @@ fn assert_native_error(name: &str, src: &str, needle: &str) {
         write_executable(&path, &bytes);
         let out = match target {
             AotTarget::X86_64 => {
-                if !cfg!(target_arch = "x86_64") {
+                if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
                     continue;
                 }
                 run_executable(Command::new(&path).current_dir(&dir))
             }
+            AotTarget::WindowsX86_64 | AotTarget::MacosArm64 => continue,
             AotTarget::AArch64 => match qemu_aarch64() {
                 Some(qemu) => run_executable(Command::new(qemu).arg(&path).current_dir(&dir)),
                 None => continue,
@@ -479,8 +481,9 @@ fn group_programs_cover_phase6_opcodes() {
     let all: HashSet<&'static str> = Op::ALL.iter().map(|op| op.name()).collect();
     let mut missing: Vec<&str> = all.difference(&covered).cloned().collect();
     missing.sort();
-    // Exactly the 14 Phase 7 opcodes are not in the Phase 6 groups;
-    // tests/phase7.rs exercises those.
+    // Exactly the 14 Phase 7 opcodes and the 4 SQLite opcodes from
+    // 1.0.7 are not in the Phase 6 groups; tests/phase7.rs and
+    // tests/platform107.rs exercise those.
     assert_eq!(
         missing,
         vec![
@@ -498,6 +501,10 @@ fn group_programs_cover_phase6_opcodes() {
             "result_try",
             "result_unwrap",
             "result_unwrap_or",
+            "sqlite_close",
+            "sqlite_exec",
+            "sqlite_open",
+            "sqlite_query",
         ]
     );
     assert_eq!(covered.len(), 98);

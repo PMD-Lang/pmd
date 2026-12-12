@@ -3,9 +3,12 @@
 //! dependencies. Phase 7 adds HTTP keep-alive (bounded requests per
 //! connection), custom handler response headers, chunked request and
 //! response bodies, and gzip response compression (own DEFLATE
-//! fixed-Huffman encoder, see `gzip_compress`). TLS is terminated at
-//! a reverse proxy (see `examples/tls-proxy/`); this server speaks
-//! plain HTTP and should bind loopback behind the proxy.
+//! fixed-Huffman encoder, see `gzip_compress`). 1.0.7 adds a
+//! WebSocket echo endpoint (`/ws`, RFC 6455) and optional TLS
+//! termination through the system OpenSSL (`--tls-cert/--tls-key`;
+//! see `TlsAcceptor`). Without TLS flags this server speaks plain
+//! HTTP and should bind loopback behind a reverse proxy (see
+//! `examples/tls-proxy/`).
 //!
 //! Design: the host runtime owns the sockets, request parsing, static
 //! files, and the reserved `/health` + `/metrics` endpoints. Routing and
@@ -79,6 +82,14 @@ pub struct ServerConfig {
     pub chunked_response: bool,
     /// Log one line per request (and handler print output) to stderr.
     pub log: bool,
+    /// TLS certificate chain PEM file (1.0.7). With `tls_key`, the
+    /// server terminates TLS through the system OpenSSL library.
+    pub tls_cert: Option<PathBuf>,
+    /// TLS private key PEM file (1.0.7).
+    pub tls_key: Option<PathBuf>,
+    /// Serve the reserved WebSocket echo endpoint at `/ws`
+    /// (1.0.7, RFC 6455). Default true.
+    pub websocket: bool,
 }
 
 impl Default for ServerConfig {
@@ -98,6 +109,9 @@ impl Default for ServerConfig {
             gzip_min_bytes: 256,
             chunked_response: false,
             log: false,
+            tls_cert: None,
+            tls_key: None,
+            websocket: true,
         }
     }
 }
@@ -177,6 +191,7 @@ struct Metrics {
 impl Metrics {
     fn record(&self, status: u16) {
         let counter = match status {
+            100..=199 => return,
             200..=299 => &self.responses_2xx,
             300..=399 => &self.responses_3xx,
             400..=499 => &self.responses_4xx,
@@ -217,6 +232,7 @@ impl Metrics {
 
 struct Shared {
     config: ServerConfig,
+    tls: Option<Arc<TlsAcceptor>>,
     /// Canonicalized docroot.
     docroot: PathBuf,
     program: Option<Arc<Program>>,
@@ -298,12 +314,22 @@ impl HttpServer {
             }
             None => None,
         };
+        let tls = match (&config.tls_cert, &config.tls_key) {
+            (Some(cert), Some(key)) => Some(Arc::new(TlsAcceptor::new(cert, key)?)),
+            (None, None) => None,
+            _ => {
+                return Err(
+                    "TLS needs both a certificate and a key (--tls-cert and --tls-key)".to_string(),
+                )
+            }
+        };
         let listener = TcpListener::bind((config.bind.as_str(), config.port))
             .map_err(|e| format!("cannot bind {}:{}: {e}", config.bind, config.port))?;
         Ok(HttpServer {
             listener,
             shared: Arc::new(Shared {
                 config,
+                tls,
                 docroot,
                 program,
                 metrics: Metrics::default(),
@@ -360,8 +386,8 @@ impl HttpServer {
                 Ok((stream, _peer)) => {
                     let shared = self.shared.clone();
                     if shared.active.load(Ordering::Relaxed) >= shared.config.max_connections {
-                        let mut stream = stream;
                         let resp = error_response(503, "server busy", "/");
+                        let mut stream = Conn::Plain(stream);
                         let _ = write_response(
                             &mut stream,
                             &resp,
@@ -463,6 +489,7 @@ impl Response {
 
 fn reason_phrase(status: u16) -> &'static str {
     match status {
+        101 => "Switching Protocols",
         200 => "OK",
         201 => "Created",
         204 => "No Content",
@@ -520,10 +547,17 @@ fn error_response(status: u16, message: &str, path: &str) -> Response {
     }
 }
 
-fn handle_connection(mut stream: TcpStream, shared: &Shared) {
-    let _ = stream.set_read_timeout(Some(shared.config.read_timeout));
-    let _ = stream.set_write_timeout(Some(shared.config.write_timeout));
-    let _ = stream.set_nodelay(true);
+fn handle_connection(tcp: TcpStream, shared: &Shared) {
+    let _ = tcp.set_read_timeout(Some(shared.config.read_timeout));
+    let _ = tcp.set_write_timeout(Some(shared.config.write_timeout));
+    let _ = tcp.set_nodelay(true);
+    let mut stream = match &shared.tls {
+        Some(acceptor) => match acceptor.accept(tcp) {
+            Ok(tls) => Conn::Tls(Box::new(tls)),
+            Err(_) => return, // handshake failed; nothing to send
+        },
+        None => Conn::Plain(tcp),
+    };
 
     // Keep-alive loop (Phase 7): `pending` carries bytes already read
     // past the end of one request into the next, so pipelined and
@@ -560,6 +594,12 @@ fn handle_connection(mut stream: TcpStream, shared: &Shared) {
             .metrics
             .requests_total
             .fetch_add(1, Ordering::Relaxed);
+        // Reserved WebSocket echo endpoint (1.0.7).
+        if shared.config.websocket && request.path == "/ws" && is_websocket_upgrade(&request) {
+            shared.metrics.record(101);
+            handle_websocket(&mut stream, &request, &mut pending, &shared.config);
+            return;
+        }
         let head_only = request.method == "HEAD";
         let keep_alive = request.keep_alive && served + 1 < max_requests;
         let response = dispatch(&request, shared);
@@ -897,7 +937,7 @@ pub fn content_type_for(path: &Path) -> &'static str {
 /// between requests). Errors are ready-to-send responses; the caller
 /// closes the connection after sending one.
 fn read_request(
-    stream: &mut TcpStream,
+    stream: &mut Conn,
     pending: &mut Vec<u8>,
     config: &ServerConfig,
 ) -> Result<Option<Request>, Response> {
@@ -1164,13 +1204,13 @@ fn read_request(
 /// trailers are read and discarded. Total body is capped by
 /// `max_body_bytes`, trailer block by `max_header_bytes`.
 fn read_chunked_body(
-    stream: &mut TcpStream,
+    stream: &mut Conn,
     rest: &mut Vec<u8>,
     config: &ServerConfig,
     path: &str,
 ) -> Result<Vec<u8>, Response> {
     fn fill(
-        stream: &mut TcpStream,
+        stream: &mut Conn,
         rest: &mut Vec<u8>,
         need: usize,
         path: &str,
@@ -1200,7 +1240,7 @@ fn read_chunked_body(
         Ok(())
     }
     fn read_line(
-        stream: &mut TcpStream,
+        stream: &mut Conn,
         rest: &mut Vec<u8>,
         max: usize,
         path: &str,
@@ -1313,7 +1353,7 @@ fn compressible(content_type: &str) -> bool {
 /// caller; HEAD responses carry the headers a GET would (including
 /// the gzipped Content-Length) but no body, and are never chunked.
 fn write_response(
-    stream: &mut TcpStream,
+    stream: &mut Conn,
     resp: &Response,
     head_only: bool,
     keep_alive: bool,
@@ -1605,6 +1645,567 @@ fn format_http_date(secs: u64) -> String {
         "{weekday}, {d:02} {} {year:04} {hh:02}:{mm:02}:{ss:02} GMT",
         MONTHS[(m - 1) as usize]
     )
+}
+
+// ---------- connection abstraction: plain TCP or TLS (1.0.7) ----------
+
+enum Conn {
+    Plain(TcpStream),
+    Tls(Box<TlsStream>),
+}
+
+impl Read for Conn {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Conn::Plain(s) => s.read(buf),
+            Conn::Tls(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for Conn {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Conn::Plain(s) => s.write(buf),
+            Conn::Tls(s) => s.write(buf),
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Conn::Plain(s) => s.flush(),
+            Conn::Tls(s) => s.flush(),
+        }
+    }
+}
+
+impl Conn {
+    fn shutdown(&self, how: std::net::Shutdown) -> std::io::Result<()> {
+        match self {
+            Conn::Plain(s) => s.shutdown(how),
+            Conn::Tls(s) => s.tcp.shutdown(how),
+        }
+    }
+}
+
+// ---------- TLS through the system OpenSSL (1.0.7) ----------
+//
+// No bundled TLS implementation and no external crates: libssl is
+// loaded with dlopen (like FFI/SQLite) and driven through its
+// stable C API (TLS_server_method / SSL_CTX / SSL). Library names
+// tried: libssl.so.3, libssl.so, libssl.dylib,
+// /usr/lib/libssl.dylib, libssl.48.dylib. On platforms without a
+// loadable OpenSSL (e.g. stock Windows), enabling TLS is a clear
+// startup error, never a silent plaintext fallback.
+
+#[cfg(unix)]
+mod ssl {
+    use std::ffi::{c_char, c_int, c_void, CString};
+    use std::sync::OnceLock;
+
+    extern "C" {
+        fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+    const RTLD_NOW: c_int = 2;
+
+    pub struct Api {
+        pub tls_server_method: unsafe extern "C" fn() -> *const c_void,
+        pub ctx_new: unsafe extern "C" fn(*const c_void) -> *mut c_void,
+        pub ctx_use_cert: unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int,
+        pub ctx_use_key: unsafe extern "C" fn(*mut c_void, *const c_char, c_int) -> c_int,
+        pub ctx_check_key: unsafe extern "C" fn(*mut c_void) -> c_int,
+        pub ctx_free: unsafe extern "C" fn(*mut c_void),
+        pub ssl_new: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+        pub ssl_set_fd: unsafe extern "C" fn(*mut c_void, c_int) -> c_int,
+        pub ssl_accept: unsafe extern "C" fn(*mut c_void) -> c_int,
+        pub ssl_read: unsafe extern "C" fn(*mut c_void, *mut c_void, c_int) -> c_int,
+        pub ssl_write: unsafe extern "C" fn(*mut c_void, *const c_void, c_int) -> c_int,
+        pub ssl_shutdown: unsafe extern "C" fn(*mut c_void) -> c_int,
+        pub ssl_free: unsafe extern "C" fn(*mut c_void),
+    }
+
+    #[allow(clippy::missing_transmute_annotations)]
+    pub fn api() -> Option<&'static Api> {
+        static API: OnceLock<Option<Api>> = OnceLock::new();
+        API.get_or_init(|| unsafe {
+            let names = [
+                "libssl.so.3",
+                "libssl.so",
+                "libssl.dylib",
+                "/usr/lib/libssl.dylib",
+                "libssl.48.dylib",
+            ];
+            let mut handle: *mut c_void = std::ptr::null_mut();
+            for name in names {
+                if let Ok(cs) = CString::new(name) {
+                    handle = dlopen(cs.as_ptr(), RTLD_NOW);
+                    if !handle.is_null() {
+                        break;
+                    }
+                }
+            }
+            if handle.is_null() {
+                return None;
+            }
+            macro_rules! sym {
+                ($name:literal) => {{
+                    let cs = CString::new($name).unwrap();
+                    let addr = dlsym(handle, cs.as_ptr());
+                    if addr.is_null() {
+                        return None;
+                    }
+                    std::mem::transmute::<usize, _>(addr as usize)
+                }};
+            }
+            Some(Api {
+                tls_server_method: sym!("TLS_server_method"),
+                ctx_new: sym!("SSL_CTX_new"),
+                ctx_use_cert: sym!("SSL_CTX_use_certificate_chain_file"),
+                ctx_use_key: sym!("SSL_CTX_use_PrivateKey_file"),
+                ctx_check_key: sym!("SSL_CTX_check_private_key"),
+                ctx_free: sym!("SSL_CTX_free"),
+                ssl_new: sym!("SSL_new"),
+                ssl_set_fd: sym!("SSL_set_fd"),
+                ssl_accept: sym!("SSL_accept"),
+                ssl_read: sym!("SSL_read"),
+                ssl_write: sym!("SSL_write"),
+                ssl_shutdown: sym!("SSL_shutdown"),
+                ssl_free: sym!("SSL_free"),
+            })
+        })
+        .as_ref()
+    }
+}
+
+/// TLS acceptor backed by the system OpenSSL. Constructing it
+/// loads libssl and the certificate/key; failures are startup
+/// errors with the file named.
+pub struct TlsAcceptor {
+    #[cfg(unix)]
+    ctx: usize,
+}
+
+#[cfg(unix)]
+impl Drop for TlsAcceptor {
+    fn drop(&mut self) {
+        if let Some(api) = ssl::api() {
+            // SAFETY: ctx came from SSL_CTX_new and is freed once.
+            unsafe { (api.ctx_free)(self.ctx as *mut std::ffi::c_void) };
+        }
+    }
+}
+
+// SAFETY: SSL_CTX is reference-counted and thread-safe for
+// creating SSL objects from multiple threads (OpenSSL docs).
+#[cfg(unix)]
+unsafe impl Send for TlsAcceptor {}
+#[cfg(unix)]
+unsafe impl Sync for TlsAcceptor {}
+
+impl TlsAcceptor {
+    #[cfg(unix)]
+    pub fn new(cert: &Path, key: &Path) -> Result<TlsAcceptor, String> {
+        use std::ffi::CString;
+        let api = ssl::api().ok_or_else(|| {
+            "TLS: system OpenSSL (libssl) not found; install OpenSSL or terminate TLS at a reverse proxy"
+                .to_string()
+        })?;
+        // SAFETY: method pointer is owned by libssl; ctx is checked
+        // for null and freed on every error path below.
+        unsafe {
+            let ctx = (api.ctx_new)((api.tls_server_method)());
+            if ctx.is_null() {
+                return Err("TLS: SSL_CTX_new failed".to_string());
+            }
+            let cert_cs = CString::new(cert.to_string_lossy().as_bytes())
+                .map_err(|_| "TLS: certificate path contains NUL".to_string())?;
+            if (api.ctx_use_cert)(ctx, cert_cs.as_ptr()) != 1 {
+                (api.ctx_free)(ctx);
+                return Err(format!(
+                    "TLS: cannot load certificate chain {}",
+                    cert.display()
+                ));
+            }
+            let key_cs = CString::new(key.to_string_lossy().as_bytes())
+                .map_err(|_| "TLS: key path contains NUL".to_string())?;
+            // SSL_FILETYPE_PEM = 1.
+            if (api.ctx_use_key)(ctx, key_cs.as_ptr(), 1) != 1 {
+                (api.ctx_free)(ctx);
+                return Err(format!("TLS: cannot load private key {}", key.display()));
+            }
+            if (api.ctx_check_key)(ctx) != 1 {
+                (api.ctx_free)(ctx);
+                return Err("TLS: private key does not match certificate".to_string());
+            }
+            Ok(TlsAcceptor { ctx: ctx as usize })
+        }
+    }
+
+    #[cfg(not(unix))]
+    pub fn new(_cert: &Path, _key: &Path) -> Result<TlsAcceptor, String> {
+        Err(
+            "TLS: built-in termination needs a loadable OpenSSL on a Unix-like platform; terminate TLS at a reverse proxy on this platform"
+                .to_string(),
+        )
+    }
+
+    #[cfg(unix)]
+    fn accept(&self, tcp: TcpStream) -> Result<TlsStream, String> {
+        use std::os::unix::io::AsRawFd;
+        let api = ssl::api().ok_or("TLS: libssl unavailable")?;
+        // SAFETY: ctx is live (acceptor outlives connections via
+        // Arc<Shared>); fd is owned by tcp, kept inside TlsStream.
+        unsafe {
+            let ssl = (api.ssl_new)(self.ctx as *mut std::ffi::c_void);
+            if ssl.is_null() {
+                return Err("TLS: SSL_new failed".to_string());
+            }
+            if (api.ssl_set_fd)(ssl, tcp.as_raw_fd()) != 1 {
+                (api.ssl_free)(ssl);
+                return Err("TLS: SSL_set_fd failed".to_string());
+            }
+            if (api.ssl_accept)(ssl) != 1 {
+                (api.ssl_free)(ssl);
+                return Err("TLS: handshake failed".to_string());
+            }
+            Ok(TlsStream {
+                ssl: ssl as usize,
+                tcp,
+            })
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn accept(&self, _tcp: TcpStream) -> Result<TlsStream, String> {
+        Err("TLS: not supported on this platform".to_string())
+    }
+}
+
+pub struct TlsStream {
+    #[cfg(unix)]
+    ssl: usize,
+    tcp: TcpStream,
+}
+
+// SAFETY: an SSL object is used from one connection thread only.
+#[cfg(unix)]
+unsafe impl Send for TlsStream {}
+
+#[cfg(unix)]
+impl Drop for TlsStream {
+    fn drop(&mut self) {
+        if let Some(api) = ssl::api() {
+            // SAFETY: ssl came from SSL_new and is freed once.
+            unsafe {
+                (api.ssl_shutdown)(self.ssl as *mut std::ffi::c_void);
+                (api.ssl_free)(self.ssl as *mut std::ffi::c_void);
+            }
+        }
+    }
+}
+
+impl Read for TlsStream {
+    #[cfg(unix)]
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let api = ssl::api().ok_or_else(|| std::io::Error::other("TLS: libssl unavailable"))?;
+        let want = buf.len().min(i32::MAX as usize) as i32;
+        // SAFETY: ssl is live; buf is writable for `want` bytes.
+        let n = unsafe {
+            (api.ssl_read)(
+                self.ssl as *mut std::ffi::c_void,
+                buf.as_mut_ptr() as *mut std::ffi::c_void,
+                want,
+            )
+        };
+        if n > 0 {
+            Ok(n as usize)
+        } else {
+            // Close-notify, EOF, or error: report EOF so the
+            // keep-alive loop closes the connection cleanly.
+            Ok(0)
+        }
+    }
+    #[cfg(not(unix))]
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("TLS: not supported"))
+    }
+}
+
+impl Write for TlsStream {
+    #[cfg(unix)]
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let api = ssl::api().ok_or_else(|| std::io::Error::other("TLS: libssl unavailable"))?;
+        let want = buf.len().min(i32::MAX as usize) as i32;
+        // SAFETY: ssl is live; buf is readable for `want` bytes.
+        let n = unsafe {
+            (api.ssl_write)(
+                self.ssl as *mut std::ffi::c_void,
+                buf.as_ptr() as *const std::ffi::c_void,
+                want,
+            )
+        };
+        if n > 0 {
+            Ok(n as usize)
+        } else {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "TLS write failed",
+            ))
+        }
+    }
+    #[cfg(not(unix))]
+    fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("TLS: not supported"))
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+// ---------- WebSocket echo endpoint (1.0.7, RFC 6455) ----------
+//
+// Reserved `/ws` endpoint: a valid upgrade request gets a 101
+// handshake, then text/binary messages are echoed back verbatim,
+// ping is answered with pong, close is answered with close.
+// Fragmented messages are reassembled; client frames must be
+// masked (RFC 6455 section 5.3); message size is capped by
+// `max_body_bytes`. This is an echo endpoint for connectivity and
+// agent tooling, not a general pub/sub bus.
+
+fn is_websocket_upgrade(req: &Request) -> bool {
+    req.method == "GET"
+        && req
+            .header("upgrade")
+            .map(|v| v.eq_ignore_ascii_case("websocket"))
+            .unwrap_or(false)
+        && req
+            .header("connection")
+            .map(|v| {
+                v.split(',')
+                    .any(|t| t.trim().eq_ignore_ascii_case("upgrade"))
+            })
+            .unwrap_or(false)
+        && req.header("sec-websocket-key").is_some()
+        && req
+            .header("sec-websocket-version")
+            .map(|v| v.trim() == "13")
+            .unwrap_or(false)
+}
+
+fn sha1(data: &[u8]) -> [u8; 20] {
+    let mut h: [u32; 5] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0];
+    let bit_len = (data.len() as u64) * 8;
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.as_chunks::<64>().0 {
+        let mut w = [0u32; 80];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes(chunk[i * 4..i * 4 + 4].try_into().unwrap());
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e) = (h[0], h[1], h[2], h[3], h[4]);
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | (!b & d), 0x5a827999u32),
+                20..=39 => (b ^ c ^ d, 0x6ed9eba1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8f1bbcdc),
+                _ => (b ^ c ^ d, 0xca62c1d6),
+            };
+            let tmp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = tmp;
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+    }
+    let mut out = [0u8; 20];
+    for (i, v) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&v.to_be_bytes());
+    }
+    out
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let b = [
+            chunk[0] as u32,
+            *chunk.get(1).unwrap_or(&0) as u32,
+            *chunk.get(2).unwrap_or(&0) as u32,
+        ];
+        let n = (b[0] << 16) | (b[1] << 8) | b[2];
+        out.push(TABLE[(n >> 18) as usize & 63] as char);
+        out.push(TABLE[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn ws_accept_key(client_key: &str) -> String {
+    let mut material = client_key.trim().as_bytes().to_vec();
+    material.extend_from_slice(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    base64_encode(&sha1(&material))
+}
+
+fn ws_write_frame(stream: &mut Conn, opcode: u8, payload: &[u8]) -> std::io::Result<()> {
+    let mut header = vec![0x80 | opcode];
+    if payload.len() < 126 {
+        header.push(payload.len() as u8);
+    } else if payload.len() <= 0xffff {
+        header.push(126);
+        header.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    } else {
+        header.push(127);
+        header.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+    }
+    stream.write_all(&header)?;
+    stream.write_all(payload)?;
+    stream.flush()
+}
+
+fn handle_websocket(
+    stream: &mut Conn,
+    req: &Request,
+    pending: &mut Vec<u8>,
+    config: &ServerConfig,
+) {
+    let key = req.header("sec-websocket-key").unwrap_or("");
+    let accept = ws_accept_key(key);
+    let handshake = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nServer: Pmd Web\r\n\r\n"
+    );
+    if stream.write_all(handshake.as_bytes()).is_err() || stream.flush().is_err() {
+        return;
+    }
+    let mut buf: Vec<u8> = std::mem::take(pending);
+    let mut message: Vec<u8> = Vec::new();
+    let mut message_opcode: u8 = 0;
+    let mut chunk = [0u8; 8192];
+    loop {
+        // Parse one frame from buf, reading more as needed.
+        let frame = loop {
+            if buf.len() >= 2 {
+                let fin = buf[0] & 0x80 != 0;
+                let opcode = buf[0] & 0x0f;
+                let masked = buf[1] & 0x80 != 0;
+                let len7 = buf[1] & 0x7f;
+                let mut pos = 2usize;
+                let payload_len: Option<usize> = if len7 < 126 {
+                    Some(len7 as usize)
+                } else if len7 == 126 {
+                    if buf.len() >= pos + 2 {
+                        let v = u16::from_be_bytes([buf[pos], buf[pos + 1]]) as usize;
+                        pos += 2;
+                        Some(v)
+                    } else {
+                        None
+                    }
+                } else if buf.len() >= pos + 8 {
+                    let v = u64::from_be_bytes(buf[pos..pos + 8].try_into().unwrap());
+                    pos += 8;
+                    if v > config.max_body_bytes as u64 {
+                        let _ = ws_write_frame(stream, 0x8, &[0x03, 0xf1]); // 1009
+                        return;
+                    }
+                    Some(v as usize)
+                } else {
+                    None
+                };
+                if let Some(payload_len) = payload_len {
+                    if !masked {
+                        let _ = ws_write_frame(stream, 0x8, &[0x03, 0xea]); // 1002
+                        return;
+                    }
+                    if payload_len > config.max_body_bytes {
+                        let _ = ws_write_frame(stream, 0x8, &[0x03, 0xf1]); // 1009
+                        return;
+                    }
+                    if buf.len() >= pos + 4 + payload_len {
+                        let mask = [buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]];
+                        let mut payload = buf[pos + 4..pos + 4 + payload_len].to_vec();
+                        for (i, b) in payload.iter_mut().enumerate() {
+                            *b ^= mask[i % 4];
+                        }
+                        buf.drain(..pos + 4 + payload_len);
+                        break (fin, opcode, payload);
+                    }
+                }
+            }
+            match stream.read(&mut chunk) {
+                Ok(0) => return,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                Err(_) => return,
+            }
+        };
+        let (fin, opcode, payload) = frame;
+        match opcode {
+            0x8 => {
+                // Close: echo close and finish.
+                let _ = ws_write_frame(stream, 0x8, &payload);
+                return;
+            }
+            0x9 => {
+                if ws_write_frame(stream, 0xa, &payload).is_err() {
+                    return;
+                }
+            }
+            0xa => {} // pong: ignore
+            0x1 | 0x2 => {
+                message_opcode = opcode;
+                message = payload;
+                if fin {
+                    if ws_write_frame(stream, message_opcode, &message).is_err() {
+                        return;
+                    }
+                    message.clear();
+                }
+            }
+            0x0 => {
+                if message.len() + payload.len() > config.max_body_bytes {
+                    let _ = ws_write_frame(stream, 0x8, &[0x03, 0xf1]);
+                    return;
+                }
+                message.extend_from_slice(&payload);
+                if fin {
+                    if ws_write_frame(stream, message_opcode, &message).is_err() {
+                        return;
+                    }
+                    message.clear();
+                }
+            }
+            _ => {
+                let _ = ws_write_frame(stream, 0x8, &[0x03, 0xea]); // 1002
+                return;
+            }
+        }
+    }
 }
 
 #[cfg(test)]

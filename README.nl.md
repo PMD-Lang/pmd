@@ -13,14 +13,14 @@
 **Pmd is een binaire programmeertaal die AI-agenten schrijven, verifiëren en uitvoeren.** Programma's zijn grafen van vaste instructieframes van 16 bytes. Een statische verificator controleert vóór uitvoering de structuur, grenzen, typen, aanroeplimieten en capaciteitsrechten, en de symbolische assemblervorm (`.pds`) houdt programma's leesbaar voor mensen en agenten.
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.6](https://img.shields.io/badge/Version-1.0.6-informational.svg)](./CHANGELOG.md)
-[![Spec: 112 opcodes](https://img.shields.io/badge/Spec-112%20opcodes-success.svg)](./SPEC.md)
+[![Version: 1.0.7](https://img.shields.io/badge/Version-1.0.7-informational.svg)](./CHANGELOG.md)
+[![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
 
 ## Functies
 
-- 112 opcodes, één vast frameformaat (`.pd`, binair formaat versie 1.2), verificatie vóór uitvoering
+- 116 opcodes, één vast frameformaat (`.pd`, binair formaat versie 1.2), verificatie vóór uitvoering
 - Native AOT-compiler met volledige dekking voor Linux x86_64 en AArch64, SIMD-vectorcode
 - Pmd Web: HTTP/1.1-server waarvan de handlers in Pmd zelf worden geschreven
 - AWS Lambda custom runtime, pakketbeheerder, MCP- en LSP-servers, formatter en frame-debugger
@@ -47,9 +47,11 @@
 
 **Pmd 1.0.6 — prestaties voor vector, JSON en kleine arrays:** AVX2-runtime-dispatch (CPUID/OSXSAVE/XCR0) met SSE2-fallback en een gefuseerde binop/binop/cmp/select_zero/reduce_sum-keten (één lus, geen tussen-vectoren; NEON op AArch64) brachten vector native in dezelfde sessie van 220.5 naar 7.8 ms, met 7.5 ms snelste in de 11-talen-tabel. JSON kreeg zero-copy string-slices, chunked stringify, een integer-snelpad en O(1)-opgeslagen diepte in de native runtime, plus Arc-gedeelde waarden en dead-source-move in de interpreter (JSON-interpreter 575.8 → ~290 ms dezelfde sessie). Arrays worden ter plekke gezet als de bron aantoonbaar dood is en kleine niet-ontsnappende arrays gebruiken een 128-byte stack-scratch (arrays native 12.2 → 7.1 ms dezelfde sessie). Losse AVX2 cmp/select_zero worden nog niet apart geëmitteerd. Het `.pd`-binaire formaat versie 1.2, de 112 opcodes en de 16 MCP-tools zijn ongewijzigd.
 
+**Pmd 1.0.7 — Windows/macOS-backends, SQLite, WebSocket en TLS:** `pmd build --target windows-x86_64` maakt een PE32+-consoleprogramma (kernel32-imports: VirtualAlloc, GetStdHandle, WriteFile, ExitProcess) en `--target macos-arm64` een Mach-O-arm64-programma (libSystem `_mmap`/`_write`/`_exit`, ad-hoc handtekening). Beide dekken in 1.0.7 alleen de inline kernset van 59 opcodes; host-operatie-opcodes (strings, JSON, bestanden, FFI, SQLite, `print_str`/`print_f`) worden bij naam geweigerd — nog geen volledige Windows/macOS-pariteit dus; Linux x86_64/AArch64 blijven de volledige 116-opcode-doelen. Vier nieuwe SQLite-opcodes (`sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close`, 0xd3–0xd6, capability `db`) gebruiken de systeem-`libsqlite3` via dlopen in de interpreter en Linux-native binaries; resultaten zijn JSON-arrays van objecten (limiet 100.000 rijen). Pmd Web krijgt een RFC 6455 WebSocket-echo-endpoint op `/ws` (tekst/binaire echo, ping→pong, close-handshake; geen programmeerbare pub/sub-bus) en ingebouwde TLS-terminatie via systeem-OpenSSL (`pmd serve --tls-cert PEM --tls-key PEM`; ontbrekende libssl is een startfout, nooit stille plaintext-fallback). GitHub Actions draait nu een macOS/Windows/Ubuntu-matrix (x86_64 + ARM64) die PE/Mach-O/ELF-uitvoer native uitvoert. Het `.pd`-binaire formaat versie 1.2 blijft ongewijzigd; de ISA groeit naar 116 opcodes en MCP blijft 16 tools.
+
 ## Installatie
 
-Download Pmd 1.0.6 van [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): tarballs voor Linux x86_64 en AArch64 of het Debian-pakket, te verifiëren met `SHA256SUMS`.
+Download Pmd 1.0.7 van [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): tarballs voor Linux x86_64 en AArch64 of het Debian-pakket, te verifiëren met `SHA256SUMS`.
 
 ```sh
 ./install.sh
@@ -59,6 +61,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-De huidige stabiele versie is 1.0.6. De volledige specificatie staat in [SPEC.md](SPEC.md) (Engels); deze pagina is een samenvatting.
+De huidige stabiele versie is 1.0.7. De volledige specificatie staat in [SPEC.md](SPEC.md) (Engels); deze pagina is een samenvatting.
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

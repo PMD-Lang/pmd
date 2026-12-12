@@ -25,7 +25,7 @@ invariants in mind for every change:
 - **Verified means safe to run.** A program that passes `pmd check` must
   not read out of bounds, exceed its call budget, or touch a resource it
   was not granted. New effects need a capability grant, not a side door.
-- **Both native targets.** The AOT compiler covers all 112 opcodes on
+- **Both native targets.** The AOT compiler covers all 116 opcodes on
   Linux x86_64 and AArch64. A change to code generation should keep both
   targets working, or clearly document why one cannot support it yet.
 - **No new dependencies by default.** The toolchain builds with Cargo

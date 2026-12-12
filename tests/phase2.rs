@@ -632,7 +632,7 @@ fn inspect_reports_phase2_metadata() {
 
 #[test]
 fn opcode_table_is_complete_and_unique() {
-    assert_eq!(Op::ALL.len(), 112); // 98 through Phase 6 + 14 in Phase 7
+    assert_eq!(Op::ALL.len(), 116); // 112 through 1.0.6 + 4 SQLite in 1.0.7
     let mut codes: Vec<u8> = Op::ALL.iter().map(|op| op.code()).collect();
     codes.sort_unstable();
     codes.dedup();

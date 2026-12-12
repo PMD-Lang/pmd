@@ -13,14 +13,14 @@
 **Pmd es un lenguaje de programación binario diseñado para que los agentes de IA lo escriban, lo verifiquen y lo ejecuten.** Los programas son grafos de marcos de instrucciones fijos de 16 bytes. Un verificador estático comprueba la estructura, los límites, los tipos, los límites de llamadas y los permisos de capacidad antes de ejecutar, y la forma de ensamblador simbólico (`.pds`) mantiene los programas legibles para humanos y agentes.
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.6](https://img.shields.io/badge/Version-1.0.6-informational.svg)](./CHANGELOG.md)
-[![Spec: 112 opcodes](https://img.shields.io/badge/Spec-112%20opcodes-success.svg)](./SPEC.md)
+[![Version: 1.0.7](https://img.shields.io/badge/Version-1.0.7-informational.svg)](./CHANGELOG.md)
+[![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
 
 ## Características
 
-- 112 opcodes, un único formato de marco fijo (`.pd`, formato binario versión 1.2), verificación antes de ejecutar
+- 116 opcodes, un único formato de marco fijo (`.pd`, formato binario versión 1.2), verificación antes de ejecutar
 - Compilador AOT nativo con cobertura completa para Linux x86_64 y AArch64, generación de código vectorial SIMD
 - Pmd Web: servidor HTTP/1.1 cuyos manejadores se escriben en el propio Pmd
 - Runtime personalizado de AWS Lambda, gestor de paquetes, servidores MCP y LSP, formateador y depurador por marcos
@@ -47,9 +47,11 @@
 
 **Pmd 1.0.6 — rendimiento de vector, JSON y arrays pequeños:** dispatch AVX2 en tiempo de ejecución (CPUID/OSXSAVE/XCR0) con fallback SSE2 y cadena binop/binop/cmp/select_zero/reduce_sum fusionada (un bucle, sin vectores intermedios; NEON en AArch64): vector nativo 220.5 → 7.8 ms en la misma sesión, el más rápido de la tabla de 11 lenguajes con 7.5 ms. JSON recibió slices de cadenas zero-copy, stringify por chunks, ruta rápida de enteros y profundidad almacenada O(1) en el runtime nativo, más valores compartidos con Arc y movimiento de fuente muerta en el intérprete (JSON intérprete 575.8 → ~290 ms misma sesión). Los arrays se modifican en el sitio cuando la fuente está probadamente muerta y los arrays pequeños que no escapan usan un scratch de pila de 128 bytes (arrays nativo 12.2 → 7.1 ms misma sesión). Los cmp/select_zero AVX2 independientes aún no se emiten por separado. El formato binario `.pd` versión 1.2, los 112 opcodes y las 16 herramientas MCP no cambian.
 
+**Pmd 1.0.7 — backends Windows/macOS, SQLite, WebSocket y TLS:** `pmd build --target windows-x86_64` genera un ejecutable de consola PE32+ (imports de kernel32: VirtualAlloc, GetStdHandle, WriteFile, ExitProcess) y `--target macos-arm64` un ejecutable Mach-O arm64 (libSystem `_mmap`/`_write`/`_exit`, firma ad hoc). Ambos cubren en 1.0.7 solo el subconjunto inline de 59 opcodes; los opcodes de operaciones del host (cadenas, JSON, archivos, FFI, SQLite, `print_str`/`print_f`) se rechazan por nombre, así que aún no es paridad completa Windows/macOS: Linux x86_64/AArch64 siguen siendo los destinos completos de 116 opcodes. Cuatro nuevos opcodes SQLite (`sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close`, 0xd3–0xd6, capability `db`) usan la `libsqlite3` del sistema vía dlopen en el intérprete y en binarios nativos Linux; los resultados son arrays JSON de objetos (límite de 100 000 filas). Pmd Web añade un endpoint WebSocket echo RFC 6455 en `/ws` (eco de texto/binario, ping→pong, handshake de cierre; no es un bus pub/sub programable) y terminación TLS integrada mediante OpenSSL del sistema (`pmd serve --tls-cert PEM --tls-key PEM`; sin libssl es error de arranque, nunca un fallback silencioso a texto plano). GitHub Actions ahora ejecuta una matriz macOS/Windows/Ubuntu (x86_64 + ARM64) que ejecuta nativamente las salidas PE/Mach-O/ELF. El formato binario `.pd` versión 1.2 no cambia; la ISA crece a 116 opcodes y MCP sigue con 16 herramientas.
+
 ## Instalación
 
-Descarga Pmd 1.0.6 desde [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): paquetes tar para Linux x86_64 y AArch64 o el paquete Debian, verificables con `SHA256SUMS`.
+Descarga Pmd 1.0.7 desde [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): paquetes tar para Linux x86_64 y AArch64 o el paquete Debian, verificables con `SHA256SUMS`.
 
 ```sh
 ./install.sh
@@ -59,6 +61,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-La versión estable actual es 1.0.6. La especificación completa está en [SPEC.md](SPEC.md) (en inglés); esta página es un resumen.
+La versión estable actual es 1.0.7. La especificación completa está en [SPEC.md](SPEC.md) (en inglés); esta página es un resumen.
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

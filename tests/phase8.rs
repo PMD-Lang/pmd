@@ -467,9 +467,9 @@ fn mcp_resources_and_prompts_over_stdio() {
         let contents = as_arr(get(get(by_id(id), "result"), "contents"));
         get(&contents[0], "text").as_str().unwrap().to_string()
     };
-    assert!(read_text(3.0).contains("112"), "spec mentions opcodes");
+    assert!(read_text(3.0).contains("116"), "spec mentions opcodes");
     let opcodes = read_text(4.0);
-    assert!(opcodes.contains("ffi_call_i64") && opcodes.contains("112 opcodes"));
+    assert!(opcodes.contains("ffi_call_i64") && opcodes.contains("116 opcodes"));
     assert!(read_text(5.0).contains("closure_new"));
     let error = get(by_id(6.0), "error");
     assert_eq!(get(error, "code"), &JsonValue::Num(-32002.0));

@@ -1,8 +1,8 @@
 # Pmd — full reference for AI agents
 
-> Pmd (`.pd`) 1.0.6: a general-purpose programming language designed
-> for software written by AI agents. Fixed 16-byte (128-bit) binary
-> instruction frames in SSA form, 112 opcodes, typed lanes, declared
+> Pmd (`.pd`) 1.0.7: a general-purpose programming language designed
+> for AI agents to write software in. Fixed 16-byte (128-bit) binary
+> instruction frames in SSA form, 116 opcodes, typed lanes, declared
 > capabilities, bounded recursion, single-pass static verification,
 > an interpreter, and zero-LLVM AOT compilation to standalone static
 > Linux executables (x86_64 + AArch64). The symbolic text form is
@@ -160,7 +160,7 @@ builds the argument list.
   char*. Max 4 arguments. Only run FFI programs you trust as native
   code.
 
-## Opcode table (112 opcodes)
+## Opcode table (116 opcodes)
 
 Byte code, assembler name, and required capability where one applies.
 Operand lanes follow the name pattern (`_f` f64, `_i` i64, `_str`
@@ -281,6 +281,10 @@ Aliases: `cmp_gt`/`cmp_lt`/`cmp_eq` mean the `_f` forms.
 0xd0 result_try
 0xd1 ffi_call_i64 (requires cap ffi)
 0xd2 ffi_call_str (requires cap ffi)
+0xd3 sqlite_open (requires cap db)
+0xd4 sqlite_exec (requires cap db)
+0xd5 sqlite_query (requires cap db)
+0xd6 sqlite_close (requires cap db)
 ```
 
 ## CLI
@@ -291,10 +295,12 @@ pmd new --web <dir>           # Pmd Web: src/main.pds + public/ + pmd.toml
 pmd new --lambda <dir>        # Lambda: bootstrap + src/handler.pds + ...
 pmd check <file.pds|.pd>      # assemble + statically verify
 pmd run <file.pds|.pd>        # verify and run (interpreter)
-pmd build <file> [-o out] [--target pd|x86_64|aarch64]
-                              # .pd bytecode (default) or native Linux ELF
+pmd build <file> [-o out] [--target pd|x86_64|aarch64|windows-x86_64|macos-arm64]
+                              # .pd bytecode, native Linux ELF (116 opcodes),
+                              # or Windows PE / macOS Mach-O core subset (59)
 pmd serve [dir|.pds] [--port N] [--host IP] [--docroot DIR]
         [--no-gzip] [--chunked-response]
+        [--tls-cert PEM --tls-key PEM]
                               # HTTP server, default 127.0.0.1:8080
 pmd dev [dir] [...]           # alias for pmd serve
 pmd inspect <file>            # header summary + function table

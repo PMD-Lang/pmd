@@ -16,7 +16,7 @@ const VERSION: &str = concat!(
 
 fn usage() -> ! {
     eprintln!(
-        "{VERSION}\n\nUsage:\n  pmd new <dir>            create a new Pmd project\n  pmd new --web <dir>      create a Pmd Web project (handler + static site)\n  pmd serve [dir|.pds] [--port N] [--host IP] [--docroot DIR] [--no-gzip] [--chunked-response]\n                             run the HTTP server (default: current dir,\n                             127.0.0.1:8080; --host 0.0.0.0 exposes it)\n  pmd dev [dir] [...]      alias for pmd serve\n  pmd check <file.pds|.pd> verify a program\n  pmd build <file.pds|.pd> [-o out] [--target pd|x86_64|aarch64]\n                             build .pd bytecode (default) or a native\n                             Linux executable (x86_64 / aarch64)\n  pmd run <file.pds|.pd>   verify and run\n  pmd inspect <file>       show header summary\n  pmd decompile <file.pd>  print symbolic listing\n  pmd install [dir] [--locked]\n                             resolve path/git/registry dependencies,\n                             fetch into .pmd/packages, write pmd.lock\n                             (--locked verifies checksums, no refresh)\n  pmd publish [dir] --registry <dir>\n                             publish this package version into a\n                             registry directory (immutable versions)\n  pmd fmt [file...] [--check]  format .pds source\n  pmd repair <file.pds> [--json] [--max-rounds N] [--write] [--out FILE]
+        "{VERSION}\n\nUsage:\n  pmd new <dir>            create a new Pmd project\n  pmd new --web <dir>      create a Pmd Web project (handler + static site)\n  pmd serve [dir|.pds] [--port N] [--host IP] [--docroot DIR] [--no-gzip] [--chunked-response] [--tls-cert PEM --tls-key PEM]\n                             run the HTTP server (default: current dir,\n                             127.0.0.1:8080; --host 0.0.0.0 exposes it)\n  pmd dev [dir] [...]      alias for pmd serve\n  pmd check <file.pds|.pd> verify a program\n  pmd build <file.pds|.pd> [-o out]  [--target pd|x86_64|aarch64|windows-x86_64|macos-arm64]\n                             build .pd bytecode (default) or a native\n                             executable (Linux x86_64/aarch64 full;\n                             Windows/macOS core subset)\n  pmd run <file.pds|.pd>   verify and run\n  pmd inspect <file>       show header summary\n  pmd decompile <file.pd>  print symbolic listing\n  pmd install [dir] [--locked]\n                             resolve path/git/registry dependencies,\n                             fetch into .pmd/packages, write pmd.lock\n                             (--locked verifies checksums, no refresh)\n  pmd publish [dir] --registry <dir>\n                             publish this package version into a\n                             registry directory (immutable versions)\n  pmd fmt [file...] [--check]  format .pds source\n  pmd repair <file.pds> [--json] [--max-rounds N] [--write] [--out FILE]
                              repair loop for agents: structured
                              diagnostic + machine-readable patches;
                              safe fixes (missing capability, opcode /
@@ -182,7 +182,7 @@ fn main() {
                 Ok(())
             }
             "build" => {
-                // pmd build <file> [-o out] [--target pd|x86_64|aarch64]
+                // pmd build <file> [-o out]  [--target pd|x86_64|aarch64|windows-x86_64|macos-arm64]
                 let mut input: Option<PathBuf> = None;
                 let mut out: Option<PathBuf> = None;
                 let mut target = "pd".to_string();
@@ -196,7 +196,7 @@ fn main() {
                         i += 1;
                         target = args
                             .get(i)
-                            .ok_or("--target needs a value (pd, x86_64, or aarch64)")?
+                            .ok_or("--target needs a value (pd, x86_64, aarch64, windows-x86_64, or macos-arm64)")?
                             .clone();
                     } else if let Some(v) = a.strip_prefix("--target=") {
                         target = v.to_string();
@@ -210,7 +210,7 @@ fn main() {
                     i += 1;
                 }
                 let path = input.ok_or(
-                    "usage: pmd build <file.pds|.pd> [-o out] [--target pd|x86_64|aarch64]",
+                    "usage: pmd build <file.pds|.pd> [-o out]  [--target pd|x86_64|aarch64|windows-x86_64|macos-arm64]",
                 )?;
                 let mut prog = load(&path)?;
                 verify_and_stamp(&mut prog)?;
@@ -226,13 +226,17 @@ fn main() {
                     );
                 } else {
                     let aot = AotTarget::parse(&target).ok_or_else(|| {
-                        format!("unknown target {target:?}: use pd, x86_64, or aarch64")
+                        format!("unknown target {target:?}: use pd, x86_64, aarch64, windows-x86_64, or macos-arm64")
                     })?;
                     let out = out.unwrap_or_else(|| {
                         let stem = path.file_stem().unwrap_or_default();
+                        let mut name = stem.to_os_string();
+                        if aot == pmd::aot::AotTarget::WindowsX86_64 {
+                            name.push(".exe");
+                        }
                         match path.parent() {
-                            Some(dir) if !dir.as_os_str().is_empty() => dir.join(stem),
-                            _ => PathBuf::from(stem),
+                            Some(dir) if !dir.as_os_str().is_empty() => dir.join(name),
+                            _ => PathBuf::from(name),
                         }
                     });
                     let bytes = compile_aot(&prog, aot)?;
@@ -326,6 +330,8 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
     let mut docroot_flag: Option<PathBuf> = None;
     let mut gzip = true;
     let mut chunked_response = false;
+    let mut tls_cert: Option<PathBuf> = None;
+    let mut tls_key: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
@@ -352,6 +358,14 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
             gzip = false;
         } else if a == "--chunked-response" {
             chunked_response = true;
+        } else if a == "--tls-cert" {
+            tls_cert = Some(PathBuf::from(take_value(&mut i, "--tls-cert")?));
+        } else if let Some(v) = a.strip_prefix("--tls-cert=") {
+            tls_cert = Some(PathBuf::from(v));
+        } else if a == "--tls-key" {
+            tls_key = Some(PathBuf::from(take_value(&mut i, "--tls-key")?));
+        } else if let Some(v) = a.strip_prefix("--tls-key=") {
+            tls_key = Some(PathBuf::from(v));
         } else if a.starts_with('-') {
             return Err(format!("unknown serve option {a}"));
         } else if target.is_none() {
@@ -408,11 +422,18 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         log: true,
         gzip,
         chunked_response,
+        tls_cert: tls_cert.clone(),
+        tls_key: tls_key.clone(),
         ..ServerConfig::default()
     };
     let server = HttpServer::bind(config, program)?;
     let addr = server.local_addr();
-    println!("Pmd Web listening on http://{addr}/");
+    let scheme = if tls_cert.is_some() { "https" } else { "http" };
+    println!("Pmd Web listening on {scheme}://{addr}/");
+    if tls_cert.is_some() {
+        println!("  TLS: system OpenSSL termination");
+    }
+    println!("  websocket: /ws (echo)");
     println!("  docroot: {}", docroot.display());
     match &entry {
         Some(path) => println!(

@@ -1,7 +1,7 @@
 # AWS Activate Founders — Bản thảo hồ sơ cho Pmd
 
 > Nội dung hồ sơ nháp cho chương trình AWS Activate Founders, soạn cho
-> Pmd 1.0.6. Hãy điền các trường trong ngoặc vuông trước khi nộp.
+> Pmd 1.0.7. Hãy điền các trường trong ngoặc vuông trước khi nộp.
 > **Pmd không phải là đối tác của AWS** và chưa có bất kỳ quan hệ đối tác,
 > chứng thực hay credit nào từ AWS; tài liệu này chỉ là bản thảo hồ sơ.
 > Tài liệu không khẳng định khách hàng, doanh thu hay traction không có thật.
@@ -17,7 +17,7 @@
 | Email liên hệ | thuong@pmdlang.com |
 | Website | https://pmdlang.com |
 | Mã nguồn | https://github.com/PMD-Lang/pmd |
-| Phiên bản hiện tại | 1.0.6 |
+| Phiên bản hiện tại | 1.0.7 |
 | Pháp nhân / ngày thành lập | [điền trước khi nộp] |
 | Quốc gia | Việt Nam |
 | Tài khoản AWS | [điền trước khi nộp — Activate Founders yêu cầu tài khoản AWS gói Paid Tier] |
@@ -26,7 +26,7 @@
 
 Pmd là ngôn ngữ lập trình mã nguồn mở (MIT) được thiết kế để AI agent viết,
 kiểm chứng và chạy. Chương trình là đồ thị các khung lệnh cố định 16 byte
-(128 bit) — 112 opcode trong một mã hóa chuẩn duy nhất, nên không có mơ hồ
+(128 bit) — 116 opcode trong một mã hóa chuẩn duy nhất, nên không có mơ hồ
 phân tích cú pháp giữa agent và công cụ. Bộ kiểm chứng tĩnh (verifier) kiểm
 tra cấu trúc, giới hạn, kiểu, giới hạn lời gọi và quyền truy cập (file,
 mạng, FFI, console) trước khi bất cứ thứ gì được thực thi, vì vậy chương
@@ -49,8 +49,8 @@ Pmd đã hướng trực tiếp tới các workload trên AWS:
   viết bằng Pmd nhận event dạng JSON. Handler do agent sinh và đã kiểm chứng
   tĩnh rất hợp với các hàm Lambda ngắn hạn, quyền tối thiểu.
 - **Graviton / AArch64** — trình biên dịch AOT sinh file thực thi Linux
-  AArch64 native và bản phát hành 1.0.6 có tarball aarch64
-  (`pmd-1.0.6-linux-aarch64.tar.gz`), nên chương trình Pmd và chính toolchain
+  AArch64 native và bản phát hành 1.0.7 có tarball aarch64
+  (`pmd-1.0.7-linux-aarch64.tar.gz`), nên chương trình Pmd và chính toolchain
   chạy native trên EC2 Graviton và Lambda (arm64) mà không cần giả lập.
 - **Web server** — Pmd Web là HTTP/1.1 server tích hợp (`pmd serve`) với
   handler viết bằng Pmd, phục vụ file tĩnh, cùng endpoint `/health` và
@@ -82,7 +82,7 @@ không dùng cho chi phí kinh doanh chung. Thứ tự ưu tiên dự kiến:
 ## Giai đoạn và traction (nói thẳng)
 
 Pmd là dự án mã nguồn mở giai đoạn đầu, do founder trực tiếp dẫn dắt. Phiên
-bản 1.0.6 đã phát hành với website công khai (pmdlang.com), repo GitHub công
+bản 1.0.7 đã phát hành với website công khai (pmdlang.com), repo GitHub công
 khai (PMD-Lang/pmd), tài liệu 12 ngôn ngữ và gói Linux tải về cho x86_64 và
 AArch64. Dự án **chưa** có khách hàng trả phí, doanh thu hay số liệu áp dụng
 đáng kể, và hồ sơ này không khẳng định điều đó. Mục tiêu ngắn hạn là thu hút
@@ -101,5 +101,5 @@ khai.
 
 - Website: https://pmdlang.com
 - GitHub: https://github.com/PMD-Lang/pmd
-- Bản phát hành (v1.0.6): https://github.com/PMD-Lang/pmd/releases/tag/v1.0.6
+- Bản phát hành (v1.0.7): https://github.com/PMD-Lang/pmd/releases/tag/v1.0.7
 - Liên hệ: Pham Van Thuong <thuong@pmdlang.com>

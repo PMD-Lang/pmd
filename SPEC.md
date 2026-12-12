@@ -199,8 +199,16 @@ Calls build an argument list with `arg` (first argument) and `arg_push`
   `file_write_str` (create/truncate) and `file_append_str` need
   `fs_write` and return the number of bytes written. Reads are capped
   at 16 MiB and must be valid UTF-8.
+- **SQLite** (1.0.7, `db` capability): `sqlite_open path` returns an
+  opaque i64 handle (never a raw pointer), `sqlite_exec handle sql`
+  returns the changed-row count, `sqlite_query handle sql` returns
+  rows as a JSON array of objects (NULL -> null, INTEGER/FLOAT ->
+  number, TEXT -> string, BLOB -> `blob:<hex>`; at most 100,000
+  rows), and `sqlite_close handle` returns true. The system
+  `libsqlite3` is loaded with `dlopen` (no bundled copy); a missing
+  library is a deterministic named error. See `examples/sqlite.pds`.
 
-## 6. Opcodes (112 total)
+## 6. Opcodes (116 total)
 
 Phase 1 (29): `const_f64` 0x01, `const_i64` 0x02, `load_arena` 0x03,
 `add_f`/`sub_f`/`mul_f`/`div_f` 0x10–0x13, `neg_f` 0x14,
@@ -257,6 +265,11 @@ Phase 7 closures/globals/result/FFI (14): `closure_new` 0xc5
 `ffi_call_i64` 0xd1, `ffi_call_str` 0xd2 (immediate = string-pool
 index of the `library\0symbol\0ret:args` spec, src_a = argument
 list or -1).
+
+1.0.7 SQLite (4): `sqlite_open` 0xd3 (src_a = path str, returns i64
+handle), `sqlite_exec` 0xd4 (handle, sql str -> i64 changed rows),
+`sqlite_query` 0xd5 (handle, sql str -> str JSON rows),
+`sqlite_close` 0xd6 (handle -> bool). All need the `db` capability.
 
 Three-operand ops (`select`, `str_slice`, `bytes_slice`,
 `array_i64_set`, `array_f64_set`, `json_set`) store the third operand's
@@ -322,6 +335,8 @@ pmd build examples/hello.pds -o hello.pd            # .pd bytecode (default)
 pmd build examples/hello.pds --target pd -o hello.pd
 pmd build examples/hello.pds --target x86_64 -o hello
 pmd build examples/hello.pds --target aarch64 -o hello_arm
+pmd build examples/functions.pds --target windows-x86_64 -o functions.exe
+pmd build examples/functions.pds --target macos-arm64 -o functions_macos
 ./hello
 ```
 
@@ -336,15 +351,36 @@ runtime also uses `read`, `close`, `openat`, `newfstatat`,
 `DT_NEEDED libc.so.6`, and `GLOB_DAT` relocations filling GOT slots
 for `dlopen`/`dlsym`/`dlerror` in the data page; the embedded runtime
 then performs the actual `dlopen`/`dlsym`/call. An FFI binary
-therefore needs the target's dynamic linker and libc at run time. Aliases `amd64` /
-`arm64` are accepted for the target names. Without `-o`, the native
-output name is the input file stem.
+therefore needs the target's dynamic linker and libc at run time.
+Programs using `sqlite_*` are dynamic ELFs for the same reason (the
+runtime `dlopen`s the system `libsqlite3`). Aliases `amd64` /
+`arm64` / `linux-x86_64` / `linux-aarch64` are accepted for the
+Linux target names. Without `-o`, the native output name is the
+input file stem (plus `.exe` for Windows).
 
-### Full coverage (112 of 112 opcodes, both targets)
+**Windows/macOS core subset (1.0.7)**: `--target windows-x86_64`
+emits a PE32+ console executable (kernel32 imports `VirtualAlloc`,
+`GetStdHandle`, `WriteFile`, `ExitProcess`; fixed image base, NX on,
+no ASLR relocations) and `--target macos-arm64` emits a Mach-O
+arm64 executable (PIE, libSystem `_mmap`/`_write`/`_exit` bound
+through `__got`, ad-hoc linker-signed code signature as Apple
+Silicon requires). Both cover the 59 inline-codegen opcodes except
+`print_f` (numeric/vector/array/function/closure/global/result
+code, `print_i`/`print_bool`). Host-operation opcodes
+(strings/JSON/file/time/random/FFI/SQLite/`print_str`/`print_f`)
+are rejected at build time by name: a Windows/macOS port of the
+embedded runtime does not exist yet, and emitting a binary that
+would fail at runtime would be worse than a clear error. The
+GitHub Actions matrix (`.github/workflows/ci.yml`) executes these
+backends natively on `windows-2025` and `macos-15` runners, plus
+Linux x86_64 and Linux ARM64 legs.
 
-Phase 6 completed the compiler and Phase 7 kept coverage complete
-for its 14 new opcodes: every opcode compiles on both
-x86_64 and AArch64, in every lane, including function signatures
+### Full coverage (116 of 116 opcodes, both Linux targets)
+
+Phase 6 completed the compiler, Phase 7 kept coverage complete
+for its 14 new opcodes, and 1.0.7 added the 4 SQLite opcodes:
+every opcode compiles on both Linux x86_64 and AArch64, in every
+lane, including function signatures
 with `str`/`bytes`/`json` parameters and returns. Two code paths:
 
 - **Inline code generation (60 opcodes)**: constants
@@ -366,7 +402,7 @@ with `str`/`bytes`/`json` parameters and returns. Two code paths:
   including scalar broadcast in vector arithmetic. `select` copies
   the full 16-byte slot, so it also selects `str`/`bytes`/`json`
   values.
-- **Embedded native runtime (52 opcodes)**: `const_str`,
+- **Embedded native runtime (56 opcodes)**: `const_str`,
   `const_bytes`, all string/bytes operations (`str_len`,
   `bytes_len`, `str_concat`, `bytes_concat`, `str_eq`, `str_cmp`,
   `bytes_eq`, `str_to_bytes`, `bytes_to_str`, `i64_to_str`,
@@ -380,8 +416,9 @@ with `str`/`bytes`/`json` parameters and returns. Two code paths:
   `random_seed`, `random_next_i64`, `random_range`, `random_f64`,
   `file_read_str`, `file_write_str`, `file_append_str`,
   `file_exists`), the Phase 4 routing helpers
-  (`str_starts_with`, `str_ends_with`, `str_index_of`), and FFI
-  (`ffi_call_i64`, `ffi_call_str`). `print_f`
+  (`str_starts_with`, `str_ends_with`, `str_index_of`), FFI
+  (`ffi_call_i64`, `ffi_call_str`), and SQLite (`sqlite_open`,
+  `sqlite_exec`, `sqlite_query`, `sqlite_close`). `print_f`
   also goes through the runtime (internal code, not a language
   opcode) for exact f64 formatting.
 
@@ -418,7 +455,7 @@ constant pool in the code segment, slices point into their input.
 
 ### Native runtime semantics
 
-Semantics match the interpreter for all 112 opcodes: each SSA frame
+Semantics match the interpreter for all 116 opcodes: each SSA frame
 has a 16-byte slot plus a validity byte, so reading a value skipped
 by a jump is a deterministic runtime error; call depth, call budget,
 and the 100M step limit are enforced; checked i64 arithmetic,
@@ -440,7 +477,7 @@ matching the interpreter digit for digit.
 Verification: `tests/phase6.rs` runs group programs that
 collectively exercise the Phase 6 opcodes and `tests/phase7.rs` a
 program exercising all 14 Phase 7 opcodes (both asserted against
-`Op::ALL`, 112 total)
+`Op::ALL`, 116 total)
 plus every example, compiled for both targets, executed natively —
 x86_64 directly, AArch64 under qemu-aarch64 when available
 (`PMD_QEMU_AARCH64` overrides the binary) — with stdout compared
@@ -456,7 +493,7 @@ x86_64 vector `cmp_eq_f` clobbered its input pointer.
 ### Measured performance (2026-12-12)
 
 Best of 5 runs including process start, release build (Pmd
-1.0.6), AMD EPYC 9D64 (4 vCPU) in this environment;
+1.0.7), AMD EPYC 9D64 (4 vCPU) in this environment;
 `benchmarks/bench.py` reproduces it and `benchmarks/RESULTS.md`
 records the full 11-language tables (Pmd, Rust, Go, C, C++, Java,
 Zig, Node, Deno, Bun, Python), HTTP against Go `net/http`, the
@@ -594,11 +631,19 @@ stalled request), at most 128 concurrent connections (excess
 never blocks others. Conflicting/duplicate `Content-Length` is
 `400`.
 
-**TLS**: not built in — adding a TLS stack would mean a large
-external dependency in a dependency-free toolchain. Terminate TLS
-at a reverse proxy on the same host (Nginx/Caddy/LiteSpeed samples
-in `examples/tls-proxy/`) and keep `pmd serve` on loopback.
-Not in this phase: HTTP/2 (the proxy can offer it), WebSockets,
+**TLS** (1.0.7): `pmd serve --tls-cert cert.pem --tls-key key.pem`
+terminates TLS through the system OpenSSL library, loaded with
+`dlopen` like FFI/SQLite — no bundled TLS stack and no external
+crates. A missing libssl or unreadable cert/key is a startup
+error, never a silent plaintext fallback. Reverse-proxy
+termination (Nginx/Caddy/LiteSpeed samples in
+`examples/tls-proxy/`) remains supported and is still the way to
+get HTTP/2. **WebSocket** (1.0.7): the reserved `/ws` endpoint
+answers RFC 6455 upgrades and echoes text/binary messages
+(fragmentation reassembled, ping -> pong, close -> close, client
+frames must be masked, message cap = `max_body_bytes`); it is an
+echo endpoint, not a pub/sub bus.
+Not in this phase: HTTP/2 (the proxy can offer it),
 range requests, directory listings, binary request/response bodies
 for the handler, and AOT-compiled web serving — **the web server
 runs on the interpreter/host runtime** (handler programs themselves
@@ -612,6 +657,7 @@ pmd new --web myapp        # scaffold (also: pmd new myapp --web)
 pmd serve myapp            # 127.0.0.1:8080 by default (loopback only)
 pmd serve myapp --port 3000 --host 0.0.0.0 --docroot public
 pmd serve myapp --no-gzip --chunked-response
+pmd serve myapp --tls-cert cert.pem --tls-key key.pem   # https + wss /ws
 pmd dev myapp              # alias for pmd serve
 pmd serve src/main.pds     # serve a handler file directly
 ```
@@ -718,7 +764,7 @@ reads arbitrary files from disk:
 - `pmd://spec` — this specification (SPEC.md, embedded).
 - `pmd://readme` — README.md (English + Vietnamese, embedded).
 - `pmd://opcodes` — the opcode table generated from the toolchain
-  (byte code, name, required capability for all 112 opcodes).
+  (byte code, name, required capability for all 116 opcodes).
 - `pmd://llms` / `pmd://llms-full` — the agent-facing summaries
   (llms.txt / llms-full.txt at the repository root, embedded).
 - `pmd://agents` — AGENTS.md: how to write correct `.pds`, common
@@ -870,7 +916,7 @@ resolve against the nearest `pmd.toml`), `textDocument/formatting`
 Phase 8 adds, over the same document tracking:
 
 - `textDocument/completion` — keywords, capability names, type
-  lanes, all 112 opcodes (detail: byte code, short doc, required
+  lanes, all 116 opcodes (detail: byte code, short doc, required
   capability), functions/globals/constants/labels/`%slots` defined in
   the document, and functions from `use`d packages (detail names the
   package). Package info is resolved through the project manifest
@@ -1176,8 +1222,8 @@ should have happened, and it does not re-check the outside world.
 Phase 9 adds SIMD vector codegen, a huge-page AOT heap, release
 packaging, CI, and 12-language summary docs on top of the Phase 8
 ecosystem around the Phase 7 language core:
-binary format version 1.2, 112 opcodes (no new opcodes in Phase 8, so AOT coverage
-stays **all 112 opcodes on x86_64 and AArch64** — 60 inline + 52 via
+binary format version 1.2, 116 opcodes (no new opcodes in Phase 8, so AOT coverage
+stays **all 116 opcodes on x86_64 and AArch64** — 60 inline + 52 via
 an embedded native runtime; static ELFs, dynamic only for FFI
 programs), closures with captures, module globals/constants,
 `result_i64` with `result_try`, capability-gated C-ABI FFI, Pmd Web
@@ -1196,12 +1242,15 @@ array peek, AOT validity-check elision on both backends,
 stack-allocated argument lists, direct HTTP handler call on the
 connection thread, `rep movsb` array copy-on-write, vector loop
 unroll; 11-language benchmarks in `benchmarks/RESULTS.md`), and
-the 1.0.6 performance work (AVX2 runtime dispatch with SSE2
+the 1.0.7 performance work (AVX2 runtime dispatch with SSE2
 fallback, fused vector chains, JSON zero-copy/chunked fast paths
 with O(1) stored depth, in-place array set for provably dead
 sources, small-array stack scratch, Arc-shared interpreter
-array/JSON values). Toolchain
-version 1.0.6; no external crates (git dependencies use the system git CLI;
+array/JSON values), and the 1.0.7 platform work (Windows PE and
+macOS Mach-O core-subset backends, SQLite stdlib opcodes,
+WebSocket echo endpoint, TLS via system OpenSSL, GitHub Actions
+macOS/Windows/Ubuntu matrix). Toolchain
+version 1.0.7; no external crates (git dependencies use the system git CLI;
 the embedded runtime blobs are built from `runtime/pmd_rt.rs` with
 rustc and committed; building Pmd itself needs only cargo).
 

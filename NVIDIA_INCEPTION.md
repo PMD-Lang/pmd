@@ -1,7 +1,7 @@
 # NVIDIA Inception — Application Draft for Pmd
 
 > Draft application content for the NVIDIA Inception program, prepared for
-> Pmd 1.0.6. Fill in the bracketed fields before submitting.
+> Pmd 1.0.7. Fill in the bracketed fields before submitting.
 > **Pmd does not support GPUs today** — GPU execution is a future roadmap
 > item, stated as such below. This draft claims no customers, revenue, or
 > traction that does not exist, and no existing NVIDIA partnership.
@@ -17,7 +17,7 @@
 | Contact email | thuong@pmdlang.com |
 | Website | https://pmdlang.com |
 | Source code | https://github.com/PMD-Lang/pmd |
-| Current version | 1.0.6 |
+| Current version | 1.0.7 |
 | Legal entity / founding date | [to fill in before submitting] |
 | Country | Vietnam |
 | Stage | Early-stage, founder-led open-source project (MIT) |
@@ -26,7 +26,7 @@
 
 Pmd is AI agent infrastructure: a programming language designed for AI agents
 to write, verify, and run, rather than for humans to type. Programs are
-graphs of fixed 16-byte (128-bit) instruction frames — 112 opcodes in one
+graphs of fixed 16-byte (128-bit) instruction frames — 116 opcodes in one
 canonical encoding with no parsing ambiguity. Before anything executes, a
 static verifier proves structure, bounds, types, call limits, and capability
 grants (file, network, FFI, console), so agent-generated code carries its own
@@ -56,7 +56,7 @@ unit we intend to lower to GPU kernels.
 
 ## GPU roadmap (future work — not supported yet)
 
-To be explicit: **Pmd 1.0.6 has no GPU support.** There is no CUDA backend,
+To be explicit: **Pmd 1.0.7 has no GPU support.** There is no CUDA backend,
 no GPU kernel codegen, and no NVIDIA library integration in the current
 release. The roadmap items we would pursue with Inception's support are:
 
@@ -76,7 +76,7 @@ release. The roadmap items we would pursue with Inception's support are:
 
 ## Stage and traction (stated honestly)
 
-Pmd is early-stage and founder-led. Version 1.0.6 is released with a public
+Pmd is early-stage and founder-led. Version 1.0.7 is released with a public
 website (pmdlang.com), a public GitHub repository (PMD-Lang/pmd), 12-language
 documentation, and Linux packages for x86_64 and AArch64. The project does
 **not** yet claim paying customers, revenue, GPU support, or significant
@@ -93,5 +93,5 @@ verified agent workloads on NVIDIA hardware.
 
 - Website: https://pmdlang.com
 - GitHub: https://github.com/PMD-Lang/pmd
-- Releases (v1.0.6): https://github.com/PMD-Lang/pmd/releases/tag/v1.0.6
+- Releases (v1.0.7): https://github.com/PMD-Lang/pmd/releases/tag/v1.0.7
 - Contact: Pham Van Thuong <thuong@pmdlang.com>

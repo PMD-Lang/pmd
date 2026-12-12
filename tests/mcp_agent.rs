@@ -387,7 +387,7 @@ fn mcp_llms_agents_and_agent_example_resources() {
     };
     let llms = read(1, "pmd://llms");
     assert!(
-        llms.contains("Pmd") && llms.contains("112 opcodes"),
+        llms.contains("Pmd") && llms.contains("116 opcodes"),
         "{llms:.200}"
     );
     assert!(llms.contains(pmd::VERSION), "llms.txt records the release");

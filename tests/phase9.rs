@@ -152,7 +152,7 @@ fn simd_vector_lengths_match_interpreter() {
         // x86_64: execute natively on x86_64 hosts.
         let bytes = compile_aot(&prog, AotTarget::X86_64).expect("compile x86_64");
         assert!(!bytes.is_empty());
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         {
             let path = dir.join(format!("vec_{len}"));
             std::fs::write(&path, &bytes).expect("write native");
@@ -212,7 +212,7 @@ fn simd_assert_finite_rejects_inf() {
     assert!(run(&prog).is_err(), "interpreter must reject inf");
     let dir = temp_dir("finite");
     let bytes = compile_aot(&prog, AotTarget::X86_64).expect("compile x86_64");
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
         let path = dir.join("finite_native");
         std::fs::write(&path, &bytes).expect("write native");

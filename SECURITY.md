@@ -9,8 +9,8 @@ want to hear about it privately first.
 
 | Version | Supported |
 | --- | --- |
-| 1.0.6 | Yes |
-| Older than 1.0.6 | No |
+| 1.0.7 | Yes |
+| Older than 1.0.7 | No |
 
 Security fixes are released as new versions of the `pmd` binary. Please
 upgrade to the latest release from

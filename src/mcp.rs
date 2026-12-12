@@ -586,15 +586,28 @@ fn median_ms(samples_ms: &[f64]) -> f64 {
 
 /// The AOT target matching the host this server runs on, if any.
 fn host_aot_target() -> Option<AotTarget> {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
         Some(AotTarget::X86_64)
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     {
         Some(AotTarget::AArch64)
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        Some(AotTarget::WindowsX86_64)
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        Some(AotTarget::MacosArm64)
+    }
+    #[cfg(not(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )))]
     {
         None
     }
@@ -1575,7 +1588,7 @@ const RESOURCES: &[Resource] = &[
     Resource {
         uri: "pmd://llms-full",
         name: "Pmd llms-full.txt",
-        description: "Full agent-facing reference (llms-full.txt): mental model, layout rules, all 112 opcodes with capabilities, CLI, MCP, web/Lambda contracts, runnable examples.",
+        description: "Full agent-facing reference (llms-full.txt): mental model, layout rules, all 116 opcodes with capabilities, CLI, MCP, web/Lambda contracts, runnable examples.",
         mime: "text/plain",
         text: include_str!("../llms-full.txt"),
     },

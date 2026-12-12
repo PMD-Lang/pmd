@@ -1,7 +1,7 @@
 # AGENTS.md — writing Pmd as an AI agent
 
-Pmd 1.0.6 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
-language designed for agent-written software. This file is the short
+Pmd 1.0.7 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
+language designed for AI agents to write software in. This file is the short
 operating manual for writing correct `.pds` programs. The full
 reference is `llms-full.txt`; the specification is `SPEC.md`; runnable
 examples are in `examples/agent/` and `examples/`.
@@ -28,7 +28,7 @@ tools" below). To hand a third party evidence about a program, use
 2. **Declare capabilities first.** Decide the effects up front:
    printing → `stdio`, reading files → `fs_read`, writing →
    `fs_write`, web handler → `net`, clock → `clock`, random →
-   `random`, native calls → `ffi`. Least privilege: declare only what
+   `random`, native calls → `ffi`, SQLite → `db`. Least privilege: declare only what
    the program uses.
 3. **Write flat SSA.** One `%name = opcode operands` per line, fresh
    name per value, operands defined by earlier lines of the same
@@ -45,7 +45,10 @@ tools" below). To hand a third party evidence about a program, use
    comments and string literals.
 7. **Build when shipping.** `pmd build file.pds -o file.pd` for
    bytecode, or `--target x86_64` / `--target aarch64` for a
-   standalone native Linux executable. Use MCP `benchmark` to compare
+   standalone native Linux executable (all 116 opcodes), or
+   `--target windows-x86_64` / `--target macos-arm64` for the
+   59-opcode inline core subset (host-operation opcodes are
+   rejected by name). Use MCP `benchmark` to compare
    interpreter vs native timing before optimizing anything.
 8. **Web:** `pmd new --web <dir>`, edit `src/main.pds`, `pmd serve
    <dir>` (loopback by default). **Lambda:** `pmd new --lambda <dir>`,
@@ -245,6 +248,7 @@ verifier error. Convert explicitly: `i64_to_f64`, `f64_to_i64`
 | `clock` | wall clock | `time_now_ms` |
 | `random` | PRNG | `random_seed`, `random_next_i64`, `random_range`, `random_f64` |
 | `ffi` | native calls | `ffi_call_i64`, `ffi_call_str` |
+| `db` | SQLite database | `sqlite_open`, `sqlite_exec`, `sqlite_query`, `sqlite_close` |
 
 Capabilities are a permission manifest verified before execution —
 but not a sandbox: file paths resolve with the host process's
@@ -302,5 +306,7 @@ line, and end with `; hint: ...`. MCP failures also carry a stable
   table, it doesn't exist.
 - Don't rely on undocumented behavior: JSON numbers are f64, string
   lengths are bytes, globals/RNG reset per HTTP request and per
-  `call_function`, and the web server has no TLS (use a reverse
-  proxy, keep it on loopback).
+  `call_function`, and built-in TLS needs system OpenSSL
+  (`pmd serve --tls-cert PEM --tls-key PEM`); `/ws` is a WebSocket
+  echo endpoint, not a programmable pub/sub bus. SQLite uses the
+  system `libsqlite3` (`examples/sqlite.pds`).

@@ -1,6 +1,6 @@
 # NVIDIA Inception — Bản thảo hồ sơ cho Pmd
 
-> Nội dung hồ sơ nháp cho chương trình NVIDIA Inception, soạn cho Pmd 1.0.6.
+> Nội dung hồ sơ nháp cho chương trình NVIDIA Inception, soạn cho Pmd 1.0.7.
 > Hãy điền các trường trong ngoặc vuông trước khi nộp.
 > **Pmd hiện chưa hỗ trợ GPU** — thực thi trên GPU là hạng mục roadmap tương
 > lai, được ghi rõ như vậy bên dưới. Bản thảo này không khẳng định khách
@@ -18,7 +18,7 @@
 | Email liên hệ | thuong@pmdlang.com |
 | Website | https://pmdlang.com |
 | Mã nguồn | https://github.com/PMD-Lang/pmd |
-| Phiên bản hiện tại | 1.0.6 |
+| Phiên bản hiện tại | 1.0.7 |
 | Pháp nhân / ngày thành lập | [điền trước khi nộp] |
 | Quốc gia | Việt Nam |
 | Giai đoạn | Dự án mã nguồn mở giai đoạn đầu, founder trực tiếp dẫn dắt (MIT) |
@@ -27,7 +27,7 @@
 
 Pmd là hạ tầng cho AI agent (AI agent infrastructure): ngôn ngữ lập trình
 được thiết kế để AI agent viết, kiểm chứng và chạy, thay vì để con người gõ.
-Chương trình là đồ thị các khung lệnh cố định 16 byte (128 bit) — 112 opcode
+Chương trình là đồ thị các khung lệnh cố định 16 byte (128 bit) — 116 opcode
 trong một mã hóa chuẩn duy nhất, không mơ hồ phân tích cú pháp. Trước khi
 bất cứ thứ gì được thực thi, bộ kiểm chứng tĩnh chứng minh cấu trúc, giới
 hạn, kiểu, giới hạn lời gọi và quyền truy cập (file, mạng, FFI, console),
@@ -58,7 +58,7 @@ mã SIMD trên CPU (SSE2/NEON hiện nay), và chính đồ thị đã kiểm ch
 
 ## Roadmap GPU (công việc tương lai — chưa hỗ trợ)
 
-Nói rõ ràng: **Pmd 1.0.6 không có hỗ trợ GPU.** Bản phát hành hiện tại không
+Nói rõ ràng: **Pmd 1.0.7 không có hỗ trợ GPU.** Bản phát hành hiện tại không
 có CUDA backend, không sinh GPU kernel và không tích hợp thư viện NVIDIA
 nào. Các hạng mục roadmap chúng tôi sẽ theo đuổi với sự hỗ trợ của Inception:
 
@@ -78,7 +78,7 @@ nào. Các hạng mục roadmap chúng tôi sẽ theo đuổi với sự hỗ tr
 
 ## Giai đoạn và traction (nói thẳng)
 
-Pmd ở giai đoạn đầu và do founder trực tiếp dẫn dắt. Phiên bản 1.0.6 đã phát
+Pmd ở giai đoạn đầu và do founder trực tiếp dẫn dắt. Phiên bản 1.0.7 đã phát
 hành với website công khai (pmdlang.com), repo GitHub công khai
 (PMD-Lang/pmd), tài liệu 12 ngôn ngữ và gói Linux cho x86_64 và AArch64. Dự
 án **chưa** có khách hàng trả phí, doanh thu, hỗ trợ GPU hay số liệu áp dụng
@@ -95,5 +95,5 @@ và kiểm chứng workload agent đã kiểm chứng trên phần cứng NVIDIA
 
 - Website: https://pmdlang.com
 - GitHub: https://github.com/PMD-Lang/pmd
-- Bản phát hành (v1.0.6): https://github.com/PMD-Lang/pmd/releases/tag/v1.0.6
+- Bản phát hành (v1.0.7): https://github.com/PMD-Lang/pmd/releases/tag/v1.0.7
 - Liên hệ: Pham Van Thuong <thuong@pmdlang.com>

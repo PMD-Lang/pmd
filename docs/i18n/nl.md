@@ -14,8 +14,8 @@ cargo build --release
 
 ## Functies
 
-- 112 opcodes, verifier, assembler (.pds), interpreter, decompiler
-- AOT-native compiler voor Linux x86_64 en AArch64 (alle 112 opcodes, SIMD-vectorcodegen)
+- 116 opcodes, verifier, assembler (.pds), interpreter, decompiler
+- AOT-native compiler voor Linux x86_64 en AArch64 (alle 116 opcodes, SIMD-vectorcodegen)
 - Pmd Web: HTTP/1.1-server waarvan de handler in Pmd zelf is geschreven (keep-alive, chunked, gzip)
 - Pakketbeheerder: pad-, registry-map- en git-afhankelijkheden met checksum-lockfile
 - MCP-server (tools/resources/prompts), LSP (completion/hover/definition), frame-debugger
@@ -50,9 +50,11 @@ cargo build --release
 
 **Pmd 1.0.6 — prestaties voor vector, JSON en kleine arrays:** AVX2-runtime-dispatch (CPUID/OSXSAVE/XCR0) met SSE2-fallback en een gefuseerde binop/binop/cmp/select_zero/reduce_sum-keten (één lus, geen tussen-vectoren; NEON op AArch64) brachten vector native in dezelfde sessie van 220.5 naar 7.8 ms, met 7.5 ms snelste in de 11-talen-tabel. JSON kreeg zero-copy string-slices, chunked stringify, een integer-snelpad en O(1)-opgeslagen diepte in de native runtime, plus Arc-gedeelde waarden en dead-source-move in de interpreter (JSON-interpreter 575.8 → ~290 ms dezelfde sessie). Arrays worden ter plekke gezet als de bron aantoonbaar dood is en kleine niet-ontsnappende arrays gebruiken een 128-byte stack-scratch (arrays native 12.2 → 7.1 ms dezelfde sessie). Losse AVX2 cmp/select_zero worden nog niet apart geëmitteerd. Het `.pd`-binaire formaat versie 1.2, de 112 opcodes en de 16 MCP-tools zijn ongewijzigd.
 
+**Pmd 1.0.7 — Windows/macOS-backends, SQLite, WebSocket en TLS:** `pmd build --target windows-x86_64` maakt een PE32+-consoleprogramma (kernel32-imports: VirtualAlloc, GetStdHandle, WriteFile, ExitProcess) en `--target macos-arm64` een Mach-O-arm64-programma (libSystem `_mmap`/`_write`/`_exit`, ad-hoc handtekening). Beide dekken in 1.0.7 alleen de inline kernset van 59 opcodes; host-operatie-opcodes (strings, JSON, bestanden, FFI, SQLite, `print_str`/`print_f`) worden bij naam geweigerd — nog geen volledige Windows/macOS-pariteit dus; Linux x86_64/AArch64 blijven de volledige 116-opcode-doelen. Vier nieuwe SQLite-opcodes (`sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close`, 0xd3–0xd6, capability `db`) gebruiken de systeem-`libsqlite3` via dlopen in de interpreter en Linux-native binaries; resultaten zijn JSON-arrays van objecten (limiet 100.000 rijen). Pmd Web krijgt een RFC 6455 WebSocket-echo-endpoint op `/ws` (tekst/binaire echo, ping→pong, close-handshake; geen programmeerbare pub/sub-bus) en ingebouwde TLS-terminatie via systeem-OpenSSL (`pmd serve --tls-cert PEM --tls-key PEM`; ontbrekende libssl is een startfout, nooit stille plaintext-fallback). GitHub Actions draait nu een macOS/Windows/Ubuntu-matrix (x86_64 + ARM64) die PE/Mach-O/ELF-uitvoer native uitvoert. Het `.pd`-binaire formaat versie 1.2 blijft ongewijzigd; de ISA groeit naar 116 opcodes en MCP blijft 16 tools.
+
 ## Status
 
-Versie 1.0.6 (fase 9). De volledige specificatie is SPEC.md (Engels); deze pagina is een samenvatting.
+Versie 1.0.7 (fase 9). De volledige specificatie is SPEC.md (Engels); deze pagina is een samenvatting.
 
 ## Bekende grenzen
 

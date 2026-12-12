@@ -13,8 +13,8 @@
 **Pmd — бинарный язык программирования, созданный для того, чтобы ИИ-агенты писали, проверяли и запускали код.** Программы представляют собой графы фиксированных 16-байтных кадров инструкций. Статический верификатор до запуска проверяет структуру, границы, типы, ограничения вызовов и выданные возможности, а символьная форма ассемблера (`.pds`) делает программы читаемыми и для людей, и для агентов.
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.6](https://img.shields.io/badge/Version-1.0.6-informational.svg)](./CHANGELOG.md)
-[![Spec: 112 opcodes](https://img.shields.io/badge/Spec-112%20opcodes-success.svg)](./SPEC.md)
+[![Version: 1.0.7](https://img.shields.io/badge/Version-1.0.7-informational.svg)](./CHANGELOG.md)
+[![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
 
@@ -47,9 +47,11 @@
 
 **Pmd 1.0.6 — производительность vector, JSON и малых массивов:** runtime-диспетчеризация AVX2 (CPUID/OSXSAVE/XCR0) с откатом на SSE2 и слияние цепочки binop/binop/cmp/select_zero/reduce_sum (один цикл, без промежуточных векторов; NEON на AArch64) дали vector native 220.5 → 7.8 ms в одной сессии и лучшие 7.5 ms в таблице 11 языков. JSON получил zero-copy срезы строк, chunked stringify, быстрый путь целых чисел и хранимую глубину O(1) в нативном runtime, а также Arc-значения и перемещение мёртвого источника в интерпретаторе (JSON интерпретатор 575.8 → ~290 ms в одной сессии). Массивы изменяются на месте, когда источник доказуемо мёртв, а малые неэкранирующие массивы используют 128-байтный стековый scratch (arrays native 12.2 → 7.1 ms в одной сессии). Отдельные AVX2 cmp/select_zero пока не выпускаются. Версия бинарного формата `.pd` 1.2, 112 опкодов и 16 MCP-инструментов не изменились.
 
+**Pmd 1.0.7 — бэкенды Windows/macOS, SQLite, WebSocket и TLS:** `pmd build --target windows-x86_64` создаёт консольный PE32+ исполняемый файл (импорты kernel32: VirtualAlloc, GetStdHandle, WriteFile, ExitProcess), а `--target macos-arm64` — Mach-O arm64 (libSystem `_mmap`/`_write`/`_exit`, ad-hoc подпись кода). Оба в 1.0.7 покрывают только встроенное ядро из 59 опкодов; опкоды хост-операций (строки, JSON, файловый ввод-вывод, FFI, SQLite, `print_str`/`print_f`) отклоняются по имени, поэтому это ещё не полный паритет Windows/macOS — Linux x86_64/AArch64 остаются целями со всеми 116 опкодами. Четыре новых опкода SQLite (`sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close`, 0xd3–0xd6, capability `db`) используют системную `libsqlite3` через dlopen в интерпретаторе и нативных Linux-бинарниках; результат запроса — JSON-массив объектов (лимит 100 000 строк). В Pmd Web появились RFC 6455 WebSocket echo-эндпоинт `/ws` (эхо текста/бинарных данных, ping→pong, рукопожатие закрытия; не программируемая pub/sub-шина) и встроенная TLS-терминация через системный OpenSSL (`pmd serve --tls-cert PEM --tls-key PEM`; отсутствие libssl — ошибка запуска, без тихого отката к открытому тексту). GitHub Actions теперь запускает матрицу macOS/Windows/Ubuntu (x86_64 + ARM64) с нативным выполнением PE/Mach-O/ELF. Версия бинарного формата `.pd` 1.2 не изменилась; ISA выросла до 116 опкодов, MCP — по-прежнему 16 инструментов.
+
 ## Установка
 
-Скачайте Pmd 1.0.6 из [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): архивы для Linux x86_64 и AArch64 или пакет Debian, с проверкой по `SHA256SUMS`.
+Скачайте Pmd 1.0.7 из [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): архивы для Linux x86_64 и AArch64 или пакет Debian, с проверкой по `SHA256SUMS`.
 
 ```sh
 ./install.sh
@@ -59,6 +61,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-Текущая стабильная версия — 1.0.6. Полная спецификация — [SPEC.md](SPEC.md) (на английском); эта страница является кратким изложением.
+Текущая стабильная версия — 1.0.7. Полная спецификация — [SPEC.md](SPEC.md) (на английском); эта страница является кратким изложением.
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

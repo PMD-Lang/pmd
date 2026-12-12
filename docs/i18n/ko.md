@@ -50,9 +50,11 @@ cargo build --release
 
 **Pmd 1.0.6 — vector, JSON, 작은 배열 성능:** AVX2 런타임 디스패치(CPUID/OSXSAVE/XCR0, SSE2 폴백)와 binop/binop/cmp/select_zero/reduce_sum 체인 융합(단일 루프, 중간 벡터 없음; AArch64는 NEON)으로 같은 세션에서 vector 네이티브가 220.5 → 7.8 ms가 되었고 11개 언어 표에서 가장 빠른 7.5 ms를 기록했다. JSON은 네이티브 런타임에서 제로카피 문자열 슬라이스, 청크 stringify, 정수 빠른 경로, O(1) 저장 깊이를 얻었고 인터프리터에서는 Arc 공유 값과 죽은 소스 이동을 얻었다(JSON 인터프리터 같은 세션 575.8 → ~290 ms). 소스가 죽었음이 증명되면 배열을 제자리에서 set하고, 작은 비탈출 배열은 128바이트 스택 scratch를 쓴다(arrays 네이티브 같은 세션 12.2 → 7.1 ms). 단독 AVX2 cmp/select_zero는 아직 따로 발행되지 않는다. `.pd` 바이너리 형식 버전 1.2, 112 opcode, 16 MCP 도구는 변하지 않는다.
 
+**Pmd 1.0.7 — Windows/macOS 백엔드, SQLite, WebSocket, TLS:** `pmd build --target windows-x86_64`는 PE32+ 콘솔 실행 파일(kernel32 임포트: VirtualAlloc, GetStdHandle, WriteFile, ExitProcess)을, `--target macos-arm64`는 Mach-O arm64 실행 파일(libSystem `_mmap`/`_write`/`_exit`, ad-hoc 코드 서명)을 만듭니다. 둘 다 1.0.7에서는 59개 인라인 코어 opcode 부분집합만 지원하며, 호스트 연산 opcode(문자열, JSON, 파일 I/O, FFI, SQLite, `print_str`/`print_f`)는 이름과 함께 거부됩니다. 즉 아직 완전한 Windows/macOS 동등성은 아니고, Linux x86_64/AArch64가 여전히 전체 116 opcode 대상입니다. 새 SQLite opcode 4개(`sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close`, 0xd3–0xd6, capability `db`)는 인터프리터와 Linux 네이티브 바이너리에서 dlopen으로 시스템 `libsqlite3`를 사용합니다. 쿼리 결과는 객체들의 JSON 배열입니다(최대 100,000행). Pmd Web에는 RFC 6455 WebSocket echo 엔드포인트 `/ws`(텍스트/바이너리 에코, ping→pong, 종료 핸드셰이크; 프로그래밍 가능한 pub/sub 버스는 아님)와 시스템 OpenSSL 기반 내장 TLS 종료(`pmd serve --tls-cert PEM --tls-key PEM`; libssl이 없으면 시작 오류이며 조용히 평문으로 대체하지 않음)가 추가됐습니다. GitHub Actions는 이제 macOS/Windows/Ubuntu(x86_64 + ARM64) 매트릭스에서 PE/Mach-O/ELF 출력을 네이티브로 실행합니다. `.pd` 바이너리 형식 버전 1.2는 그대로이고, ISA는 116 opcode, MCP는 16개 도구입니다.
+
 ## 상태
 
-버전 1.0.6(9단계). 전체 사양은 SPEC.md(영어)이며, 이 페이지는 요약입니다.
+버전 1.0.7(9단계). 전체 사양은 SPEC.md(영어)이며, 이 페이지는 요약입니다.
 
 ## 알려진 제한
 

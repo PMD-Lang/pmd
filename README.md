@@ -22,12 +22,12 @@ linker.
 - Website: <https://pmdlang.com>
 - Source repository: <https://github.com/PMD-Lang/pmd>
 - Contact: <thuong@pmdlang.com>
-- Current release: **Pmd 1.0.6**
+- Current release: **Pmd 1.0.7**
 - License: **MIT OR Apache-2.0**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.6](https://img.shields.io/badge/Version-1.0.6-informational.svg)](./CHANGELOG.md)
-[![Spec: 112 opcodes](https://img.shields.io/badge/Spec-112%20opcodes-success.svg)](./SPEC.md)
+[![Version: 1.0.7](https://img.shields.io/badge/Version-1.0.7-informational.svg)](./CHANGELOG.md)
+[![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
 ## Pmd at a Glance
@@ -37,9 +37,9 @@ linker.
 | Language | Pmd |
 | Binary format | `.pd`, binary format version 1.2 — fixed 16-byte (128-bit) instruction frames, magic `PMDC` |
 | Text format | `.pds` — human-readable symbolic listing, losslessly convertible to/from `.pd` |
-| Instruction set | 112 opcodes |
+| Instruction set | 116 opcodes |
 | Verifier | Single-pass static verification (SSA order, bounds, type lanes, signatures, call limits, capabilities) |
-| Native backends | 2 zero-LLVM AOT backends: Linux `x86_64` and Linux `AArch64`, covering all 112 opcodes |
+| Native backends | Zero-LLVM AOT: Linux `x86_64`/`AArch64` covering all 116 opcodes; Windows PE and macOS Mach-O core subset (59 opcodes) |
 | Standard library | Built-in strings, bytes, arrays, JSON, file I/O, time, randomness, and TCP networking |
 | AI tooling | `pmd mcp` — Model Context Protocol server (tools, resources, prompts); `pmd lsp` for editors |
 | Binaries | `pmd` (single binary: compiler, web server, Lambda runtime, package manager, MCP/LSP, debugger) |
@@ -66,7 +66,7 @@ Pmd removes that text layer from the machine-facing side of programming:
    its budget, or touch a resource it was not granted.
 3. **Capabilities are declared up front.** The 64-byte file header carries a
    capability mask (`stdio`, `fs_read`, `fs_write`, `net`, `clock`,
-   `random`, `ffi`). A program with no network capability cannot open a
+   `random`, `ffi`, `db`). A program with no network capability cannot open a
    socket; a program with no filesystem capability cannot touch files. The
    verifier rejects violations before the program ever runs, so an
    agent-written program carries its own permission manifest.
@@ -87,7 +87,7 @@ Pmd removes that text layer from the machine-facing side of programming:
 
 ## Features
 
-- **128-bit binary IR** — 112 opcodes covering scalar and vector dataflow,
+- **128-bit binary IR** — 116 opcodes covering scalar and vector dataflow,
   structured control flow, functions and bounded recursion, closures with
   captures, module globals and constants, result types with error
   propagation, strings and bytes, copy-on-write arrays, JSON, and
@@ -96,7 +96,7 @@ Pmd removes that text layer from the machine-facing side of programming:
 - **Single-pass verifier** — SSA order, bounds, type lanes, function
   signatures, call depth/budget, loop structure, and capability grants are
   all proven statically before anything executes.
-- **Full native AOT compiler** — every one of the 112 opcodes compiles on
+- **Full native AOT compiler** — every one of the 116 opcodes compiles on
   both Linux `x86_64` and `AArch64`, including strings, JSON, file and
   network access, closures, and web handlers. Output is a static ELF64
   executable with direct syscalls; FFI programs link dynamically through
@@ -285,7 +285,7 @@ toolchain binary is 3,131,864 B; a clean toolchain build takes
 
 ## Installation
 
-> **Status:** Pmd 1.0.6 is the current stable release. Pmd is **not yet in
+> **Status:** Pmd 1.0.7 is the current stable release. Pmd is **not yet in
 > the official Ubuntu package archive** — `sudo apt install pmd` does not
 > work today. The supported routes are the `.deb` package, the release
 > tarball, the install script, or building from source with Cargo. A
@@ -296,12 +296,12 @@ toolchain binary is 3,131,864 B; a clean toolchain build takes
 
 ### Ubuntu / Debian (`.deb` package)
 
-Download `pmd_1.0.6_amd64.deb` from the release page at
+Download `pmd_1.0.7_amd64.deb` from the release page at
 <https://github.com/PMD-Lang/pmd/releases> (or from <https://pmdlang.com>),
 then install it with APT so dependencies are resolved automatically:
 
 ```bash
-sudo apt install ./pmd_1.0.6_amd64.deb
+sudo apt install ./pmd_1.0.7_amd64.deb
 pmd --version
 ```
 
@@ -311,14 +311,14 @@ or a VPS.
 ### Linux tarball
 
 Release tarballs are published for `x86_64` and `AArch64`
-(`pmd-1.0.6-linux-x86_64.tar.gz`, `pmd-1.0.6-linux-aarch64.tar.gz`),
+(`pmd-1.0.7-linux-x86_64.tar.gz`, `pmd-1.0.7-linux-aarch64.tar.gz`),
 together with `SHA256SUMS` for verification. The archive extracts into a
-`pmd-1.0.6-linux-x86_64/` subdirectory containing the `pmd` binary, the
+`pmd-1.0.7-linux-x86_64/` subdirectory containing the `pmd` binary, the
 license files, and an install script:
 
 ```bash
-tar -xzf pmd-1.0.6-linux-x86_64.tar.gz
-cd pmd-1.0.6-linux-x86_64
+tar -xzf pmd-1.0.7-linux-x86_64.tar.gz
+cd pmd-1.0.7-linux-x86_64
 ./install.sh            # installs to ~/.local by default
 pmd --version
 ```
@@ -331,8 +331,8 @@ Releases:
 
 ```bash
 ./install.sh                          # from this directory / tarball
-PMD_DOWNLOAD=1 ./install.sh           # download Pmd 1.0.6 from GitHub
-PMD_VERSION=1.0.6 PMD_DOWNLOAD=1 ./install.sh ~/.local
+PMD_DOWNLOAD=1 ./install.sh           # download Pmd 1.0.7 from GitHub
+PMD_VERSION=1.0.7 PMD_DOWNLOAD=1 ./install.sh ~/.local
 ```
 
 The script is [`install.sh`](./install.sh) in this repository; read it
@@ -348,7 +348,7 @@ git clone https://github.com/PMD-Lang/pmd.git
 cd pmd
 cargo build --release
 ./target/release/pmd --version
-# pmd 1.0.6
+# pmd 1.0.7
 ```
 
 Building Pmd itself needs only Cargo — there are no external crates.
@@ -461,7 +461,7 @@ path-traversal, dotfile, and symlink-escape attempts are blocked.
 
 **Deploying on a VPS:** copy the project to the server, install Pmd (`.deb`
 package or tarball above), and run `pmd serve` under systemd, typically
-behind Nginx, Caddy, or LiteSpeed as a reverse proxy — TLS terminates at
+behind Nginx, Caddy, or LiteSpeed as a reverse proxy, or terminate TLS directly with `pmd serve --tls-cert PEM --tls-key PEM` (system OpenSSL); a WebSocket echo endpoint is reserved at `/ws`. TLS can also terminate at
 the proxy, with ready-made samples in
 [`examples/tls-proxy/`](./examples/tls-proxy/). By default the server binds
 loopback only (`127.0.0.1:8080`); pass `--host 0.0.0.0` to expose it
@@ -511,7 +511,7 @@ A `.pd` file starts with a 64-byte header (magic `PMDC`, format version
 1.2, frame/constant/arena counts, capability mask, FNV-1a body checksum,
 function table and call-limit fields), followed by a constant pool, arena
 descriptors, a string pool, a function table, a globals table, and the
-instruction stream itself: fixed 16-byte frames across **112 opcodes**.
+instruction stream itself: fixed 16-byte frames across **116 opcodes**.
 Each frame names an opcode, a result type lane (`f64`, `i64`, `bool`,
 `vec<f64>`, `str`, `bytes`, arrays, `json`, `closure`, `result_i64`, …),
 flags, two source frame indices, and an immediate. The destination slot of
@@ -544,7 +544,7 @@ backends**:
 | Linux `x86_64` | Static `ELF64` executable | SSE2 vector code, direct syscalls, no libc |
 | Linux `AArch64` | Static `ELF64` executable | NEON vector code, direct syscalls, no libc |
 
-All 112 opcodes compile on both targets, in every lane, including function
+All 116 opcodes compile on both targets, in every lane, including function
 signatures with `str`/`bytes`/`json` parameters and returns. Sixty opcodes
 use inline code generation; the remaining 52 call an embedded native
 runtime (strings, JSON, file/time/random, FFI) that is included only when
@@ -569,6 +569,7 @@ grant where it touches the outside world:
 | Time and randomness | Unix epoch milliseconds (`clock`); seeded SplitMix64 PRNG (`random`) |
 | Networking | TCP server runtime behind `net` (Pmd Web) |
 | FFI | Capability-gated C-ABI calls (`ffi`) into shared libraries |
+| SQLite | `sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close` (`db`), system `libsqlite3` via dlopen |
 
 Example projects in [`examples/`](./examples/) exercise each area: hello,
 functions, closures, strings, arrays, JSON, file I/O, FFI, packages, a
@@ -592,7 +593,7 @@ independently), `record` (run, recording every capability effect), and
 `replay` (deterministic re-run from a recording, touching nothing
 outside); **resources** that ground the
 agent before it writes code (`pmd://spec`, `pmd://readme`,
-`pmd://opcodes` with all 112 opcodes and their required capabilities,
+`pmd://opcodes` with all 116 opcodes and their required capabilities,
 `pmd://llms`, `pmd://llms-full`, `pmd://agents`, and bundled examples
 including `pmd://examples/agent/*`); and **prompts** for writing,
 reviewing, explaining, and fixing programs. Failed tool calls return
@@ -607,7 +608,7 @@ completion, hover, and go-to-definition.
 
 ## Documentation and Languages
 
-- [Specification](./SPEC.md) — binary layout, the 112-opcode instruction
+- [Specification](./SPEC.md) — binary layout, the 116-opcode instruction
   set, verifier rules, HTTP/Lambda contracts, and compatibility guarantees.
 - [Changelog](./CHANGELOG.md) and [roadmap](./ROADMAP.md) — what shipped
   and what is planned.
@@ -640,7 +641,7 @@ Pmd ships with the pieces needed to run AI-generated software in the cloud:
   Lambda Runtime API, with the event and context delivered as JSON; see
   [`examples/lambda/`](./examples/lambda/).
 - **Graviton / ARM64** — programs cross-compile to AArch64 with full
-  112-opcode coverage, and an `aarch64` Linux toolchain tarball is
+  116-opcode coverage, and an `aarch64` Linux toolchain tarball is
   published alongside the `x86_64` packages, ready for Graviton instances
   and ARM Lambda functions.
 - **Containers** — a multi-stage [`Dockerfile`](./Dockerfile) and
@@ -657,7 +658,7 @@ The cloud guide is on the website at <https://pmdlang.com/cloud/>.
 
 ## Project Status and Roadmap
 
-Pmd 1.0.6 is the current stable release: the language, verifier, native
+Pmd 1.0.7 is the current stable release: the language, verifier, native
 compiler, web framework, Lambda runtime, package manager, MCP/LSP servers,
 formatter, and debugger are complete and tested — 169 tests, with CI
 running format, clippy, the full test suite, and an AArch64 build check on
@@ -677,7 +678,7 @@ Planned next steps, in broad order:
 4. **Ecosystem** — package version ranges, a hosted registry, MCP HTTP
    transport, LSP rename/references/incremental sync.
 5. **Cloud depth** — Lambda streaming/binary payloads verified on real
-   AWS, built-in TLS, HTTP/2, and WebSockets.
+   AWS, HTTP/2, programmable WebSocket handlers, and full Windows/macOS host-runtime parity.
 
 See [`ROADMAP.md`](./ROADMAP.md) for the detailed technical roadmap.
 
@@ -707,3 +708,5 @@ Redistributions must preserve the attribution notice in
 - Website: <https://pmdlang.com>
 - Repository: <https://github.com/PMD-Lang/pmd>
 - Email: <thuong@pmdlang.com>
+
+**Pmd 1.0.7 — Windows/macOS backends, SQLite, WebSocket and TLS:** `pmd build --target windows-x86_64` emits a PE32+ console executable (kernel32 imports: VirtualAlloc, GetStdHandle, WriteFile, ExitProcess) and `--target macos-arm64` emits a Mach-O arm64 executable (libSystem `_mmap`/`_write`/`_exit`, ad-hoc code signature). Both cover the 59-opcode inline core subset only in 1.0.7; host-operation opcodes (strings, JSON, file I/O, FFI, SQLite, `print_str`/`print_f`) are rejected by name, so this is not yet full Windows/macOS parity — Linux x86_64/AArch64 remain the full 116-opcode targets. Four new SQLite opcodes (`sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close`, 0xd3–0xd6, capability `db`) use the system `libsqlite3` via dlopen in the interpreter and Linux native binaries; query results are JSON arrays of objects (100,000-row cap). Pmd Web gains an RFC 6455 WebSocket echo endpoint at `/ws` (text/binary echo, ping→pong, close handshake; not a programmable pub/sub bus) and built-in TLS termination via the system OpenSSL (`pmd serve --tls-cert PEM --tls-key PEM`; missing libssl is a startup error, never a silent plaintext fallback). GitHub Actions now runs a macOS/Windows/Ubuntu (x86_64 + ARM64) matrix that executes the PE/Mach-O/ELF outputs natively. The `.pd` binary format version 1.2 is unchanged; the ISA grows to 116 opcodes and MCP stays at 16 tools.

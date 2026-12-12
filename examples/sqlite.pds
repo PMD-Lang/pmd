@@ -1,0 +1,17 @@
+# SQLite stdlib (1.0.7): system libsqlite3, capability `db`.
+# sqlite_open returns an opaque i64 handle; sqlite_exec returns the
+# number of changed rows; sqlite_query returns rows as a JSON array
+# of objects; sqlite_close returns true.
+cap stdio, db
+%path = const_str ":memory:"
+%db = sqlite_open %path
+%ddl = const_str "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, score REAL)"
+%n0 = sqlite_exec %db %ddl
+%ins = const_str "INSERT INTO t (name, score) VALUES ('ada', 9.5), ('grace', 8.25)"
+%n1 = sqlite_exec %db %ins
+%p1 = print_i %n1
+%q = const_str "SELECT id, name, score FROM t ORDER BY id"
+%rows = sqlite_query %db %q
+%p2 = print_str %rows
+%closed = sqlite_close %db
+%p3 = print_bool %closed

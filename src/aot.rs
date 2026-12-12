@@ -6,7 +6,7 @@
 //! Instruction encodings and the ELF layout follow the public x86_64 /
 //! AArch64 and ELF specifications.
 //!
-//! Coverage is all 112 opcodes on both targets (Phase 7 added
+//! Coverage is all 116 opcodes on both Linux targets (Phase 7 added
 //! closures, globals, `result_i64`, and FFI). The numeric core
 //! (constants, arithmetic, comparisons, select, conversions, arena
 //! load, vector ops, reductions, arrays, functions/recursion, loops,
@@ -59,13 +59,19 @@ use crate::{verify, Lane, Op, Program};
 pub enum AotTarget {
     X86_64,
     AArch64,
+    /// Windows x86_64 PE32+ console executable (1.0.7, core subset).
+    WindowsX86_64,
+    /// macOS ARM64 Mach-O executable (1.0.7, core subset).
+    MacosArm64,
 }
 
 impl AotTarget {
     pub fn parse(s: &str) -> Option<AotTarget> {
         match s {
-            "x86_64" | "x86-64" | "amd64" => Some(AotTarget::X86_64),
-            "aarch64" | "arm64" => Some(AotTarget::AArch64),
+            "x86_64" | "x86-64" | "amd64" | "linux-x86_64" => Some(AotTarget::X86_64),
+            "aarch64" | "arm64" | "linux-aarch64" | "linux-arm64" => Some(AotTarget::AArch64),
+            "windows-x86_64" | "windows" | "win64" => Some(AotTarget::WindowsX86_64),
+            "macos-arm64" | "macos" | "darwin-arm64" => Some(AotTarget::MacosArm64),
             _ => None,
         }
     }
@@ -73,17 +79,20 @@ impl AotTarget {
         match self {
             AotTarget::X86_64 => "x86_64",
             AotTarget::AArch64 => "aarch64",
+            AotTarget::WindowsX86_64 => "windows-x86_64",
+            AotTarget::MacosArm64 => "macos-arm64",
         }
     }
     fn elf_machine(self) -> u16 {
         match self {
-            AotTarget::X86_64 => 62,   // EM_X86_64
-            AotTarget::AArch64 => 183, // EM_AARCH64
+            AotTarget::X86_64 | AotTarget::WindowsX86_64 => 62,
+            AotTarget::AArch64 | AotTarget::MacosArm64 => 183,
         }
     }
     fn page_align(self) -> usize {
         match self {
-            AotTarget::X86_64 => 0x1000,
+            AotTarget::X86_64 | AotTarget::WindowsX86_64 => 0x1000,
+            AotTarget::MacosArm64 => 0x4000,
             // Align for up to 64 KiB pages so the binary also loads on
             // AArch64 kernels configured with large pages.
             AotTarget::AArch64 => 0x1_0000,
@@ -207,7 +216,11 @@ pub fn aot_supported_op(op: Op) -> bool {
         | Op::ResultErrMsg
         | Op::ResultTry
         | Op::FfiCallI64
-        | Op::FfiCallStr => true,
+        | Op::FfiCallStr
+        | Op::SqliteOpen
+        | Op::SqliteExec
+        | Op::SqliteQuery
+        | Op::SqliteClose => true,
     }
 }
 
@@ -270,6 +283,10 @@ fn aot_rt_op(op: Op) -> bool {
             | Op::JsonValid
             | Op::FfiCallI64
             | Op::FfiCallStr
+            | Op::SqliteOpen
+            | Op::SqliteExec
+            | Op::SqliteQuery
+            | Op::SqliteClose
     )
 }
 
@@ -300,7 +317,9 @@ fn rt_operand_fields(op: Op) -> (bool, bool, bool) {
         | Op::FileAppendStr
         | Op::StrStartsWith
         | Op::StrEndsWith
-        | Op::StrIndexOf => (true, true, false),
+        | Op::StrIndexOf
+        | Op::SqliteExec
+        | Op::SqliteQuery => (true, true, false),
         // Three slot operands (imm holds the third frame index).
         Op::StrSlice | Op::BytesSlice | Op::JsonSet => (true, true, true),
         // Everything else the runtime handles reads src_a only.
@@ -332,8 +351,8 @@ const RT_AARCH64: &[u8] = include_bytes!("rt_aarch64.bin");
 /// RELATIVE relocations for the load address chosen here.
 fn emit_rt_image(code: &mut Code, target: AotTarget, entry_label: u32) {
     let blob = match target {
-        AotTarget::X86_64 => RT_X86_64,
-        AotTarget::AArch64 => RT_AARCH64,
+        AotTarget::X86_64 | AotTarget::WindowsX86_64 => RT_X86_64,
+        AotTarget::AArch64 | AotTarget::MacosArm64 => RT_AARCH64,
     };
     assert_eq!(&blob[0..8], b"PMDRT001", "corrupt embedded runtime blob");
     let u32_at = |off: usize| u32::from_le_bytes(blob[off..off + 4].try_into().unwrap()) as usize;
@@ -348,7 +367,7 @@ fn emit_rt_image(code: &mut Code, target: AotTarget, entry_label: u32) {
         code.bytes.push(0);
     }
     let blob_start = code.bytes.len();
-    let base_vaddr = BASE_VADDR + (code.code_offset + blob_start) as u64;
+    let base_vaddr = code.base_vaddr + (code.code_offset + blob_start) as u64;
     code.emit(&image[..entry]);
     code.place(entry_label);
     code.emit(&image[entry..]);
@@ -556,10 +575,17 @@ fn build_plan(prog: &Program, _target: AotTarget) -> Result<Plan, String> {
         .frames
         .iter()
         .any(|f| aot_rt_op(f.op) || f.op == Op::PrintF);
-    let needs_ffi = prog
-        .frames
-        .iter()
-        .any(|f| matches!(f.op, Op::FfiCallI64 | Op::FfiCallStr));
+    let needs_ffi = prog.frames.iter().any(|f| {
+        matches!(
+            f.op,
+            Op::FfiCallI64
+                | Op::FfiCallStr
+                | Op::SqliteOpen
+                | Op::SqliteExec
+                | Op::SqliteQuery
+                | Op::SqliteClose
+        )
+    });
 
     let mut segments: Vec<Segment> = Vec::new();
     for (fi, f) in prog.functions.iter().enumerate() {
@@ -817,6 +843,9 @@ struct Code {
     /// File offset where code starts (larger for dynamic FFI ELFs,
     /// which carry four program headers instead of two).
     code_offset: usize,
+    /// Virtual address of file offset 0 (BASE_VADDR for ELF;
+    /// image-base-derived for PE; 0x1_0000_0000 for Mach-O).
+    base_vaddr: u64,
     labels: HashMap<u32, usize>,
     /// Labels whose virtual address is not in the code segment
     /// (the writable data page).
@@ -830,6 +859,7 @@ impl Code {
         Code {
             bytes: Vec::new(),
             code_offset: CODE_FILE_OFFSET,
+            base_vaddr: BASE_VADDR,
             labels: HashMap::new(),
             abs_labels: HashMap::new(),
             fixups: Vec::new(),
@@ -863,14 +893,14 @@ impl Code {
                 .labels
                 .get(&label)
                 .unwrap_or_else(|| panic!("AOT internal error: unplaced label {label}"));
-            BASE_VADDR + (self.code_offset + off) as u64
+            self.base_vaddr + (self.code_offset + off) as u64
         }
     }
     fn resolve(&mut self) {
         let fixups = std::mem::take(&mut self.fixups);
         for fx in fixups {
             let target = self.target_vaddr(fx.label);
-            let instr_vaddr = BASE_VADDR + (self.code_offset + fx.pos) as u64;
+            let instr_vaddr = self.base_vaddr + (self.code_offset + fx.pos) as u64;
             match fx.kind {
                 FixKind::X86Rel32 => {
                     let disp = target as i64 - (instr_vaddr as i64 + 4);
@@ -1005,8 +1035,8 @@ fn build_elf(target: AotTarget, code: &mut Code, data_label: u32, dynamic: bool)
     let mut dyn_end = code_end;
     if dynamic {
         let interp: &[u8] = match target {
-            AotTarget::X86_64 => b"/lib64/ld-linux-x86-64.so.2\0",
-            AotTarget::AArch64 => b"/lib/ld-linux-aarch64.so.1\0",
+            AotTarget::X86_64 | AotTarget::WindowsX86_64 => b"/lib64/ld-linux-x86-64.so.2\0",
+            AotTarget::AArch64 | AotTarget::MacosArm64 => b"/lib/ld-linux-aarch64.so.1\0",
         };
         // dynstr: \0 libc.so.6 \0 dlopen \0 dlsym \0 dlerror \0
         let dynstr: &[u8] = b"\0libc.so.6\0dlopen\0dlsym\0dlerror\0";
@@ -1058,8 +1088,8 @@ fn build_elf(target: AotTarget, code: &mut Code, data_label: u32, dynamic: bool)
         let data_offset = align_up(dyn_end, align);
         let got = |off: i32| BASE_VADDR + (data_offset as i64 + off as i64) as u64;
         let glob_dat: u64 = match target {
-            AotTarget::X86_64 => 6,     // R_X86_64_GLOB_DAT
-            AotTarget::AArch64 => 1025, // R_AARCH64_GLOB_DAT
+            AotTarget::X86_64 | AotTarget::WindowsX86_64 => 6,
+            AotTarget::AArch64 | AotTarget::MacosArm64 => 1025,
         };
         let mut rela = Vec::new();
         for (sym, off) in [
@@ -1137,8 +1167,8 @@ fn build_elf(target: AotTarget, code: &mut Code, data_label: u32, dynamic: bool)
     };
     if dynamic {
         let interp_len = match target {
-            AotTarget::X86_64 => 28u64,
-            AotTarget::AArch64 => 27u64,
+            AotTarget::X86_64 | AotTarget::WindowsX86_64 => 28u64,
+            AotTarget::AArch64 | AotTarget::MacosArm64 => 27u64,
         };
         phdr(&mut out, 0, 3, 4, interp_off as u64, interp_len, interp_len); // PT_INTERP
         phdr(&mut out, 1, 1, 5, 0, dyn_end as u64, dyn_end as u64); // PT_LOAD R+X
@@ -1156,14 +1186,589 @@ fn build_elf(target: AotTarget, code: &mut Code, data_label: u32, dynamic: bool)
 }
 
 /// Compile a verified program to a native ELF executable (static,
-/// or dynamic when the program uses FFI). Covers all 112 opcodes on
+/// or dynamic when the program uses FFI). Covers all 116 opcodes on
 /// both targets; fails only if the program itself does not verify.
 pub fn compile_aot(prog: &Program, target: AotTarget) -> Result<Vec<u8>, String> {
     let plan = build_plan(prog, target)?;
     match target {
         AotTarget::X86_64 => Ok(x86::compile(prog, &plan)),
         AotTarget::AArch64 => Ok(arm::compile(prog, &plan)),
+        AotTarget::WindowsX86_64 | AotTarget::MacosArm64 => {
+            // 1.0.7 core subset: the inline-codegen opcodes only.
+            // Host-operation opcodes (strings/JSON/file/time/random/
+            // FFI/SQLite/print_f/print_str) need a Windows/macOS
+            // port of the embedded runtime, which does not exist
+            // yet; reject them by name instead of emitting a
+            // binary that would fail at runtime.
+            let mut unsupported: Vec<&'static str> = Vec::new();
+            for f in &prog.frames {
+                if (aot_rt_op(f.op) || f.op == Op::PrintF) && !unsupported.contains(&f.op.name()) {
+                    unsupported.push(f.op.name());
+                }
+            }
+            if !unsupported.is_empty() {
+                return Err(format!(
+                    "target {} supports the core opcode subset only in 1.0.7;                      unsupported host-operation opcode(s): {}",
+                    target.name(),
+                    unsupported.join(", ")
+                ));
+            }
+            if target == AotTarget::WindowsX86_64 {
+                Ok(x86::compile_windows(prog, &plan))
+            } else {
+                Ok(arm::compile_macos(prog, &plan))
+            }
+        }
     }
+}
+
+/// Whether an opcode is in the Windows/macOS core subset (1.0.7):
+/// every opcode emitted as inline native code, i.e. all except the
+/// host-operation runtime opcodes and `print_f`.
+pub fn aot_core_op(op: Op) -> bool {
+    !aot_rt_op(op) && op != Op::PrintF
+}
+
+// ---------- Windows PE32+ builder (1.0.7) ----------
+//
+// Layout: headers in the first 0x400 file bytes, `.text` at RVA
+// 0x1000 (file offset 0x400, code_offset), `.data` on the next
+// 0x1000 RVA boundary. The data section holds the runtime context
+// page (data_label), globals, and the kernel32 import structures
+// (IAT/ILT/directory/names) at offset 0x900. Fixed image base
+// 0x1_4000_0000 with DYNAMIC_BASE off, so no base relocations are
+// needed; NX is on. Imports: VirtualAlloc, GetStdHandle,
+// WriteFile, ExitProcess from kernel32.dll.
+const PE_IMAGE_BASE: u64 = 0x1_4000_0000;
+const PE_TEXT_RVA: usize = 0x1000;
+const PE_HEADER_SIZE: usize = 0x400;
+const PE_IMPORT_OFF: usize = 0x900; // in .data
+
+fn build_pe(code: &mut Code, data_label: u32, import_labels: &[u32; 4]) -> Vec<u8> {
+    let text_len = code.bytes.len();
+    let data_rva = align_up(PE_TEXT_RVA + text_len, 0x1000);
+    let data_file_off = align_up(PE_HEADER_SIZE + text_len, 0x200);
+    let data_len = 0x1000usize;
+    code.abs_labels
+        .insert(data_label, PE_IMAGE_BASE + data_rva as u64);
+    for (i, label) in import_labels.iter().enumerate() {
+        code.abs_labels.insert(
+            *label,
+            PE_IMAGE_BASE + (data_rva + PE_IMPORT_OFF + i * 8) as u64,
+        );
+    }
+    code.resolve();
+
+    // Import structures inside .data at PE_IMPORT_OFF:
+    //   IAT 5x u64, ILT 5x u64, directory 2x20, "kernel32.dll\0",
+    //   hint/name entries (u16 hint + name + pad to even).
+    let names: [&[u8]; 4] = [
+        b"VirtualAlloc\0",
+        b"GetStdHandle\0",
+        b"WriteFile\0",
+        b"ExitProcess\0",
+    ];
+    let iat_rva = data_rva + PE_IMPORT_OFF;
+    let ilt_rva = iat_rva + 40;
+    let dir_rva = ilt_rva + 40;
+    let dll_name_rva = dir_rva + 40;
+    let mut hn_rvas = [0usize; 4];
+    let mut cur = dll_name_rva + 13; // "kernel32.dll\0"
+    if cur % 2 == 1 {
+        cur += 1;
+    }
+    for (i, name) in names.iter().enumerate() {
+        hn_rvas[i] = cur;
+        cur += 2 + name.len();
+        if cur % 2 == 1 {
+            cur += 1;
+        }
+    }
+    let mut data = vec![0u8; data_len];
+    let put64 = |data: &mut [u8], off: usize, v: u64| {
+        data[off..off + 8].copy_from_slice(&v.to_le_bytes());
+    };
+    let put32 = |data: &mut [u8], off: usize, v: u32| {
+        data[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    };
+    for (i, rva) in hn_rvas.iter().enumerate() {
+        put64(&mut data, PE_IMPORT_OFF + i * 8, *rva as u64);
+        put64(&mut data, PE_IMPORT_OFF + 40 + i * 8, *rva as u64);
+    }
+    let dir_off = PE_IMPORT_OFF + 80;
+    put32(&mut data, dir_off, ilt_rva as u32); // OriginalFirstThunk
+    put32(&mut data, dir_off + 12, dll_name_rva as u32); // Name
+    put32(&mut data, dir_off + 16, iat_rva as u32); // FirstThunk
+    let dll_off = dll_name_rva - data_rva;
+    data[dll_off..dll_off + 13].copy_from_slice(b"kernel32.dll\0");
+    for (i, name) in names.iter().enumerate() {
+        let off = hn_rvas[i] - data_rva + 2;
+        data[off..off + name.len()].copy_from_slice(name);
+    }
+
+    let mut out = vec![0u8; PE_HEADER_SIZE];
+    // DOS header + stub pointer.
+    out[0] = b'M';
+    out[1] = b'Z';
+    out[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+    // PE signature + COFF header.
+    out[0x80..0x84].copy_from_slice(b"PE\0\0");
+    let coff = 0x84;
+    out[coff..coff + 2].copy_from_slice(&0x8664u16.to_le_bytes()); // AMD64
+    out[coff + 2..coff + 4].copy_from_slice(&2u16.to_le_bytes()); // sections
+    out[coff + 16..coff + 18].copy_from_slice(&240u16.to_le_bytes()); // opt size
+    out[coff + 18..coff + 20].copy_from_slice(&0x0022u16.to_le_bytes());
+    // Optional header PE32+.
+    let opt = coff + 20;
+    out[opt..opt + 2].copy_from_slice(&0x20bu16.to_le_bytes());
+    out[opt + 4..opt + 8].copy_from_slice(&(align_up(text_len, 0x200) as u32).to_le_bytes());
+    out[opt + 8..opt + 12].copy_from_slice(&(data_len as u32).to_le_bytes()); // initialized data
+    out[opt + 16..opt + 20].copy_from_slice(&(PE_TEXT_RVA as u32).to_le_bytes()); // entry
+    out[opt + 20..opt + 24].copy_from_slice(&(PE_TEXT_RVA as u32).to_le_bytes()); // base of code
+    out[opt + 24..opt + 32].copy_from_slice(&PE_IMAGE_BASE.to_le_bytes());
+    out[opt + 32..opt + 36].copy_from_slice(&0x1000u32.to_le_bytes()); // section align
+    out[opt + 36..opt + 40].copy_from_slice(&0x200u32.to_le_bytes()); // file align
+    out[opt + 40..opt + 42].copy_from_slice(&6u16.to_le_bytes()); // OS major
+    out[opt + 48..opt + 50].copy_from_slice(&6u16.to_le_bytes()); // subsystem major
+    out[opt + 56..opt + 60].copy_from_slice(&((data_rva + data_len) as u32).to_le_bytes()); // size of image
+    out[opt + 60..opt + 64].copy_from_slice(&(PE_HEADER_SIZE as u32).to_le_bytes());
+    out[opt + 68..opt + 70].copy_from_slice(&3u16.to_le_bytes()); // console
+    out[opt + 70..opt + 72].copy_from_slice(&0x8100u16.to_le_bytes()); // NX + TS aware
+    out[opt + 72..opt + 80].copy_from_slice(&(64u64 << 20).to_le_bytes()); // stack reserve
+    out[opt + 80..opt + 88].copy_from_slice(&(1u64 << 20).to_le_bytes()); // stack commit
+    out[opt + 88..opt + 96].copy_from_slice(&(1u64 << 20).to_le_bytes()); // heap reserve
+    out[opt + 96..opt + 104].copy_from_slice(&(64u64 << 10).to_le_bytes()); // heap commit
+    out[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes()); // directories
+                                                                     // Data directory 1 = imports.
+    let dd = opt + 112 + 8;
+    out[dd..dd + 4].copy_from_slice(&(dir_rva as u32).to_le_bytes());
+    out[dd + 4..dd + 8].copy_from_slice(&40u32.to_le_bytes());
+    // Section headers.
+    let sec = opt + 240;
+    let section = |out: &mut [u8],
+                   idx: usize,
+                   name: &[u8; 8],
+                   vsize: usize,
+                   rva: usize,
+                   raw_size: usize,
+                   raw_off: usize,
+                   chars: u32| {
+        let b = sec + idx * 40;
+        out[b..b + 8].copy_from_slice(name);
+        out[b + 8..b + 12].copy_from_slice(&(vsize as u32).to_le_bytes());
+        out[b + 12..b + 16].copy_from_slice(&(rva as u32).to_le_bytes());
+        out[b + 16..b + 20].copy_from_slice(&(raw_size as u32).to_le_bytes());
+        out[b + 20..b + 24].copy_from_slice(&(raw_off as u32).to_le_bytes());
+        out[b + 36..b + 40].copy_from_slice(&chars.to_le_bytes());
+    };
+    section(
+        &mut out,
+        0,
+        b".text\0\0\0",
+        text_len,
+        PE_TEXT_RVA,
+        align_up(text_len, 0x200),
+        PE_HEADER_SIZE,
+        0x6000_0020, // CODE | EXECUTE | READ
+    );
+    section(
+        &mut out,
+        1,
+        b".data\0\0\0",
+        data_len,
+        data_rva,
+        data_len,
+        data_file_off,
+        0xc000_0040, // INITIALIZED_DATA | READ | WRITE
+    );
+    out.extend_from_slice(&code.bytes);
+    out.resize(data_file_off, 0);
+    out.extend_from_slice(&data);
+    out
+}
+
+// ---------- macOS Mach-O builder (1.0.7) ----------
+//
+// Layout: __PAGEZERO, __TEXT (vmaddr 0x1_0000_0000, __text at file
+// offset 0x1000 = code_offset), __DATA (one 16 KiB page: runtime
+// context page + __got at +0x900), __LINKEDIT (bind opcodes,
+// symtab/strtab, indirect symbols, ad-hoc code signature).
+// libSystem imports _mmap/_write/_exit are bound by dyld through
+// LC_DYLD_INFO_ONLY bind opcodes into the __got slots. The binary
+// is PIE and ad-hoc signed (linker-signed style CodeDirectory,
+// SHA-256 page hashes), as Apple Silicon requires.
+const MACHO_BASE: u64 = 0x1_0000_0000;
+const MACHO_CODE_OFF: usize = 0x1000;
+const MACHO_GOT_OFF: usize = 0x900; // in __DATA
+
+fn sha256(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64) * 8;
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes(chunk[i * 4..i * 4 + 4].try_into().unwrap());
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+    let mut out = [0u8; 32];
+    for (i, v) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&v.to_be_bytes());
+    }
+    out
+}
+
+fn build_macho(code: &mut Code, data_label: u32, import_labels: &[u32; 3]) -> Vec<u8> {
+    let text_file_size = align_up(MACHO_CODE_OFF + code.bytes.len(), 0x4000);
+    let data_va = MACHO_BASE + text_file_size as u64;
+    let data_file_off = text_file_size;
+    let linkedit_file_off = data_file_off + 0x4000;
+    code.abs_labels.insert(data_label, data_va);
+    for (i, label) in import_labels.iter().enumerate() {
+        code.abs_labels
+            .insert(*label, data_va + (MACHO_GOT_OFF + i * 8) as u64);
+    }
+    code.resolve();
+
+    // __LINKEDIT contents: bind opcodes, symtab, strtab, indirect
+    // symbols, then the code signature (16-byte aligned).
+    let symbols: [&[u8]; 3] = [b"_mmap\0", b"_write\0", b"_exit\0"];
+    let mut bind: Vec<u8> = Vec::new();
+    bind.push(0x11); // BIND_OPCODE_SET_DYLIB_ORDINAL_IMM(1)
+    bind.push(0x72); // SET_SEGMENT_AND_OFFSET_ULEB, segment 2 (__DATA)
+    bind.extend_from_slice(&[0x80, 0x12]); // ULEB 0x900
+    bind.push(0x51); // SET_TYPE_IMM(1 = pointer)
+    for sym in symbols {
+        bind.push(0x40); // SET_SYMBOL_TRAILING_FLAGS_IMM(0)
+        bind.extend_from_slice(sym);
+        bind.push(0x90); // DO_BIND
+    }
+    bind.push(0x00); // DONE
+    while !bind.len().is_multiple_of(8) {
+        bind.push(0);
+    }
+    let bind_off = linkedit_file_off;
+    let symtab_off = bind_off + bind.len();
+    // strtab: "\0_mmap\0_write\0_exit\0"
+    let mut strtab: Vec<u8> = vec![0];
+    let mut str_offsets = [0u32; 3];
+    for (i, sym) in symbols.iter().enumerate() {
+        str_offsets[i] = strtab.len() as u32;
+        strtab.extend_from_slice(sym);
+    }
+    let strtab_off = symtab_off + 3 * 16;
+    let indirect_off = align_up(strtab_off + strtab.len(), 4);
+    let sig_off = align_up(indirect_off + 3 * 4, 16);
+    let code_limit = sig_off;
+    let n_code_slots = code_limit.div_ceil(4096);
+    // CodeDirectory (version 0x20400, 88-byte header) + ident + hashes.
+    let ident: &[u8] = b"pmd\0";
+    let cd_header_len = 88usize;
+    let hash_off = cd_header_len + ident.len();
+    let cd_len = hash_off + n_code_slots * 32;
+    let super_len = 12 + 8 + cd_len; // superblob header + index + CD
+    let linkedit_len = (sig_off - linkedit_file_off) + super_len;
+    let linkedit_vmsize = align_up(linkedit_len, 0x4000);
+    let linkedit_va = data_va + 0x4000;
+
+    // Load commands.
+    let mut cmds: Vec<u8> = Vec::new();
+    let mut ncmds = 0u32;
+    let push32 = |cmds: &mut Vec<u8>, v: u32| cmds.extend_from_slice(&v.to_le_bytes());
+    let push64 = |cmds: &mut Vec<u8>, v: u64| cmds.extend_from_slice(&v.to_le_bytes());
+    let segname = |cmds: &mut Vec<u8>, name: &[u8]| {
+        let mut buf = [0u8; 16];
+        buf[..name.len()].copy_from_slice(name);
+        cmds.extend_from_slice(&buf);
+    };
+    // LC_SEGMENT_64 __PAGEZERO
+    ncmds += 1;
+    push32(&mut cmds, 0x19);
+    push32(&mut cmds, 72);
+    segname(&mut cmds, b"__PAGEZERO");
+    push64(&mut cmds, 0);
+    push64(&mut cmds, MACHO_BASE);
+    push64(&mut cmds, 0);
+    push64(&mut cmds, 0);
+    push32(&mut cmds, 0);
+    push32(&mut cmds, 0);
+    push32(&mut cmds, 0);
+    push32(&mut cmds, 0);
+    // LC_SEGMENT_64 __TEXT + __text section
+    ncmds += 1;
+    push32(&mut cmds, 0x19);
+    push32(&mut cmds, 72 + 80);
+    segname(&mut cmds, b"__TEXT");
+    push64(&mut cmds, MACHO_BASE);
+    push64(&mut cmds, text_file_size as u64);
+    push64(&mut cmds, 0);
+    push64(&mut cmds, text_file_size as u64);
+    push32(&mut cmds, 5);
+    push32(&mut cmds, 5);
+    push32(&mut cmds, 1);
+    push32(&mut cmds, 0);
+    segname(&mut cmds, b"__text");
+    segname(&mut cmds, b"__TEXT");
+    push64(&mut cmds, MACHO_BASE + MACHO_CODE_OFF as u64);
+    push64(&mut cmds, code.bytes.len() as u64);
+    push32(&mut cmds, MACHO_CODE_OFF as u32);
+    push32(&mut cmds, 4); // align 2^4
+    push32(&mut cmds, 0); // reloff
+    push32(&mut cmds, 0); // nreloc
+    push32(&mut cmds, 0x8000_0400); // pure + some instructions
+    push32(&mut cmds, 0);
+    push32(&mut cmds, 0);
+    push32(&mut cmds, 0);
+    // LC_SEGMENT_64 __DATA + __got section
+    ncmds += 1;
+    push32(&mut cmds, 0x19);
+    push32(&mut cmds, 72 + 80);
+    segname(&mut cmds, b"__DATA");
+    push64(&mut cmds, data_va);
+    push64(&mut cmds, 0x4000);
+    push64(&mut cmds, data_file_off as u64);
+    push64(&mut cmds, 0x4000);
+    push32(&mut cmds, 3);
+    push32(&mut cmds, 3);
+    push32(&mut cmds, 1);
+    push32(&mut cmds, 0);
+    segname(&mut cmds, b"__got");
+    segname(&mut cmds, b"__DATA");
+    push64(&mut cmds, data_va + MACHO_GOT_OFF as u64);
+    push64(&mut cmds, 24);
+    push32(&mut cmds, (data_file_off + MACHO_GOT_OFF) as u32);
+    push32(&mut cmds, 3);
+    push32(&mut cmds, 0);
+    push32(&mut cmds, 0);
+    push32(&mut cmds, 0x6); // S_NON_LAZY_SYMBOL_POINTERS
+    push32(&mut cmds, 0); // reserved1: indirect symbol index
+    push32(&mut cmds, 0);
+    push32(&mut cmds, 0);
+    // LC_SEGMENT_64 __LINKEDIT
+    ncmds += 1;
+    push32(&mut cmds, 0x19);
+    push32(&mut cmds, 72);
+    segname(&mut cmds, b"__LINKEDIT");
+    push64(&mut cmds, linkedit_va);
+    push64(&mut cmds, linkedit_vmsize as u64);
+    push64(&mut cmds, linkedit_file_off as u64);
+    push64(&mut cmds, linkedit_len as u64);
+    push32(&mut cmds, 1);
+    push32(&mut cmds, 1);
+    push32(&mut cmds, 0);
+    push32(&mut cmds, 0);
+    // LC_DYLD_INFO_ONLY
+    ncmds += 1;
+    push32(&mut cmds, 0x22);
+    push32(&mut cmds, 48);
+    for v in [
+        0u32,
+        0,
+        bind_off as u32,
+        bind.len() as u32,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ] {
+        push32(&mut cmds, v);
+    }
+    // LC_SYMTAB
+    ncmds += 1;
+    push32(&mut cmds, 0x2);
+    push32(&mut cmds, 24);
+    push32(&mut cmds, symtab_off as u32);
+    push32(&mut cmds, 3);
+    push32(&mut cmds, strtab_off as u32);
+    push32(&mut cmds, strtab.len() as u32);
+    // LC_DYSYMTAB (only indirect symbols populated)
+    ncmds += 1;
+    push32(&mut cmds, 0xb);
+    push32(&mut cmds, 80);
+    for i in 0..18 {
+        let v = match i {
+            12 => indirect_off as u32,
+            13 => 3,
+            _ => 0,
+        };
+        push32(&mut cmds, v);
+    }
+    // LC_LOAD_DYLINKER
+    ncmds += 1;
+    let dyld_path: &[u8] = b"/usr/lib/dyld\0";
+    let cmd_size = align_up(12 + dyld_path.len(), 8);
+    push32(&mut cmds, 0xe);
+    push32(&mut cmds, cmd_size as u32);
+    push32(&mut cmds, 12);
+    cmds.extend_from_slice(dyld_path);
+    while !cmds.len().is_multiple_of(8) {
+        cmds.push(0);
+    }
+    // LC_LOAD_DYLIB libSystem
+    ncmds += 1;
+    let lib_path: &[u8] = b"/usr/lib/libSystem.B.dylib\0";
+    let cmd_size = align_up(24 + lib_path.len(), 8);
+    push32(&mut cmds, 0xc);
+    push32(&mut cmds, cmd_size as u32);
+    push32(&mut cmds, 24);
+    push32(&mut cmds, 2); // timestamp
+    push32(&mut cmds, 0x054c_0000); // current version
+    push32(&mut cmds, 0x0001_0000); // compat version
+    cmds.extend_from_slice(lib_path);
+    while !cmds.len().is_multiple_of(8) {
+        cmds.push(0);
+    }
+    // LC_BUILD_VERSION (macOS 11.0, SDK 15.0)
+    ncmds += 1;
+    push32(&mut cmds, 0x32);
+    push32(&mut cmds, 24);
+    push32(&mut cmds, 1); // platform macos
+    push32(&mut cmds, 0x000b_0000);
+    push32(&mut cmds, 0x000f_0000);
+    push32(&mut cmds, 0);
+    // LC_MAIN
+    ncmds += 1;
+    push32(&mut cmds, 0x8000_0028);
+    push32(&mut cmds, 24);
+    push64(&mut cmds, MACHO_CODE_OFF as u64);
+    push64(&mut cmds, 64 << 20); // stack size
+                                 // LC_CODE_SIGNATURE
+    ncmds += 1;
+    push32(&mut cmds, 0x1d);
+    push32(&mut cmds, 16);
+    push32(&mut cmds, sig_off as u32);
+    push32(&mut cmds, super_len as u32);
+
+    // Assemble the file.
+    let total_len = sig_off + super_len;
+    let mut out = vec![0u8; total_len];
+    // mach_header_64
+    let hdr: [u32; 8] = [
+        0xfeed_facf,
+        0x0100_000c, // CPU_TYPE_ARM64
+        0,
+        2, // MH_EXECUTE
+        ncmds,
+        cmds.len() as u32,
+        0x0020_0085, // NOUNDEFS | DYLDLINK | TWOLEVEL | PIE
+        0,
+    ];
+    for (i, v) in hdr.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    out[32..32 + cmds.len()].copy_from_slice(&cmds);
+    out[MACHO_CODE_OFF..MACHO_CODE_OFF + code.bytes.len()].copy_from_slice(&code.bytes);
+    out[bind_off..bind_off + bind.len()].copy_from_slice(&bind);
+    for i in 0..3 {
+        let b = symtab_off + i * 16;
+        out[b..b + 4].copy_from_slice(&str_offsets[i].to_le_bytes());
+        out[b + 4] = 0x01; // N_UNDF | N_EXT
+        out[b + 5] = 0; // n_sect
+        out[b + 6..b + 8].copy_from_slice(&0x0100u16.to_le_bytes()); // N_DESC: lib ordinal 1
+                                                                     // n_value = 0
+        out[indirect_off + i * 4..indirect_off + i * 4 + 4]
+            .copy_from_slice(&(i as u32).to_le_bytes());
+    }
+    out[strtab_off..strtab_off + strtab.len()].copy_from_slice(&strtab);
+    // Code signature superblob (big-endian fields).
+    let be32 = |out: &mut [u8], off: usize, v: u32| {
+        out[off..off + 4].copy_from_slice(&v.to_be_bytes());
+    };
+    let be64 = |out: &mut [u8], off: usize, v: u64| {
+        out[off..off + 8].copy_from_slice(&v.to_be_bytes());
+    };
+    be32(&mut out, sig_off, 0xfade_0cc0); // CSMAGIC_EMBEDDED_SIGNATURE
+    be32(&mut out, sig_off + 4, super_len as u32);
+    be32(&mut out, sig_off + 8, 1); // count
+    be32(&mut out, sig_off + 12, 0); // CSSLOT_CODEDIRECTORY
+    be32(&mut out, sig_off + 16, 20); // offset of CodeDirectory
+    let cd = sig_off + 20;
+    be32(&mut out, cd, 0xfade_0c02); // CSMAGIC_CODEDIRECTORY
+    be32(&mut out, cd + 4, cd_len as u32);
+    be32(&mut out, cd + 8, 0x0002_0400); // version
+    be32(&mut out, cd + 12, 0x0002_0002); // CS_ADHOC | CS_LINKER_SIGNED
+    be32(&mut out, cd + 16, hash_off as u32);
+    be32(&mut out, cd + 20, cd_header_len as u32); // ident offset
+    be32(&mut out, cd + 24, 0); // nSpecialSlots
+    be32(&mut out, cd + 28, n_code_slots as u32);
+    be32(&mut out, cd + 32, code_limit as u32);
+    out[cd + 36] = 32; // hashSize (SHA-256)
+    out[cd + 37] = 2; // hashType SHA-256
+    out[cd + 38] = 0; // platform
+    out[cd + 39] = 12; // pageSize log2 = 4096
+                       // spare2/scatter/team/spare3/codeLimit64 = 0 (cd+40..cd+64)
+    be64(&mut out, cd + 64, 0); // execSegBase
+    be64(&mut out, cd + 72, text_file_size as u64); // execSegLimit
+    be64(&mut out, cd + 80, 1); // execSegFlags: main binary
+    out[cd + cd_header_len..cd + cd_header_len + ident.len()].copy_from_slice(ident);
+    for i in 0..n_code_slots {
+        let start = i * 4096;
+        let end = (start + 4096).min(code_limit);
+        let hash = sha256(&out[start..end]);
+        let dst = cd + hash_off + i * 32;
+        out[dst..dst + 32].copy_from_slice(&hash);
+    }
+    out
 }
 
 // ---------- x86_64 backend ----------
@@ -1220,6 +1825,20 @@ mod x86 {
         )
     }
 
+    /// Windows x86_64 PE (1.0.7 core subset): same inline codegen,
+    /// kernel32 imports for heap/write/exit instead of syscalls.
+    pub fn compile_windows(prog: &Program, plan: &Plan) -> Vec<u8> {
+        let mut cx = Cx::new_windows(prog, plan);
+        cx.emit_start();
+        cx.emit_helpers();
+        for seg in 0..plan.segments.len() {
+            cx.emit_segment(seg);
+        }
+        cx.emit_stubs();
+        cx.pool.append_strings(&mut cx.code);
+        build_pe(&mut cx.code, cx.data_label, &cx.imports)
+    }
+
     struct Cx<'a> {
         prog: &'a Program,
         plan: &'a Plan,
@@ -1237,10 +1856,20 @@ mod x86 {
         data_label: u32,
         /// Entry label of the embedded native runtime (pmd_rt).
         rt: u32,
+        /// Windows PE target: kernel32 import slots
+        /// [VirtualAlloc, GetStdHandle, WriteFile, ExitProcess].
+        windows: bool,
+        imports: [u32; 4],
     }
 
     impl<'a> Cx<'a> {
         fn new(prog: &'a Program, plan: &'a Plan) -> Cx<'a> {
+            Cx::new_os(prog, plan, false)
+        }
+        fn new_windows(prog: &'a Program, plan: &'a Plan) -> Cx<'a> {
+            Cx::new_os(prog, plan, true)
+        }
+        fn new_os(prog: &'a Program, plan: &'a Plan, windows: bool) -> Cx<'a> {
             let mut code = Code::new();
             let frame_labels = (0..prog.frames.len()).map(|_| code.label()).collect();
             let seg_entry_labels = (0..plan.segments.len()).map(|_| code.label()).collect();
@@ -1253,7 +1882,11 @@ mod x86 {
             let print_bool = code.label();
             let data_label = code.label();
             let rt = code.label();
-            if plan.needs_ffi {
+            let imports = [code.label(), code.label(), code.label(), code.label()];
+            if windows {
+                code.code_offset = PE_HEADER_SIZE;
+                code.base_vaddr = PE_IMAGE_BASE + (PE_TEXT_RVA - PE_HEADER_SIZE) as u64;
+            } else if plan.needs_ffi {
                 code.code_offset = DYN_CODE_OFFSET;
             }
             Cx {
@@ -1272,6 +1905,8 @@ mod x86 {
                 print_bool,
                 data_label,
                 rt,
+                windows,
+                imports,
             }
         }
 
@@ -1755,7 +2390,61 @@ mod x86 {
             self.seg_entry_labels[self.plan.segments.len() - 1]
         }
 
+        /// call qword [rip + import slot] (Windows only).
+        fn call_import(&mut self, idx: usize) {
+            self.code.emit(&[0xff, 0x15]);
+            self.code.fixup(self.imports[idx], FixKind::X86Rel32);
+            self.code.emit_u32(0);
+        }
+
+        /// Windows entry: align stack, VirtualAlloc the bump heap,
+        /// run main, ExitProcess(0). Win32 calls get 32-byte shadow
+        /// space; kernel32 preserves rbx/r12-r15 (all AOT state).
+        fn emit_start_windows(&mut self) {
+            self.and_imm(RSP, -16);
+            self.xor_rr(12, 12);
+            self.xor_rr(13, 13);
+            self.xor_rr(14, 14);
+            self.emit_avx2_detect();
+            // VirtualAlloc(NULL, HEAP_SIZE, MEM_COMMIT|MEM_RESERVE,
+            //              PAGE_READWRITE)
+            self.xor_rr(RCX, RCX);
+            self.mov_imm64(RDX, HEAP_SIZE);
+            self.mov_imm64(8, 0x3000);
+            self.mov_imm64(9, 4);
+            self.sub_imm(RSP, 32);
+            self.call_import(0);
+            self.add_imm(RSP, 32);
+            let fail =
+                self.fail("pmd runtime error: cannot allocate heap (VirtualAlloc failed)\n".into());
+            self.test_rr(RAX, RAX);
+            self.jcc(CC_E, fail);
+            self.mov_rr(15, RAX);
+            self.rex(true, false, false, false);
+            self.code.emit(&[0x8d]);
+            self.modrm(2, RCX, RAX);
+            self.code.emit(&(HEAP_SIZE as i32).to_le_bytes());
+            self.rex(true, false, false, false);
+            self.code.emit(&[0x89]);
+            self.modrm(0, RCX, RBP);
+            self.code.fixup(self.data_label, FixKind::X86Rel32);
+            self.code.emit_u32(0); // mov [rip+heap_end], rcx
+            self.emit_globals_init();
+            self.xor_rr(RDI, RDI);
+            self.xor_rr(RSI, RSI);
+            let main = self.main_label();
+            self.call(main);
+            self.xor_rr(RCX, RCX); // ExitProcess(0)
+            self.sub_imm(RSP, 32);
+            self.call_import(3);
+            self.code.emit(&[0xcc]); // unreachable
+        }
+
         fn emit_start(&mut self) {
+            if self.windows {
+                self.emit_start_windows();
+                return;
+            }
             // r12 = steps, r13 = depth, r14 = calls := 0
             self.xor_rr(12, 12);
             self.xor_rr(13, 13);
@@ -1834,6 +2523,71 @@ mod x86 {
             }
         }
 
+        /// Windows write_all(rdi = fd 1/2, rsi = ptr, rdx = len):
+        /// GetStdHandle + WriteFile loop. Own stack frame with
+        /// 16-byte alignment for the Win32 ABI; locals at
+        /// [rsp+48]=written, [rsp+56]=handle, [rsp+64]=ptr,
+        /// [rsp+72]=remaining (shadow space is [rsp..rsp+32),
+        /// the 5th argument slot is [rsp+32]).
+        fn emit_write_all_windows(&mut self) {
+            self.push_reg(RBP);
+            self.mov_rr(RBP, RSP);
+            self.and_imm(RSP, -16);
+            self.sub_imm(RSP, 96);
+            // handle = GetStdHandle(fd == 2 ? -12 : -11)
+            self.cmp_imm(RDI, 2);
+            let stdout_l = self.code.label();
+            let have_fd = self.code.label();
+            self.jcc(CC_NE, stdout_l);
+            self.mov_imm64(RCX, (-12i64) as u64);
+            self.jmp(have_fd);
+            self.code.place(stdout_l);
+            self.mov_imm64(RCX, (-11i64) as u64);
+            self.code.place(have_fd);
+            self.store_base_disp(RSI, RSP, 64);
+            self.store_base_disp(RDX, RSP, 72);
+            self.call_import(1); // GetStdHandle
+            self.store_base_disp(RAX, RSP, 56);
+            let loop_l = self.code.label();
+            let done_l = self.code.label();
+            self.code.place(loop_l);
+            self.load_base_disp(RDX, RSP, 72);
+            self.test_rr(RDX, RDX);
+            self.jcc(CC_LE, done_l);
+            self.load_base_disp(RCX, RSP, 56); // handle
+            self.load_base_disp(RDX, RSP, 64); // ptr
+                                               // WriteFile(handle, ptr, len, &written, NULL):
+                                               // rcx=handle, rdx=ptr, r8=len, r9=&written, [rsp+32]=0
+            self.load_base_disp(8, RSP, 72);
+            self.rex(true, false, false, false);
+            self.code.emit(&[0x8d]);
+            self.modrm(1, 9, RSP);
+            self.code.emit(&[0x24, 48]); // lea r9,[rsp+48]
+            self.xor_rr(RAX, RAX);
+            self.store_base_disp(RAX, RSP, 32);
+            self.call_import(2); // WriteFile
+            self.test_rr(RAX, RAX);
+            self.jcc(CC_E, self.exit_fail);
+            // written (u32) at [rsp+48]
+            self.rex(false, false, false, false);
+            self.code.emit(&[0x8b]);
+            self.modrm(1, RAX, RSP);
+            self.code.emit(&[0x24, 48]); // mov eax,[rsp+48]
+            self.test_rr(RAX, RAX);
+            self.jcc(CC_E, self.exit_fail);
+            self.load_base_disp(RCX, RSP, 64);
+            self.add_rr(RCX, RAX);
+            self.store_base_disp(RCX, RSP, 64);
+            self.load_base_disp(RCX, RSP, 72);
+            self.sub_rr(RCX, RAX);
+            self.store_base_disp(RCX, RSP, 72);
+            self.jmp(loop_l);
+            self.code.place(done_l);
+            self.mov_rr(RSP, RBP);
+            self.pop_reg(RBP);
+            self.ret();
+        }
+
         fn emit_helpers(&mut self) {
             // alloc(rdi = size) -> rax = ptr. Clobbers rax, rdi only.
             self.code.place(self.alloc);
@@ -1856,26 +2610,38 @@ mod x86 {
             // write_all(rdi = fd, rsi = ptr, rdx = len)
             // Clobbers rax, rcx, rdx, rsi, rdi, r11.
             self.code.place(self.write_all);
-            let loop_l = self.code.label();
-            let done_l = self.code.label();
-            self.code.place(loop_l);
-            self.test_rr(RDX, RDX);
-            self.jcc(CC_LE, done_l);
-            self.mov_imm64(RAX, 1); // write
-            self.code.emit(&[0x0f, 0x05]);
-            self.test_rr(RAX, RAX);
-            self.jcc(CC_LE, self.exit_fail);
-            self.add_rr(RSI, RAX);
-            self.sub_rr(RDX, RAX);
-            self.jmp(loop_l);
-            self.code.place(done_l);
-            self.ret();
+            if self.windows {
+                self.emit_write_all_windows();
+            } else {
+                let loop_l = self.code.label();
+                let done_l = self.code.label();
+                self.code.place(loop_l);
+                self.test_rr(RDX, RDX);
+                self.jcc(CC_LE, done_l);
+                self.mov_imm64(RAX, 1); // write
+                self.code.emit(&[0x0f, 0x05]);
+                self.test_rr(RAX, RAX);
+                self.jcc(CC_LE, self.exit_fail);
+                self.add_rr(RSI, RAX);
+                self.sub_rr(RDX, RAX);
+                self.jmp(loop_l);
+                self.code.place(done_l);
+                self.ret();
+            }
 
             // exit_fail: exit(1)
             self.code.place(self.exit_fail);
-            self.mov_imm64(RDI, 1);
-            self.mov_imm64(RAX, 60);
-            self.code.emit(&[0x0f, 0x05]);
+            if self.windows {
+                self.and_imm(RSP, -16);
+                self.mov_imm64(RCX, 1); // ExitProcess(1)
+                self.sub_imm(RSP, 32);
+                self.call_import(3);
+                self.code.emit(&[0xcc]);
+            } else {
+                self.mov_imm64(RDI, 1);
+                self.mov_imm64(RAX, 60);
+                self.code.emit(&[0x0f, 0x05]);
+            }
 
             // fail_msg(rsi = ptr, rdx = len): write to stderr, exit(1)
             self.code.place(self.fail_msg);
@@ -2811,7 +3577,15 @@ mod x86 {
             }
             // ctx[11..14] = dlopen/dlsym/dlerror from the GOT (FFI
             // dynamic binaries only; zero in static binaries).
-            if matches!(f.op, Op::FfiCallI64 | Op::FfiCallStr) {
+            if matches!(
+                f.op,
+                Op::FfiCallI64
+                    | Op::FfiCallStr
+                    | Op::SqliteOpen
+                    | Op::SqliteExec
+                    | Op::SqliteQuery
+                    | Op::SqliteClose
+            ) {
                 for (ctx_off, got_off) in [
                     (88, GOT_DLOPEN_OFF),
                     (96, GOT_DLSYM_OFF),
@@ -3953,6 +4727,21 @@ mod arm {
         )
     }
 
+    /// macOS ARM64 Mach-O (1.0.7 core subset): same inline
+    /// codegen, libSystem _mmap/_write/_exit via __got instead of
+    /// Linux syscalls.
+    pub fn compile_macos(prog: &Program, plan: &Plan) -> Vec<u8> {
+        let mut cx = Cx::new_macos(prog, plan);
+        cx.emit_start();
+        cx.emit_helpers();
+        for seg in 0..plan.segments.len() {
+            cx.emit_segment(seg);
+        }
+        cx.emit_stubs();
+        cx.pool.append_strings(&mut cx.code);
+        build_macho(&mut cx.code, cx.data_label, &cx.imports)
+    }
+
     struct Cx<'a> {
         prog: &'a Program,
         plan: &'a Plan,
@@ -3970,10 +4759,20 @@ mod arm {
         data_label: u32,
         /// Entry label of the embedded native runtime (pmd_rt).
         rt: u32,
+        /// macOS Mach-O target: libSystem __got slots
+        /// [_mmap, _write, _exit].
+        macos: bool,
+        imports: [u32; 3],
     }
 
     impl<'a> Cx<'a> {
         fn new(prog: &'a Program, plan: &'a Plan) -> Cx<'a> {
+            Cx::new_os(prog, plan, false)
+        }
+        fn new_macos(prog: &'a Program, plan: &'a Plan) -> Cx<'a> {
+            Cx::new_os(prog, plan, true)
+        }
+        fn new_os(prog: &'a Program, plan: &'a Plan, macos: bool) -> Cx<'a> {
             let mut code = Code::new();
             let frame_labels = (0..prog.frames.len()).map(|_| code.label()).collect();
             let seg_entry_labels = (0..plan.segments.len()).map(|_| code.label()).collect();
@@ -3986,7 +4785,11 @@ mod arm {
             let print_bool = code.label();
             let data_label = code.label();
             let rt = code.label();
-            if plan.needs_ffi {
+            let imports = [code.label(), code.label(), code.label()];
+            if macos {
+                code.code_offset = MACHO_CODE_OFF;
+                code.base_vaddr = MACHO_BASE;
+            } else if plan.needs_ffi {
                 code.code_offset = DYN_CODE_OFFSET;
             }
             Cx {
@@ -4005,6 +4808,8 @@ mod arm {
                 print_bool,
                 data_label,
                 rt,
+                macos,
+                imports,
             }
         }
 
@@ -4299,7 +5104,53 @@ mod arm {
     }
 
     impl<'a> Cx<'a> {
+        /// blr through a libSystem __got slot (macOS only).
+        fn call_import(&mut self, idx: usize) {
+            self.adrp_add(16, self.imports[idx]);
+            self.ldr_off(16, 16, 0);
+            self.insn(0xd63f_0200); // blr x16
+        }
+
+        /// macOS entry (LC_MAIN): dyld calls us like main(); save
+        /// x30, _mmap the bump heap, run main, return 0.
+        fn emit_start_macos(&mut self) {
+            self.str_pre(30, SP, -16);
+            self.mov_imm(20, 0);
+            self.mov_imm(21, MAX_STEPS);
+            self.mov_imm(22, 0);
+            self.mov_imm(23, 0);
+            // _mmap(NULL, HEAP_SIZE, PROT_READ|PROT_WRITE,
+            //       MAP_PRIVATE|MAP_ANON (0x1002), -1, 0)
+            self.mov_imm(0, 0);
+            self.mov_imm(1, HEAP_SIZE);
+            self.mov_imm(2, 3);
+            self.mov_imm(3, 0x1002);
+            self.mov_imm(4, u64::MAX);
+            self.mov_imm(5, 0);
+            self.call_import(0);
+            let fail = self.fail("pmd runtime error: cannot allocate heap (mmap failed)\n".into());
+            self.cbz(0, fail);
+            self.mov_imm(16, u64::MAX); // MAP_FAILED
+            self.cmp_reg(0, 16);
+            self.bcond(EQ, fail);
+            self.mov_reg(24, 0);
+            self.mov_imm(25, HEAP_SIZE);
+            self.add_reg(25, 25, 0);
+            self.emit_globals_init();
+            self.mov_imm(0, 0);
+            self.mov_imm(1, 0);
+            let main = self.seg_entry_labels[self.plan.segments.len() - 1];
+            self.bl(main);
+            self.mov_imm(0, 0);
+            self.ldr_post(30, SP, 16);
+            self.ret();
+        }
+
         fn emit_start(&mut self) {
+            if self.macos {
+                self.emit_start_macos();
+                return;
+            }
             self.mov_imm(20, 0); // steps
             self.mov_imm(21, MAX_STEPS); // step limit
             self.mov_imm(22, 0); // call depth
@@ -4382,27 +5233,51 @@ mod arm {
 
             // write_all(x0 = fd, x1 = ptr, x2 = len). Clobbers x0,x8,x9.
             self.code.place(self.write_all);
-            self.mov_reg(9, 0);
-            let loop_l = self.code.label();
-            let done_l = self.code.label();
-            self.code.place(loop_l);
-            self.cbz(2, done_l);
-            self.mov_reg(0, 9);
-            self.mov_imm(8, 64); // write
-            self.svc();
-            self.cmp_imm(0, 0);
-            self.bcond(LE, self.exit_fail);
-            self.add_reg(1, 1, 0);
-            self.sub_reg(2, 2, 0);
-            self.b(loop_l);
-            self.code.place(done_l);
-            self.ret();
+            if self.macos {
+                // _write loop; save x30 (blr clobbers it).
+                self.str_pre(30, SP, -16);
+                self.mov_reg(9, 0);
+                let loop_l = self.code.label();
+                let done_l = self.code.label();
+                self.code.place(loop_l);
+                self.cbz(2, done_l);
+                self.mov_reg(0, 9);
+                self.call_import(1); // _write
+                self.cmp_imm(0, 0);
+                self.bcond(LE, self.exit_fail);
+                self.add_reg(1, 1, 0);
+                self.sub_reg(2, 2, 0);
+                self.b(loop_l);
+                self.code.place(done_l);
+                self.ldr_post(30, SP, 16);
+                self.ret();
+            } else {
+                self.mov_reg(9, 0);
+                let loop_l = self.code.label();
+                let done_l = self.code.label();
+                self.code.place(loop_l);
+                self.cbz(2, done_l);
+                self.mov_reg(0, 9);
+                self.mov_imm(8, 64); // write
+                self.svc();
+                self.cmp_imm(0, 0);
+                self.bcond(LE, self.exit_fail);
+                self.add_reg(1, 1, 0);
+                self.sub_reg(2, 2, 0);
+                self.b(loop_l);
+                self.code.place(done_l);
+                self.ret();
+            }
 
             // exit_fail: exit(1)
             self.code.place(self.exit_fail);
             self.mov_imm(0, 1);
-            self.mov_imm(8, 93);
-            self.svc();
+            if self.macos {
+                self.call_import(2); // _exit
+            } else {
+                self.mov_imm(8, 93);
+                self.svc();
+            }
 
             // fail_msg(x1 = ptr, x2 = len): write to stderr, exit(1)
             self.code.place(self.fail_msg);
@@ -5304,7 +6179,15 @@ mod arm {
                 self.str_off(10, 9, 72);
                 self.str_off(10, 9, 80);
             }
-            if matches!(f.op, Op::FfiCallI64 | Op::FfiCallStr) {
+            if matches!(
+                f.op,
+                Op::FfiCallI64
+                    | Op::FfiCallStr
+                    | Op::SqliteOpen
+                    | Op::SqliteExec
+                    | Op::SqliteQuery
+                    | Op::SqliteClose
+            ) {
                 for (ctx_off, got_off) in [
                     (88, GOT_DLOPEN_OFF),
                     (96, GOT_DLSYM_OFF),

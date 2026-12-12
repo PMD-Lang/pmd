@@ -25,7 +25,7 @@
 //! error handling with `result_try` propagation, and capability-gated
 //! C-ABI FFI (`ffi` capability); the HTTP runtime gains keep-alive,
 //! custom handler headers, chunked bodies, and gzip. Phase 8 grows
-//! the ecosystem without new opcodes (AOT coverage stays 112/112):
+//! the ecosystem without new opcodes (AOT coverage stays 116/116):
 //! a package registry (index + immutable published versions) and git
 //! dependencies beside path dependencies (see `pkg`), MCP resources
 //! and prompts (see `mcp`), LSP completion/hover/definition (see
@@ -93,7 +93,9 @@ pub mod cap {
     pub const RANDOM: u64 = 1 << 5;
     /// C-ABI FFI: full native-code trust boundary (dlopen/dlsym).
     pub const FFI: u64 = 1 << 6;
-    pub const ALL: u64 = STDIO | FS_READ | FS_WRITE | NET | CLOCK | RANDOM | FFI;
+    /// SQLite database access through the system libsqlite3 (1.0.7).
+    pub const DB: u64 = 1 << 7;
+    pub const ALL: u64 = STDIO | FS_READ | FS_WRITE | NET | CLOCK | RANDOM | FFI | DB;
 
     pub fn parse(name: &str) -> Option<u64> {
         match name {
@@ -104,6 +106,7 @@ pub mod cap {
             "clock" => Some(CLOCK),
             "random" => Some(RANDOM),
             "ffi" => Some(FFI),
+            "db" => Some(DB),
             _ => None,
         }
     }
@@ -130,6 +133,9 @@ pub mod cap {
         }
         if mask & FFI != 0 {
             out.push("ffi");
+        }
+        if mask & DB != 0 {
+            out.push("db");
         }
         out
     }
@@ -363,6 +369,11 @@ pub enum Op {
     ResultTry,
     FfiCallI64,
     FfiCallStr,
+    // 1.0.7: SQLite stdlib (system libsqlite3, capability `db`)
+    SqliteOpen,
+    SqliteExec,
+    SqliteQuery,
+    SqliteClose,
 }
 
 impl Op {
@@ -479,6 +490,10 @@ impl Op {
         Op::ResultTry,
         Op::FfiCallI64,
         Op::FfiCallStr,
+        Op::SqliteOpen,
+        Op::SqliteExec,
+        Op::SqliteQuery,
+        Op::SqliteClose,
     ];
 
     pub fn code(self) -> u8 {
@@ -595,6 +610,10 @@ impl Op {
             Op::ResultTry => 0xd0,
             Op::FfiCallI64 => 0xd1,
             Op::FfiCallStr => 0xd2,
+            Op::SqliteOpen => 0xd3,
+            Op::SqliteExec => 0xd4,
+            Op::SqliteQuery => 0xd5,
+            Op::SqliteClose => 0xd6,
         }
     }
     pub fn from_code(c: u8) -> Option<Op> {
@@ -714,6 +733,10 @@ impl Op {
             Op::ResultTry => "result_try",
             Op::FfiCallI64 => "ffi_call_i64",
             Op::FfiCallStr => "ffi_call_str",
+            Op::SqliteOpen => "sqlite_open",
+            Op::SqliteExec => "sqlite_exec",
+            Op::SqliteQuery => "sqlite_query",
+            Op::SqliteClose => "sqlite_close",
         }
     }
     pub fn from_name(s: &str) -> Option<Op> {
@@ -734,6 +757,7 @@ impl Op {
             Op::TimeNowMs => cap::CLOCK,
             Op::RandomSeed | Op::RandomNextI64 | Op::RandomRange | Op::RandomF64 => cap::RANDOM,
             Op::FfiCallI64 | Op::FfiCallStr => cap::FFI,
+            Op::SqliteOpen | Op::SqliteExec | Op::SqliteQuery | Op::SqliteClose => cap::DB,
             _ => 0,
         }
     }
@@ -2501,6 +2525,25 @@ fn verify_inner(prog: &Program) -> Result<Vec<Lane>, String> {
                     Lane::I64
                 }
             }
+            // 1.0.7 SQLite: handle is an opaque i64.
+            Op::SqliteOpen => {
+                expect(f.a, "path", Lane::Str)?;
+                Lane::I64
+            }
+            Op::SqliteExec => {
+                expect(f.a, "handle", Lane::I64)?;
+                expect(f.b, "sql", Lane::Str)?;
+                Lane::I64
+            }
+            Op::SqliteQuery => {
+                expect(f.a, "handle", Lane::I64)?;
+                expect(f.b, "sql", Lane::Str)?;
+                Lane::Str
+            }
+            Op::SqliteClose => {
+                expect(f.a, "handle", Lane::I64)?;
+                Lane::Bool
+            }
         };
         lanes.push(lane);
         arg_types.push(this_arg_types);
@@ -3814,7 +3857,9 @@ fn assemble_inner(source: &str) -> Result<Program, String> {
             | Op::ResultIsOk
             | Op::ResultUnwrap
             | Op::ResultErrMsg
-            | Op::ResultTry => {
+            | Op::ResultTry
+            | Op::SqliteOpen
+            | Op::SqliteClose => {
                 need(1)?;
                 Frame::new(op, r(args[0])?, -1, -1)
             }
@@ -4076,7 +4121,9 @@ pub fn decompile(prog: &Program) -> String {
             | Op::ResultIsOk
             | Op::ResultUnwrap
             | Op::ResultErrMsg
-            | Op::ResultTry => {
+            | Op::ResultTry
+            | Op::SqliteOpen
+            | Op::SqliteClose => {
                 format!("%{}", f.a)
             }
             _ => format!("%{} %{}", f.a, f.b),
@@ -5784,6 +5831,42 @@ impl<'a> Executor<'a> {
                     // Replay never dlopens or calls native code.
                     self.effect(pc, f.op.name(), input, |_| ffi_call(&spec, &args, pc))?
                 }
+                // 1.0.7 SQLite stdlib. Replay returns the recorded
+                // result without touching any database file.
+                Op::SqliteOpen => {
+                    let path = as_str(get(&slots, start, f.a, pc)?, pc)?;
+                    self.effect(pc, "sqlite_open", JsonValue::Str(path.clone()), |_| {
+                        sqlite_open(&path, pc).map(Value::I64)
+                    })?
+                }
+                Op::SqliteExec => {
+                    let handle = as_i64(get(&slots, start, f.a, pc)?, pc)?;
+                    let sql = as_str(get(&slots, start, f.b, pc)?, pc)?;
+                    let input = JsonValue::Obj(vec![
+                        ("handle".to_string(), JsonValue::Num(handle as f64)),
+                        ("sql".to_string(), JsonValue::Str(sql.clone())),
+                    ]);
+                    self.effect(pc, "sqlite_exec", input, |_| {
+                        sqlite_exec(handle, &sql, pc).map(Value::I64)
+                    })?
+                }
+                Op::SqliteQuery => {
+                    let handle = as_i64(get(&slots, start, f.a, pc)?, pc)?;
+                    let sql = as_str(get(&slots, start, f.b, pc)?, pc)?;
+                    let input = JsonValue::Obj(vec![
+                        ("handle".to_string(), JsonValue::Num(handle as f64)),
+                        ("sql".to_string(), JsonValue::Str(sql.clone())),
+                    ]);
+                    self.effect(pc, "sqlite_query", input, |_| {
+                        sqlite_query(handle, &sql, pc).map(Value::Str)
+                    })?
+                }
+                Op::SqliteClose => {
+                    let handle = as_i64(get(&slots, start, f.a, pc)?, pc)?;
+                    self.effect(pc, "sqlite_close", JsonValue::Num(handle as f64), |_| {
+                        sqlite_close(handle, pc).map(Value::Bool)
+                    })?
+                }
             };
             self.out.last = Some(value.clone());
             slots[pc - start] = Some(value);
@@ -5933,6 +6016,342 @@ fn ffi_call(spec: &FfiSpec, args: &[Value], pc: usize) -> Result<Value, String> 
 fn ffi_call(_spec: &FfiSpec, _args: &[Value], pc: usize) -> Result<Value, String> {
     Err(format!(
         "frame {pc}: ffi is only supported on Unix-like platforms"
+    ))
+}
+
+/// SQLite stdlib (1.0.7), gated by the `db` capability. Uses the
+/// system `libsqlite3` through dlopen/dlsym, exactly like FFI, so
+/// there is no bundled copy and no external crate. Handles are
+/// opaque i64 indexes into a process-wide table (never raw
+/// pointers), so a Pmd program cannot forge a database pointer.
+/// `sqlite_query` returns rows as a JSON array of objects
+/// (column name -> value; NULL -> null, INTEGER -> number,
+/// FLOAT -> number, TEXT -> string, BLOB -> base64-free hex string
+/// prefixed `blob:`). Library names tried, in order:
+/// libsqlite3.so.0, libsqlite3.so, libsqlite3.dylib,
+/// /usr/lib/libsqlite3.dylib, winsqlite3.dll, sqlite3.dll.
+#[cfg(unix)]
+mod sqlite {
+    use std::collections::HashMap;
+    use std::ffi::{c_char, c_void, CStr, CString};
+    use std::sync::{Mutex, OnceLock};
+
+    extern "C" {
+        fn dlopen(filename: *const c_char, flag: i32) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+    const RTLD_NOW: i32 = 2;
+
+    pub struct Api {
+        pub open: unsafe extern "C" fn(*const c_char, *mut *mut c_void) -> i32,
+        pub exec: unsafe extern "C" fn(
+            *mut c_void,
+            *const c_char,
+            *mut c_void,
+            *mut c_void,
+            *mut *mut c_char,
+        ) -> i32,
+        pub prepare: unsafe extern "C" fn(
+            *mut c_void,
+            *const c_char,
+            i32,
+            *mut *mut c_void,
+            *mut *const c_char,
+        ) -> i32,
+        pub step: unsafe extern "C" fn(*mut c_void) -> i32,
+        pub column_count: unsafe extern "C" fn(*mut c_void) -> i32,
+        pub column_name: unsafe extern "C" fn(*mut c_void, i32) -> *const c_char,
+        pub column_type: unsafe extern "C" fn(*mut c_void, i32) -> i32,
+        pub column_int64: unsafe extern "C" fn(*mut c_void, i32) -> i64,
+        pub column_double: unsafe extern "C" fn(*mut c_void, i32) -> f64,
+        pub column_text: unsafe extern "C" fn(*mut c_void, i32) -> *const u8,
+        pub column_blob: unsafe extern "C" fn(*mut c_void, i32) -> *const c_void,
+        pub column_bytes: unsafe extern "C" fn(*mut c_void, i32) -> i32,
+        pub finalize: unsafe extern "C" fn(*mut c_void) -> i32,
+        pub close: unsafe extern "C" fn(*mut c_void) -> i32,
+        pub errmsg: unsafe extern "C" fn(*mut c_void) -> *const c_char,
+        pub free: unsafe extern "C" fn(*mut c_void),
+        pub changes: unsafe extern "C" fn(*mut c_void) -> i32,
+    }
+
+    #[allow(clippy::missing_transmute_annotations)]
+    pub fn api(pc: usize) -> Result<&'static Api, String> {
+        static API: OnceLock<Option<Api>> = OnceLock::new();
+        let api = API.get_or_init(|| unsafe {
+            let names = [
+                "libsqlite3.so.0",
+                "libsqlite3.so",
+                "libsqlite3.dylib",
+                "/usr/lib/libsqlite3.dylib",
+            ];
+            let mut handle: *mut c_void = std::ptr::null_mut();
+            for name in names {
+                if let Ok(cs) = CString::new(name) {
+                    handle = dlopen(cs.as_ptr(), RTLD_NOW);
+                    if !handle.is_null() {
+                        break;
+                    }
+                }
+            }
+            if handle.is_null() {
+                return None;
+            }
+            macro_rules! sym {
+                ($name:literal) => {{
+                    let cs = CString::new($name).unwrap();
+                    let addr = dlsym(handle, cs.as_ptr());
+                    if addr.is_null() {
+                        return None;
+                    }
+                    std::mem::transmute::<usize, _>(addr as usize)
+                }};
+            }
+            Some(Api {
+                open: sym!("sqlite3_open"),
+                exec: sym!("sqlite3_exec"),
+                prepare: sym!("sqlite3_prepare_v2"),
+                step: sym!("sqlite3_step"),
+                column_count: sym!("sqlite3_column_count"),
+                column_name: sym!("sqlite3_column_name"),
+                column_type: sym!("sqlite3_column_type"),
+                column_int64: sym!("sqlite3_column_int64"),
+                column_double: sym!("sqlite3_column_double"),
+                column_text: sym!("sqlite3_column_text"),
+                column_blob: sym!("sqlite3_column_blob"),
+                column_bytes: sym!("sqlite3_column_bytes"),
+                finalize: sym!("sqlite3_finalize"),
+                close: sym!("sqlite3_close"),
+                errmsg: sym!("sqlite3_errmsg"),
+                free: sym!("sqlite3_free"),
+                changes: sym!("sqlite3_changes"),
+            })
+        });
+        api.as_ref().ok_or_else(|| {
+            format!(
+                "frame {pc}: sqlite: system libsqlite3 not found \
+                 (tried libsqlite3.so.0, libsqlite3.so, libsqlite3.dylib)"
+            )
+        })
+    }
+
+    pub fn table() -> &'static Mutex<HashMap<i64, usize>> {
+        static TABLE: OnceLock<Mutex<HashMap<i64, usize>>> = OnceLock::new();
+        TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    pub fn errmsg(api: &Api, db: *mut c_void) -> String {
+        unsafe {
+            let p = (api.errmsg)(db);
+            if p.is_null() {
+                "unknown sqlite error".to_string()
+            } else {
+                CStr::from_ptr(p).to_string_lossy().into_owned()
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn sqlite_db(handle: i64, pc: usize) -> Result<*mut std::ffi::c_void, String> {
+    sqlite::table()
+        .lock()
+        .unwrap()
+        .get(&handle)
+        .map(|a| *a as *mut std::ffi::c_void)
+        .ok_or_else(|| format!("frame {pc}: sqlite: handle {handle} is not open"))
+}
+
+#[cfg(unix)]
+fn sqlite_open(path: &str, pc: usize) -> Result<i64, String> {
+    use std::ffi::{c_void, CString};
+    let api = sqlite::api(pc)?;
+    let cs = CString::new(path)
+        .map_err(|_| format!("frame {pc}: sqlite_open path contains an interior NUL"))?;
+    let mut db: *mut c_void = std::ptr::null_mut();
+    // SAFETY: cs is NUL-terminated; db is a valid out-pointer.
+    let rc = unsafe { (api.open)(cs.as_ptr(), &mut db) };
+    if rc != 0 {
+        let msg = if db.is_null() {
+            format!("sqlite3_open returned {rc}")
+        } else {
+            let m = sqlite::errmsg(api, db);
+            unsafe { (api.close)(db) };
+            m
+        };
+        return Err(format!("frame {pc}: sqlite_open {path:?}: {msg}"));
+    }
+    static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
+    let handle = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    sqlite::table().lock().unwrap().insert(handle, db as usize);
+    Ok(handle)
+}
+
+#[cfg(unix)]
+fn sqlite_exec(handle: i64, sql: &str, pc: usize) -> Result<i64, String> {
+    use std::ffi::{c_char, CString};
+    let api = sqlite::api(pc)?;
+    let db = sqlite_db(handle, pc)?;
+    let cs = CString::new(sql)
+        .map_err(|_| format!("frame {pc}: sqlite_exec sql contains an interior NUL"))?;
+    let mut err: *mut c_char = std::ptr::null_mut();
+    // SAFETY: db is an open handle from sqlite_open; cs NUL-terminated.
+    let rc = unsafe {
+        (api.exec)(
+            db,
+            cs.as_ptr(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut err,
+        )
+    };
+    if rc != 0 {
+        let msg = if err.is_null() {
+            sqlite::errmsg(api, db)
+        } else {
+            let m = unsafe { std::ffi::CStr::from_ptr(err) }
+                .to_string_lossy()
+                .into_owned();
+            unsafe { (api.free)(err as *mut std::ffi::c_void) };
+            m
+        };
+        return Err(format!("frame {pc}: sqlite_exec: {msg}"));
+    }
+    Ok(unsafe { (api.changes)(db) } as i64)
+}
+
+#[cfg(unix)]
+fn sqlite_query(handle: i64, sql: &str, pc: usize) -> Result<String, String> {
+    use std::ffi::{c_void, CStr, CString};
+    let api = sqlite::api(pc)?;
+    let db = sqlite_db(handle, pc)?;
+    let cs = CString::new(sql)
+        .map_err(|_| format!("frame {pc}: sqlite_query sql contains an interior NUL"))?;
+    let mut stmt: *mut c_void = std::ptr::null_mut();
+    // SAFETY: db open; cs NUL-terminated; stmt valid out-pointer.
+    let rc = unsafe { (api.prepare)(db, cs.as_ptr(), -1, &mut stmt, std::ptr::null_mut()) };
+    if rc != 0 {
+        return Err(format!(
+            "frame {pc}: sqlite_query: {}",
+            sqlite::errmsg(api, db)
+        ));
+    }
+    if stmt.is_null() {
+        return Ok("[]".to_string());
+    }
+    let mut rows: Vec<JsonValue> = Vec::new();
+    loop {
+        // SAFETY: stmt from prepare; finalized below on every path.
+        let rc = unsafe { (api.step)(stmt) };
+        if rc == 101 {
+            break; // SQLITE_DONE
+        }
+        if rc != 100 {
+            // SQLITE_ROW expected
+            let msg = sqlite::errmsg(api, db);
+            unsafe { (api.finalize)(stmt) };
+            return Err(format!("frame {pc}: sqlite_query: {msg}"));
+        }
+        let ncols = unsafe { (api.column_count)(stmt) };
+        let mut pairs: Vec<(String, JsonValue)> = Vec::new();
+        for i in 0..ncols {
+            let name = unsafe {
+                let p = (api.column_name)(stmt, i);
+                if p.is_null() {
+                    format!("col{i}")
+                } else {
+                    CStr::from_ptr(p).to_string_lossy().into_owned()
+                }
+            };
+            // SQLITE_INTEGER=1 FLOAT=2 TEXT=3 BLOB=4 NULL=5
+            let value = unsafe {
+                match (api.column_type)(stmt, i) {
+                    1 => JsonValue::Num((api.column_int64)(stmt, i) as f64),
+                    2 => JsonValue::Num((api.column_double)(stmt, i)),
+                    3 => {
+                        let p = (api.column_text)(stmt, i);
+                        let len = (api.column_bytes)(stmt, i).max(0) as usize;
+                        if p.is_null() {
+                            JsonValue::Str(String::new())
+                        } else {
+                            JsonValue::Str(
+                                String::from_utf8_lossy(std::slice::from_raw_parts(p, len))
+                                    .into_owned(),
+                            )
+                        }
+                    }
+                    4 => {
+                        let p = (api.column_blob)(stmt, i) as *const u8;
+                        let len = (api.column_bytes)(stmt, i).max(0) as usize;
+                        let mut hex = String::from("blob:");
+                        if !p.is_null() {
+                            for b in std::slice::from_raw_parts(p, len) {
+                                hex.push_str(&format!("{b:02x}"));
+                            }
+                        }
+                        JsonValue::Str(hex)
+                    }
+                    _ => JsonValue::Null,
+                }
+            };
+            pairs.push((name, value));
+        }
+        rows.push(JsonValue::Obj(pairs));
+        if rows.len() > 100_000 {
+            unsafe { (api.finalize)(stmt) };
+            return Err(format!(
+                "frame {pc}: sqlite_query: more than 100000 rows; add a LIMIT"
+            ));
+        }
+    }
+    unsafe { (api.finalize)(stmt) };
+    let out = stringify_json(&JsonValue::Arr(rows))?;
+    check_size(out.len(), pc, "sqlite_query result")?;
+    Ok(out)
+}
+
+#[cfg(unix)]
+fn sqlite_close(handle: i64, pc: usize) -> Result<bool, String> {
+    let api = sqlite::api(pc)?;
+    let db = sqlite::table().lock().unwrap().remove(&handle);
+    match db {
+        Some(addr) => {
+            // SAFETY: addr came from sqlite3_open and is removed
+            // from the table first, so it cannot be closed twice.
+            let rc = unsafe { (api.close)(addr as *mut std::ffi::c_void) };
+            if rc != 0 {
+                return Err(format!(
+                    "frame {pc}: sqlite_close: {}",
+                    sqlite::errmsg(api, addr as *mut std::ffi::c_void)
+                ));
+            }
+            Ok(true)
+        }
+        None => Err(format!("frame {pc}: sqlite: handle {handle} is not open")),
+    }
+}
+
+#[cfg(not(unix))]
+fn sqlite_open(_path: &str, pc: usize) -> Result<i64, String> {
+    Err(format!(
+        "frame {pc}: sqlite is only supported on Unix-like platforms in this build"
+    ))
+}
+#[cfg(not(unix))]
+fn sqlite_exec(_handle: i64, _sql: &str, pc: usize) -> Result<i64, String> {
+    Err(format!(
+        "frame {pc}: sqlite is only supported on Unix-like platforms in this build"
+    ))
+}
+#[cfg(not(unix))]
+fn sqlite_query(_handle: i64, _sql: &str, pc: usize) -> Result<String, String> {
+    Err(format!(
+        "frame {pc}: sqlite is only supported on Unix-like platforms in this build"
+    ))
+}
+#[cfg(not(unix))]
+fn sqlite_close(_handle: i64, pc: usize) -> Result<bool, String> {
+    Err(format!(
+        "frame {pc}: sqlite is only supported on Unix-like platforms in this build"
     ))
 }
 

@@ -21,12 +21,12 @@ binary native độc lập, nhỏ gọn — không cần LLVM, không cần link
 - Website: <https://pmdlang.com>
 - Mã nguồn: <https://github.com/PMD-Lang/pmd>
 - Liên hệ: <thuong@pmdlang.com>
-- Bản phát hành hiện tại: **Pmd 1.0.6**
+- Bản phát hành hiện tại: **Pmd 1.0.7**
 - Giấy phép: **MIT OR Apache-2.0**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.6](https://img.shields.io/badge/Version-1.0.6-informational.svg)](./CHANGELOG.md)
-[![Spec: 112 opcodes](https://img.shields.io/badge/Spec-112%20opcodes-success.svg)](./SPEC.md)
+[![Version: 1.0.7](https://img.shields.io/badge/Version-1.0.7-informational.svg)](./CHANGELOG.md)
+[![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
 ## Pmd trong một cái nhìn
@@ -36,9 +36,9 @@ binary native độc lập, nhỏ gọn — không cần LLVM, không cần link
 | Ngôn ngữ | Pmd |
 | Định dạng nhị phân | `.pd`, phiên bản định dạng nhị phân 1.2 — frame lệnh cố định 16 byte (128 bit), magic `PMDC` |
 | Định dạng văn bản | `.pds` — bản liệt kê ký hiệu dễ đọc, chuyển đổi qua lại với `.pd` không mất thông tin |
-| Tập lệnh | 112 opcode |
+| Tập lệnh | 116 opcode |
 | Bộ kiểm chứng | Kiểm chứng tĩnh một lượt (thứ tự SSA, giới hạn, làn kiểu, chữ ký hàm, giới hạn gọi, capability) |
-| Backend native | 2 backend AOT không dùng LLVM: Linux `x86_64` và Linux `AArch64`, phủ đủ 112 opcode |
+| Backend native | AOT không dùng LLVM: Linux `x86_64`/`AArch64` phủ đủ 116 opcode; Windows PE và macOS Mach-O tập con lõi (59 opcode) |
 | Thư viện chuẩn | Chuỗi, bytes, mảng, JSON, file, thời gian, số ngẫu nhiên và mạng TCP tích hợp sẵn |
 | Công cụ cho AI | `pmd mcp` — máy chủ Model Context Protocol (tools, resources, prompts); `pmd lsp` cho trình soạn thảo |
 | Binary | `pmd` (một binary duy nhất: trình biên dịch, web server, Lambda runtime, quản lý gói, MCP/LSP, debugger) |
@@ -66,7 +66,7 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
    nguyên chưa được cấp.
 3. **Capability khai báo ngay từ đầu.** Header file 64 byte chứa mặt nạ
    capability (`stdio`, `fs_read`, `fs_write`, `net`, `clock`, `random`,
-   `ffi`). Chương trình không có capability mạng thì không mở được socket;
+   `ffi`, `db`). Chương trình không có capability mạng thì không mở được socket;
    không có capability hệ thống file thì không chạm được vào file. Bộ kiểm
    chứng từ chối vi phạm trước khi chương trình chạy, nên chương trình do
    agent viết tự mang theo bản khai quyền của chính nó.
@@ -86,7 +86,7 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
 
 ## Tính năng
 
-- **IR nhị phân 128 bit** — 112 opcode bao phủ luồng dữ liệu vô hướng và
+- **IR nhị phân 128 bit** — 116 opcode bao phủ luồng dữ liệu vô hướng và
   vector, điều khiển cấu trúc, hàm và đệ quy có giới hạn, closure có
   capture, biến toàn cục và hằng của module, kiểu result với truyền lỗi,
   chuỗi và bytes, mảng copy-on-write, JSON, và I/O theo capability
@@ -94,7 +94,7 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
 - **Bộ kiểm chứng một lượt** — thứ tự SSA, giới hạn, làn kiểu, chữ ký hàm,
   độ sâu/ngân sách gọi, cấu trúc vòng lặp và quyền capability đều được
   chứng minh tĩnh trước khi bất cứ thứ gì chạy.
-- **Trình biên dịch AOT native đầy đủ** — cả 112 opcode đều biên dịch được
+- **Trình biên dịch AOT native đầy đủ** — cả 116 opcode đều biên dịch được
   trên Linux `x86_64` lẫn `AArch64`, gồm chuỗi, JSON, truy cập file và
   mạng, closure và handler web. Đầu ra là file thực thi ELF64 tĩnh gọi
   syscall trực tiếp; chương trình dùng FFI thì liên kết động qua
@@ -280,7 +280,7 @@ binary toolchain `pmd` là 3,131,864 B; build sạch toolchain
 
 ## Cài đặt
 
-> **Trạng thái:** Pmd 1.0.6 là bản phát hành ổn định hiện tại. Pmd **chưa
+> **Trạng thái:** Pmd 1.0.7 là bản phát hành ổn định hiện tại. Pmd **chưa
 > có trong kho gói Ubuntu chính thức** — `sudo apt install pmd` hiện chưa
 > dùng được. Các đường hỗ trợ là gói `.deb`, tarball phát hành, script cài
 > đặt, hoặc build từ mã nguồn bằng Cargo. Kho APT riêng và, dài hạn, đưa
@@ -290,12 +290,12 @@ binary toolchain `pmd` là 3,131,864 B; build sạch toolchain
 
 ### Ubuntu / Debian (gói `.deb`)
 
-Tải `pmd_1.0.6_amd64.deb` từ trang phát hành tại
+Tải `pmd_1.0.7_amd64.deb` từ trang phát hành tại
 <https://github.com/PMD-Lang/pmd/releases> (hoặc từ <https://pmdlang.com>),
 rồi cài bằng APT để phụ thuộc được xử lý tự động:
 
 ```bash
-sudo apt install ./pmd_1.0.6_amd64.deb
+sudo apt install ./pmd_1.0.7_amd64.deb
 pmd --version
 ```
 
@@ -305,14 +305,14 @@ việc hoặc VPS.
 ### Tarball Linux
 
 Tarball phát hành có cho `x86_64` và `AArch64`
-(`pmd-1.0.6-linux-x86_64.tar.gz`, `pmd-1.0.6-linux-aarch64.tar.gz`), kèm
+(`pmd-1.0.7-linux-x86_64.tar.gz`, `pmd-1.0.7-linux-aarch64.tar.gz`), kèm
 `SHA256SUMS` để kiểm tra. Archive giải nén thành thư mục con
-`pmd-1.0.6-linux-x86_64/` chứa binary `pmd`, các file giấy phép và script
+`pmd-1.0.7-linux-x86_64/` chứa binary `pmd`, các file giấy phép và script
 cài đặt:
 
 ```bash
-tar -xzf pmd-1.0.6-linux-x86_64.tar.gz
-cd pmd-1.0.6-linux-x86_64
+tar -xzf pmd-1.0.7-linux-x86_64.tar.gz
+cd pmd-1.0.7-linux-x86_64
 ./install.sh            # mặc định cài vào ~/.local
 pmd --version
 ```
@@ -324,8 +324,8 @@ hoặc tải archive phát hành phù hợp từ GitHub Releases:
 
 ```bash
 ./install.sh                          # từ thư mục này / tarball
-PMD_DOWNLOAD=1 ./install.sh           # tải Pmd 1.0.6 từ GitHub
-PMD_VERSION=1.0.6 PMD_DOWNLOAD=1 ./install.sh ~/.local
+PMD_DOWNLOAD=1 ./install.sh           # tải Pmd 1.0.7 từ GitHub
+PMD_VERSION=1.0.7 PMD_DOWNLOAD=1 ./install.sh ~/.local
 ```
 
 Script nằm ở [`install.sh`](./install.sh) trong repo; hãy đọc trước khi
@@ -341,7 +341,7 @@ git clone https://github.com/PMD-Lang/pmd.git
 cd pmd
 cargo build --release
 ./target/release/pmd --version
-# pmd 1.0.6
+# pmd 1.0.7
 ```
 
 Build chính Pmd chỉ cần Cargo — không có crate ngoài nào. Cài binary vào
@@ -502,7 +502,7 @@ File `.pd` bắt đầu bằng header 64 byte (magic `PMDC`, phiên bản địn
 1.2, số lượng frame/hằng/arena, mặt nạ capability, checksum FNV-1a của
 body, các trường bảng hàm và giới hạn gọi), tiếp theo là bể hằng, mô tả
 arena, bể chuỗi, bảng hàm, bảng biến toàn cục, và chính dòng lệnh: các
-frame cố định 16 byte trên **112 opcode**. Mỗi frame nêu một opcode, một
+frame cố định 16 byte trên **116 opcode**. Mỗi frame nêu một opcode, một
 làn kiểu kết quả (`f64`, `i64`, `bool`, `vec<f64>`, `str`, `bytes`, mảng,
 `json`, `closure`, `result_i64`, …), cờ, hai chỉ số frame nguồn, và một
 giá trị tức thời. Ô đích của một frame là chính chỉ số của nó — chương
@@ -535,7 +535,7 @@ LLVM**:
 | Linux `x86_64` | File thực thi `ELF64` tĩnh | Mã vector SSE2, syscall trực tiếp, không libc |
 | Linux `AArch64` | File thực thi `ELF64` tĩnh | Mã vector NEON, syscall trực tiếp, không libc |
 
-Cả 112 opcode đều biên dịch được trên cả hai đích, ở mọi làn, gồm chữ ký
+Cả 116 opcode đều biên dịch được trên cả hai đích, ở mọi làn, gồm chữ ký
 hàm với tham số và giá trị trả về `str`/`bytes`/`json`. Sáu mươi opcode
 dùng sinh mã nội tuyến; 52 opcode còn lại gọi một runtime native nhúng
 (chuỗi, JSON, file/thời gian/ngẫu nhiên, FFI) chỉ được đưa vào khi chương
@@ -559,6 +559,7 @@ giới bên ngoài đều đứng sau quyền capability của nó:
 | Thời gian và ngẫu nhiên | Mili giây kỷ nguyên Unix (`clock`); PRNG SplitMix64 có hạt giống (`random`) |
 | Mạng | Runtime máy chủ TCP sau `net` (Pmd Web) |
 | FFI | Gọi C-ABI theo capability (`ffi`) vào thư viện dùng chung |
+| SQLite | `sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close` (`db`), `libsqlite3` hệ thống qua dlopen |
 
 Các dự án ví dụ trong [`examples/`](./examples/) luyện từng lĩnh vực:
 hello, hàm, closure, chuỗi, mảng, JSON, file I/O, FFI, gói, registry, web
@@ -581,7 +582,7 @@ trình được phân tích — và bốn công cụ chứng minh/phát lại 1.
 kiểm tra độc lập), `record` (chạy và ghi mọi hiệu ứng capability) và
 `replay` (chạy lại xác định từ bản ghi, không chạm gì bên ngoài); **resources** giúp agent
 nắm nền trước khi viết mã (`pmd://spec`, `pmd://readme`,
-`pmd://opcodes` với cả 112 opcode và capability yêu cầu của chúng,
+`pmd://opcodes` với cả 116 opcode và capability yêu cầu của chúng,
 `pmd://llms`, `pmd://llms-full`, `pmd://agents`, cùng các ví dụ đi kèm
 gồm `pmd://examples/agent/*`); và **prompts** để viết, rà soát, giải
 thích và sửa chương trình. Lời gọi tool thất bại trả chẩn đoán có cấu
@@ -596,7 +597,7 @@ nghĩa.
 
 ## Tài liệu và ngôn ngữ
 
-- [Đặc tả](./SPEC.md) — bố cục nhị phân, tập lệnh 112 opcode, quy tắc kiểm
+- [Đặc tả](./SPEC.md) — bố cục nhị phân, tập lệnh 116 opcode, quy tắc kiểm
   chứng, hợp đồng HTTP/Lambda và bảo đảm tương thích.
 - [Nhật ký thay đổi](./CHANGELOG.md) và [lộ trình](./ROADMAP.md) — đã phát
   hành gì và dự định gì.
@@ -628,7 +629,7 @@ Pmd đi kèm các mảnh cần thiết để chạy phần mềm do AI sinh ra t
   với event và context được giao dưới dạng JSON; xem
   [`examples/lambda/`](./examples/lambda/).
 - **Graviton / ARM64** — chương trình biên dịch chéo sang AArch64 với độ
-  phủ đủ 112 opcode, và tarball toolchain `aarch64` Linux được xuất bản
+  phủ đủ 116 opcode, và tarball toolchain `aarch64` Linux được xuất bản
   cùng các gói `x86_64`, sẵn sàng cho instance Graviton và hàm Lambda ARM.
 - **Container** — [`Dockerfile`](./Dockerfile) đa giai đoạn và
   [`docker-compose.yml`](./docker-compose.yml) chạy web server Pmd dưới
@@ -644,7 +645,7 @@ Hướng dẫn cloud nằm trên website tại <https://pmdlang.com/cloud/>.
 
 ## Trạng thái dự án và lộ trình
 
-Pmd 1.0.6 là bản phát hành ổn định hiện tại: ngôn ngữ, bộ kiểm chứng,
+Pmd 1.0.7 là bản phát hành ổn định hiện tại: ngôn ngữ, bộ kiểm chứng,
 trình biên dịch native, framework web, runtime Lambda, quản lý gói, máy
 chủ MCP/LSP, trình định dạng và debugger đều hoàn chỉnh và đã kiểm tra —
 169 test, với CI chạy định dạng, clippy, toàn bộ bộ test và kiểm tra build
@@ -663,7 +664,7 @@ Các bước tiếp theo dự định, theo thứ tự rộng:
 4. **Hệ sinh thái** — khoảng phiên bản gói, registry hosted, transport MCP
    HTTP, LSP rename/references/incremental sync.
 5. **Chiều sâu cloud** — payload streaming/binary của Lambda kiểm chứng
-   trên AWS thật, TLS tích hợp, HTTP/2 và WebSocket.
+   trên AWS thật, HTTP/2, handler WebSocket lập trình được và parity host-runtime đầy đủ cho Windows/macOS.
 
 Xem [`ROADMAP.md`](./ROADMAP.md) để đọc lộ trình kỹ thuật chi tiết.
 
@@ -693,3 +694,5 @@ liệu trích dẫn nằm trong [`CITATION.cff`](./CITATION.cff).
 - Website: <https://pmdlang.com>
 - Mã nguồn: <https://github.com/PMD-Lang/pmd>
 - Email: <thuong@pmdlang.com>
+
+**Pmd 1.0.7 — backend Windows/macOS, SQLite, WebSocket và TLS:** `pmd build --target windows-x86_64` xuất file thực thi console PE32+ (import kernel32: VirtualAlloc, GetStdHandle, WriteFile, ExitProcess) và `--target macos-arm64` xuất file Mach-O arm64 (libSystem `_mmap`/`_write`/`_exit`, chữ ký ad-hoc). Cả hai mới phủ tập con lõi inline 59 opcode trong 1.0.7; các opcode host-operation (chuỗi, JSON, file I/O, FFI, SQLite, `print_str`/`print_f`) bị từ chối theo tên, nên đây chưa phải parity đầy đủ cho Windows/macOS — Linux x86_64/AArch64 vẫn là đích đầy đủ 116 opcode. Bốn opcode SQLite mới (`sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close`, 0xd3–0xd6, capability `db`) dùng `libsqlite3` hệ thống qua dlopen trong interpreter và binary native Linux; kết quả truy vấn là mảng JSON các object (giới hạn 100.000 dòng). Pmd Web có endpoint WebSocket echo RFC 6455 tại `/ws` (echo text/binary, ping→pong, bắt tay đóng; chưa phải bus pub/sub lập trình được) và TLS tích hợp qua OpenSSL hệ thống (`pmd serve --tls-cert PEM --tls-key PEM`; thiếu libssl là lỗi khởi động, không bao giờ âm thầm quay về plaintext). GitHub Actions nay chạy matrix macOS/Windows/Ubuntu (x86_64 + ARM64) thực thi native các output PE/Mach-O/ELF. Định dạng nhị phân `.pd` phiên bản 1.2 không đổi; ISA tăng lên 116 opcode và MCP vẫn 16 tool.

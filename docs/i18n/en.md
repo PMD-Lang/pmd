@@ -14,8 +14,8 @@ cargo build --release
 
 ## Features
 
-- 112 opcodes, verifier, assembler (.pds), interpreter, decompiler
-- AOT native compiler for Linux x86_64 and AArch64 (all 112 opcodes, SIMD vector codegen)
+- 116 opcodes, verifier, assembler (.pds), interpreter, decompiler
+- AOT native compiler for Linux x86_64 and AArch64 (all 116 opcodes, SIMD vector codegen)
 - Pmd Web: HTTP/1.1 server whose handler is written in Pmd (keep-alive, chunked, gzip)
 - Package manager: path, registry-directory and git dependencies with a checksum lockfile
 - MCP server (tools/resources/prompts), LSP (completion/hover/definition), frame debugger
@@ -50,12 +50,14 @@ cargo build --release
 
 **Pmd 1.0.6 — vector, JSON and small-array performance:** AVX2 runtime dispatch (CPUID/OSXSAVE/XCR0) with SSE2 fallback and a fused binop/binop/cmp/select_zero/reduce_sum chain (one loop, no intermediate vectors; NEON on AArch64) took vector native 220.5 → 7.8 ms same-session, fastest in the 11-language table at 7.5 ms. JSON got zero-copy string slices, chunked stringify, an integer fast path and O(1) stored depth in the native runtime, plus Arc-shared values and dead-source move in the interpreter (JSON interpreter 575.8 → ~290 ms same-session). Arrays set in place when the source is provably dead and small non-escaping arrays use a 128-byte stack scratch (arrays native 12.2 → 7.1 ms same-session). Standalone AVX2 cmp/select_zero are not separately emitted. The `.pd` binary format version 1.2, the 112 opcodes and the 16 MCP tools are unchanged.
 
+**Pmd 1.0.7 — Windows/macOS backends, SQLite, WebSocket and TLS:** `pmd build --target windows-x86_64` emits a PE32+ console executable (kernel32 imports: VirtualAlloc, GetStdHandle, WriteFile, ExitProcess) and `--target macos-arm64` emits a Mach-O arm64 executable (libSystem `_mmap`/`_write`/`_exit`, ad-hoc code signature). Both cover the 59-opcode inline core subset only in 1.0.7; host-operation opcodes (strings, JSON, file I/O, FFI, SQLite, `print_str`/`print_f`) are rejected by name, so this is not yet full Windows/macOS parity — Linux x86_64/AArch64 remain the full 116-opcode targets. Four new SQLite opcodes (`sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close`, 0xd3–0xd6, capability `db`) use the system `libsqlite3` via dlopen in the interpreter and Linux native binaries; query results are JSON arrays of objects (100,000-row cap). Pmd Web gains an RFC 6455 WebSocket echo endpoint at `/ws` (text/binary echo, ping→pong, close handshake; not a programmable pub/sub bus) and built-in TLS termination via the system OpenSSL (`pmd serve --tls-cert PEM --tls-key PEM`; missing libssl is a startup error, never a silent plaintext fallback). GitHub Actions now runs a macOS/Windows/Ubuntu (x86_64 + ARM64) matrix that executes the PE/Mach-O/ELF outputs natively. The `.pd` binary format version 1.2 is unchanged; the ISA grows to 116 opcodes and MCP stays at 16 tools.
+
 ## Status
 
-Version 1.0.6 (Phase 9). The full specification is SPEC.md (English); this page is a summary.
+Version 1.0.7 (Phase 9). The full specification is SPEC.md (English); this page is a summary.
 
 ## Known limits
 
-No built-in TLS (use a reverse proxy), no HTTP/2/WebSockets, closures have a fixed fn(i64) -> i64 signature, package versions are exact pins, registries are directories (no hosted service yet).
+Built-in TLS via system OpenSSL and a WebSocket echo endpoint at `/ws` (no HTTP/2, no programmable WebSocket handlers yet); Windows/macOS AOT is a 59-opcode core subset; closures have a fixed fn(i64) -> i64 signature, package versions are exact pins, registries are directories (no hosted service yet).
 
 Full documentation: SPEC.md and README.md in the repository root.

@@ -1,6 +1,6 @@
 # Pmd Roadmap
 
-This roadmap describes where Pmd Language is today (version 1.0.6,
+This roadmap describes where Pmd Language is today (version 1.0.7,
 released 2026-12-12) and what is planned next. It follows section 16 of
 [`SPEC.md`](SPEC.md), which remains the normative description of the
 format, opcodes, and verifier rules. Items below are intentions, not
@@ -8,24 +8,29 @@ release commitments; ordering may change as the design settles.
 
 ## Where Pmd is now
 
-Pmd 1.0.6 is a working language and toolchain core:
+Pmd 1.0.7 is a working language and toolchain core:
 
 - **Format and language.** The `.pd` binary format (version 1.2) with
   fixed 16-byte instruction frames, a symbolic `.pds` assembler form, and
   a single-pass static verifier covering SSA order, bounds, type lanes,
   function signatures, recursion and call-budget limits, and capability
-  grants. The instruction set has **112 opcodes**, including closures
+  grants. The instruction set has **116 opcodes**, including closures
   with captures, module globals and constants, `result_i64` with
   `result_try`, strings, bytes, arrays, and JSON.
-- **Native compilation.** The AOT compiler covers all 112 opcodes on
+- **Native compilation.** The AOT compiler covers all 116 opcodes on
   Linux x86_64 and AArch64, emitting static executables (dynamic only
-  for programs using the capability-gated C-ABI FFI). Vector code uses
+  for programs using FFI or SQLite). Windows PE (`windows-x86_64`)
+  and macOS Mach-O (`macos-arm64`) backends cover the 59-opcode
+  inline core subset; host-operation opcodes are rejected by name. Vector code uses
   SIMD (SSE2 2-wide `f64` on x86_64, NEON 2-wide on AArch64, with scalar
   tails), and the AOT heap is a 1 GiB bump allocator over a best-effort
   huge-page mapping.
 - **Web and cloud.** Pmd Web serves HTTP/1.1 with keep-alive, custom
   handler headers, chunked bodies in both directions, and gzip, with
-  TLS terminated by a reverse proxy. An AWS Lambda custom runtime is
+  built-in TLS via system OpenSSL
+  (`--tls-cert`/`--tls-key`) or a reverse proxy, and an RFC 6455
+  WebSocket echo endpoint at `/ws`. SQLite stdlib opcodes
+  (`cap db`) use the system `libsqlite3`. An AWS Lambda custom runtime is
   scaffolded by `pmd new --lambda`.
 - **Tooling.** One `pmd` binary provides the interpreter, AOT compiler,
   package manager (path, registry, and git dependencies with a checksum
@@ -58,8 +63,10 @@ These are documented honestly so users can plan around them:
 - Web serving, MCP, packages, the debugger, and Lambda run on the
   interpreter/host runtime; their Pmd programs compile natively, but the
   host loops are not AOT-compiled.
-- HTTP has no built-in TLS, no HTTP/2, WebSockets, or range requests,
-  and handler bodies are UTF-8 text.
+- HTTP has no HTTP/2 or range requests, `/ws` is echo-only (not
+  programmable), TLS needs system OpenSSL on a Unix-like
+  platform, and handler bodies are UTF-8 text. Windows/macOS
+  AOT is core-subset only, not host-runtime parity.
 - Packages pin exact versions only, registries are directories (no
   hosted service or authentication), and functions share one namespace.
 - MCP is stdio-only. The LSP has no rename, references, or incremental
@@ -77,8 +84,10 @@ replacement for a mature toolchain.
 
 - **Richer types:** generic closure signatures and generic result types,
   beyond today's fixed `fn(i64) -> i64` closures and `result_i64`.
-- **Native performance:** a freeing allocator for AOT programs and AVX2
-  dispatch alongside the current SSE2/NEON vector code generation.
+- **Native performance:** a freeing allocator for AOT programs and
+  standalone AVX2 cmp/select_zero emission.
+- **Windows/macOS parity:** host-operation runtime for the PE and
+  Mach-O backends beyond the 59-opcode core subset.
 - **AOT-compiled web serving**, so the Pmd Web host loop itself runs as
   native code rather than on the interpreter runtime.
 - **Packages:** version ranges instead of exact pins only, and a hosted
@@ -89,8 +98,8 @@ replacement for a mature toolchain.
   can reach the Pmd MCP server over the network.
 - **Lambda:** streaming and binary payloads, and verification against
   real AWS rather than only a mock runtime API.
-- **HTTP:** HTTP/2 and WebSockets for Pmd Web, complementing the current
-  HTTP/1.1 server.
+- **HTTP:** HTTP/2 and programmable WebSocket handlers for Pmd Web,
+  complementing the current HTTP/1.1 server and `/ws` echo endpoint.
 
 ## How to influence the roadmap
 

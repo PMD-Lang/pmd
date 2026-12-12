@@ -30,7 +30,7 @@ fn check(name: &str, src: &str) {
     // dispatch when the CPU supports it, SSE2 otherwise).
     let bytes = compile_aot(&prog, AotTarget::X86_64).expect("compile x86_64");
     assert!(!bytes.is_empty());
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
         let path = dir.join(format!("prog_x86_{name}"));
         std::fs::write(&path, &bytes).expect("write native");
@@ -40,7 +40,21 @@ fn check(name: &str, src: &str) {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
                 .expect("chmod +x");
         }
-        let out = Command::new(&path).output().expect("run native");
+        let out = {
+            let mut attempt = 0;
+            loop {
+                match Command::new(&path).output() {
+                    Ok(out) => break out,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 49 =>
+                    {
+                        attempt += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(e) => panic!("run native: {e}"),
+                }
+            }
+        };
         assert!(
             out.status.success(),
             "{name}: native failed: {}",

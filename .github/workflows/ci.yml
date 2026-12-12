@@ -4,27 +4,58 @@ on:
   push:
   pull_request:
 
-# One Linux job on purpose: fmt/clippy/test must be green locally
-# before push; extra platforms multiply failure mail without adding
-# signal for a std-only crate. AArch64 codegen is compile-checked
-# here (target added below) and executed under qemu in tests when a
-# qemu binary is present on the runner.
+# 1.0.7: real per-OS matrix. The Windows and macOS legs execute
+# the new PE / Mach-O core-subset backends natively
+# (tests/platform107.rs); the Linux ARM64 leg executes AArch64 ELF
+# natively instead of relying on qemu. fmt stays single-leg so a
+# formatting slip fails once, not four times; clippy runs per leg
+# because cfg(unix)/cfg(windows) code only compiles on its OS.
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  lint:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
-          targets: aarch64-unknown-linux-musl
+          components: rustfmt
       - name: Format check
         run: cargo fmt --all -- --check
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            aot: linux-x86_64
+          - os: ubuntu-24.04-arm
+            aot: linux-aarch64
+          - os: macos-15
+            aot: macos-arm64
+          - os: windows-2025
+            aot: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - name: Clippy (all targets, warnings are errors)
         run: cargo clippy --all-targets -- -D warnings
-      - name: Test
+      - name: Test (includes native ${{ matrix.aot }} AOT execution)
         run: cargo test
+      - name: Release build
+        run: cargo build --release
+
+  cross-check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
       - name: AArch64 toolchain build check
         run: cargo build --release --target aarch64-unknown-linux-musl
         env:

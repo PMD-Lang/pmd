@@ -1,7 +1,7 @@
 # AWS Activate Founders — Application Draft for Pmd
 
 > Draft application content for the AWS Activate Founders program, prepared
-> for Pmd 1.0.6. Fill in the bracketed fields before submitting.
+> for Pmd 1.0.7. Fill in the bracketed fields before submitting.
 > **Pmd is not an AWS partner** and has no existing AWS partnership,
 > endorsement, or credits; this document is an application draft only.
 > Nothing in it claims customers, revenue, or traction that does not exist.
@@ -17,7 +17,7 @@
 | Contact email | thuong@pmdlang.com |
 | Website | https://pmdlang.com |
 | Source code | https://github.com/PMD-Lang/pmd |
-| Current version | 1.0.6 |
+| Current version | 1.0.7 |
 | Legal entity / founding date | [to fill in before submitting] |
 | Country | Vietnam |
 | AWS account | [to fill in — Activate Founders requires an AWS account on a Paid Tier plan] |
@@ -26,7 +26,7 @@
 
 Pmd is an open-source (MIT) programming language designed for AI agents to
 write, verify, and run. Programs are graphs of fixed 16-byte (128-bit)
-instruction frames — 112 opcodes in one canonical encoding, so there is no
+instruction frames — 116 opcodes in one canonical encoding, so there is no
 parsing ambiguity between agents and tools. A static verifier checks
 structure, bounds, types, call limits, and capability grants (file, network,
 FFI, console) before anything executes, so an agent-generated program carries
@@ -49,8 +49,8 @@ Pmd already targets AWS workloads directly:
   statically verified handlers are a natural fit for short-lived,
   least-privilege Lambda functions.
 - **Graviton / AArch64** — the AOT compiler emits native AArch64 Linux
-  executables and the 1.0.6 release ships an aarch64 tarball
-  (`pmd-1.0.6-linux-aarch64.tar.gz`), so Pmd programs and the toolchain itself
+  executables and the 1.0.7 release ships an aarch64 tarball
+  (`pmd-1.0.7-linux-aarch64.tar.gz`), so Pmd programs and the toolchain itself
   run natively on Graviton-based EC2 and Lambda (arm64) without emulation.
 - **Web server** — Pmd Web is a built-in HTTP/1.1 server (`pmd serve`) with
   handlers written in Pmd, static-file serving, and built-in `/health` and
@@ -81,7 +81,7 @@ surface — not general business expenses. Planned use, in priority order:
 
 ## Stage and traction (stated honestly)
 
-Pmd is an early-stage, founder-led open-source project. Version 1.0.6 is
+Pmd is an early-stage, founder-led open-source project. Version 1.0.7 is
 released with a public website (pmdlang.com), a public GitHub repository
 (PMD-Lang/pmd), documentation in 12 languages, and downloadable Linux
 packages for x86_64 and AArch64. The project does **not** yet claim paying
@@ -101,5 +101,5 @@ public.
 
 - Website: https://pmdlang.com
 - GitHub: https://github.com/PMD-Lang/pmd
-- Releases (v1.0.6): https://github.com/PMD-Lang/pmd/releases/tag/v1.0.6
+- Releases (v1.0.7): https://github.com/PMD-Lang/pmd/releases/tag/v1.0.7
 - Contact: Pham Van Thuong <thuong@pmdlang.com>

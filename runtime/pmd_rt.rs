@@ -117,6 +117,10 @@ mod op {
     pub const JSON_VALID: u64 = 0xc4;
     pub const FFI_CALL_I64: u64 = 0xd1;
     pub const FFI_CALL_STR: u64 = 0xd2;
+    pub const SQLITE_OPEN: u64 = 0xd3;
+    pub const SQLITE_EXEC: u64 = 0xd4;
+    pub const SQLITE_QUERY: u64 = 0xd5;
+    pub const SQLITE_CLOSE: u64 = 0xd6;
     /// Internal code (not a language opcode): the AOT compiler
     /// routes `print_f` here for exact shortest-round-trip f64
     /// formatting, matching the interpreter digit for digit.
@@ -1869,6 +1873,392 @@ fn exec_ffi_op(rt: &Rt, opcode: u64) {
     }
 }
 
+
+// ---- SQLite (1.0.7) ----
+//
+// Same dlopen route as FFI: the binary is dynamic (GOT dlopen /
+// dlsym / dlerror in ctx[11..14]) and the system libsqlite3 is
+// loaded on first use. Open databases live in a heap table whose
+// pointer is kept in data-page cell 15 (offset 120, after the
+// AVX2 flag cell at 112 and before globals at 128): entry 0 is
+// [next_handle, count], then up to 64 [handle, db] pairs. Handles
+// handed to the program are opaque i64 indexes, never pointers.
+
+struct SqliteApi {
+    open: unsafe extern "C" fn(*const u8, *mut *mut u8) -> i32,
+    exec: unsafe extern "C" fn(*mut u8, *const u8, *mut u8, *mut u8, *mut *mut u8) -> i32,
+    prepare: unsafe extern "C" fn(*mut u8, *const u8, i32, *mut *mut u8, *mut *const u8) -> i32,
+    step: unsafe extern "C" fn(*mut u8) -> i32,
+    column_count: unsafe extern "C" fn(*mut u8) -> i32,
+    column_name: unsafe extern "C" fn(*mut u8, i32) -> *const u8,
+    column_type: unsafe extern "C" fn(*mut u8, i32) -> i32,
+    column_int64: unsafe extern "C" fn(*mut u8, i32) -> i64,
+    column_double: unsafe extern "C" fn(*mut u8, i32) -> f64,
+    column_text: unsafe extern "C" fn(*mut u8, i32) -> *const u8,
+    column_blob: unsafe extern "C" fn(*mut u8, i32) -> *const u8,
+    column_bytes: unsafe extern "C" fn(*mut u8, i32) -> i32,
+    finalize: unsafe extern "C" fn(*mut u8) -> i32,
+    close: unsafe extern "C" fn(*mut u8) -> i32,
+    errmsg: unsafe extern "C" fn(*mut u8) -> *const u8,
+    free: unsafe extern "C" fn(*mut u8),
+    changes: unsafe extern "C" fn(*mut u8) -> i32,
+}
+
+fn sqlite_api(rt: &Rt) -> SqliteApi {
+    let (dlopen_addr, dlsym_addr) = unsafe { ((*rt.ctx).dlopen, (*rt.ctx).dlsym) };
+    if dlopen_addr == 0 || dlsym_addr == 0 {
+        rt.fail(format_args!(
+            "sqlite is unavailable in this binary (no dynamic linker)"
+        ));
+    }
+    type Dlopen = unsafe extern "C" fn(*const u8, i64) -> *mut u8;
+    type Dlsym = unsafe extern "C" fn(*mut u8, *const u8) -> *mut u8;
+    let dlopen: Dlopen = unsafe { core::mem::transmute(dlopen_addr as usize) };
+    let dlsym: Dlsym = unsafe { core::mem::transmute(dlsym_addr as usize) };
+    let mut handle: *mut u8 = core::ptr::null_mut();
+    for name in [
+        b"libsqlite3.so.0\0".as_slice(),
+        b"libsqlite3.so\0".as_slice(),
+        b"libsqlite3.dylib\0".as_slice(),
+    ] {
+        handle = unsafe { dlopen(name.as_ptr(), 2) }; // RTLD_NOW
+        if !handle.is_null() {
+            break;
+        }
+    }
+    if handle.is_null() {
+        rt.fail(format_args!(
+            "sqlite: system libsqlite3 not found (tried libsqlite3.so.0, libsqlite3.so, libsqlite3.dylib)"
+        ));
+    }
+    macro_rules! sym {
+        ($name:literal) => {{
+            let addr = unsafe { dlsym(handle, concat!($name, "\0").as_ptr()) };
+            if addr.is_null() {
+                rt.fail(format_args!("sqlite: symbol {} not found", $name));
+            }
+            unsafe { core::mem::transmute(addr as usize) }
+        }};
+    }
+    SqliteApi {
+        open: sym!("sqlite3_open"),
+        exec: sym!("sqlite3_exec"),
+        prepare: sym!("sqlite3_prepare_v2"),
+        step: sym!("sqlite3_step"),
+        column_count: sym!("sqlite3_column_count"),
+        column_name: sym!("sqlite3_column_name"),
+        column_type: sym!("sqlite3_column_type"),
+        column_int64: sym!("sqlite3_column_int64"),
+        column_double: sym!("sqlite3_column_double"),
+        column_text: sym!("sqlite3_column_text"),
+        column_blob: sym!("sqlite3_column_blob"),
+        column_bytes: sym!("sqlite3_column_bytes"),
+        finalize: sym!("sqlite3_finalize"),
+        close: sym!("sqlite3_close"),
+        errmsg: sym!("sqlite3_errmsg"),
+        free: sym!("sqlite3_free"),
+        changes: sym!("sqlite3_changes"),
+    }
+}
+
+fn sqlite_table(rt: &Rt) -> *mut u64 {
+    // Cell 15 of the data page (ctx base + 15*8).
+    let cell = unsafe { (rt.ctx as *mut u64).add(15) };
+    let existing = unsafe { *cell };
+    if existing != 0 {
+        return existing as *mut u64;
+    }
+    let table = rt.alloc(66 * 16) as *mut u64;
+    unsafe {
+        core::ptr::write_bytes(table, 0, 66 * 2);
+        *table = 1; // next handle
+        *cell = table as u64;
+    }
+    table
+}
+
+fn sqlite_cstr(rt: &Rt, bytes: &[u8], what: &str) -> *const u8 {
+    if bytes.contains(&0) {
+        rt.fail(format_args!("{what} contains an interior NUL"));
+    }
+    let p = rt.alloc(bytes.len() + 1);
+    unsafe {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+        *p.add(bytes.len()) = 0;
+    }
+    p
+}
+
+fn sqlite_errmsg(api: &SqliteApi, db: *mut u8) -> &'static [u8] {
+    let p = unsafe { (api.errmsg)(db) };
+    if p.is_null() {
+        return b"unknown sqlite error";
+    }
+    let mut len = 0usize;
+    unsafe {
+        while len < 4096 && *p.add(len) != 0 {
+            len += 1;
+        }
+        core::slice::from_raw_parts(p, len)
+    }
+}
+
+fn sqlite_lookup(rt: &Rt, handle: i64) -> *mut u8 {
+    let table = sqlite_table(rt);
+    let count = unsafe { *table.add(1) } as usize;
+    for i in 0..count {
+        let e = unsafe { table.add(2 + i * 2) };
+        if unsafe { *e } == handle as u64 {
+            return unsafe { *e.add(1) } as *mut u8;
+        }
+    }
+    rt.fail(format_args!("sqlite: handle {handle} is not open"));
+}
+
+fn exec_sqlite_op(rt: &Rt, opcode: u64) {
+    let api = sqlite_api(rt);
+    match opcode {
+        op::SQLITE_OPEN => {
+            let path = rt.bytes_of(0);
+            let cpath = sqlite_cstr(rt, path, "sqlite_open path");
+            let mut db: *mut u8 = core::ptr::null_mut();
+            let rc = unsafe { (api.open)(cpath, &mut db) };
+            if rc != 0 {
+                let msg = if db.is_null() {
+                    b"sqlite3_open failed".as_slice()
+                } else {
+                    let m = sqlite_errmsg(&api, db);
+                    unsafe { (api.close)(db) };
+                    m
+                };
+                rt.fail(format_args!(
+                    "sqlite_open {:?}: {}",
+                    core::str::from_utf8(path).unwrap_or("<path>"),
+                    core::str::from_utf8(msg).unwrap_or("<error>")
+                ));
+            }
+            let table = sqlite_table(rt);
+            let count = unsafe { *table.add(1) } as usize;
+            if count >= 64 {
+                unsafe { (api.close)(db) };
+                rt.fail(format_args!("sqlite: too many open databases (max 64)"));
+            }
+            let handle = unsafe { *table };
+            unsafe {
+                *table = handle + 1;
+                *table.add(1) = (count + 1) as u64;
+                let e = table.add(2 + count * 2);
+                *e = handle;
+                *e.add(1) = db as u64;
+            }
+            rt.set_dst_i64(handle as i64);
+        }
+        op::SQLITE_EXEC => {
+            let db = sqlite_lookup(rt, rt.i64_of(0));
+            let sql = rt.bytes_of(1);
+            let csql = sqlite_cstr(rt, sql, "sqlite_exec sql");
+            let mut err: *mut u8 = core::ptr::null_mut();
+            let rc = unsafe {
+                (api.exec)(
+                    db,
+                    csql,
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                    &mut err,
+                )
+            };
+            if rc != 0 {
+                let msg: &[u8] = if err.is_null() {
+                    sqlite_errmsg(&api, db)
+                } else {
+                    let mut len = 0usize;
+                    let m = unsafe {
+                        while len < 4096 && *err.add(len) != 0 {
+                            len += 1;
+                        }
+                        core::slice::from_raw_parts(err, len)
+                    };
+                    // Copy before free: fail() never returns, but
+                    // the message slice must stay valid until then.
+                    let copy = rt.alloc_copy(m);
+                    unsafe { (api.free)(err) };
+                    unsafe { core::slice::from_raw_parts(copy, len) }
+                };
+                rt.fail(format_args!(
+                    "sqlite_exec: {}",
+                    core::str::from_utf8(msg).unwrap_or("<error>")
+                ));
+            }
+            rt.set_dst_i64(unsafe { (api.changes)(db) } as i64);
+        }
+        op::SQLITE_QUERY => {
+            let db = sqlite_lookup(rt, rt.i64_of(0));
+            let sql = rt.bytes_of(1);
+            let csql = sqlite_cstr(rt, sql, "sqlite_query sql");
+            let mut stmt: *mut u8 = core::ptr::null_mut();
+            let rc = unsafe {
+                (api.prepare)(db, csql, -1, &mut stmt, core::ptr::null_mut())
+            };
+            if rc != 0 {
+                rt.fail(format_args!(
+                    "sqlite_query: {}",
+                    core::str::from_utf8(sqlite_errmsg(&api, db)).unwrap_or("<error>")
+                ));
+            }
+            let mut out = Buf::new(rt, MAX_STRING_BYTES, "sqlite_query result exceeds size limit");
+            out.push_byte(b'[');
+            if !stmt.is_null() {
+                let mut rows = 0usize;
+                loop {
+                    let rc = unsafe { (api.step)(stmt) };
+                    if rc == 101 {
+                        break; // SQLITE_DONE
+                    }
+                    if rc != 100 {
+                        let msg = sqlite_errmsg(&api, db);
+                        let copy = rt.alloc_copy(msg);
+                        let len = msg.len();
+                        unsafe { (api.finalize)(stmt) };
+                        rt.fail(format_args!(
+                            "sqlite_query: {}",
+                            core::str::from_utf8(unsafe {
+                                core::slice::from_raw_parts(copy, len)
+                            })
+                            .unwrap_or("<error>")
+                        ));
+                    }
+                    if rows > 0 {
+                        out.push_byte(b',');
+                    }
+                    rows += 1;
+                    if rows > 100_000 {
+                        unsafe { (api.finalize)(stmt) };
+                        rt.fail(format_args!(
+                            "sqlite_query: more than 100000 rows; add a LIMIT"
+                        ));
+                    }
+                    out.push_byte(b'{');
+                    let ncols = unsafe { (api.column_count)(stmt) };
+                    for i in 0..ncols {
+                        if i > 0 {
+                            out.push_byte(b',');
+                        }
+                        let name_ptr = unsafe { (api.column_name)(stmt, i) };
+                        let name: &[u8] = if name_ptr.is_null() {
+                            b"col"
+                        } else {
+                            let mut len = 0usize;
+                            unsafe {
+                                while len < 4096 && *name_ptr.add(len) != 0 {
+                                    len += 1;
+                                }
+                                core::slice::from_raw_parts(name_ptr, len)
+                            }
+                        };
+                        write_json_string(&mut out, name);
+                        out.push_byte(b':');
+                        // INTEGER=1 FLOAT=2 TEXT=3 BLOB=4 NULL=5
+                        match unsafe { (api.column_type)(stmt, i) } {
+                            1 => {
+                                // Match interpreter: integer via f64 JSON
+                                // number (exact for |v| < 2^53).
+                                let x = unsafe { (api.column_int64)(stmt, i) } as f64;
+                                if x.abs() < 1e15 && x == (x as i64) as f64 {
+                                    let _ = write!(out, "{}", x as i64);
+                                } else {
+                                    let _ = write!(out, "{x}");
+                                }
+                            }
+                            2 => {
+                                let x = unsafe { (api.column_double)(stmt, i) };
+                                if !x.is_finite() {
+                                    unsafe { (api.finalize)(stmt) };
+                                    rt.fail(format_args!(
+                                        "sqlite_query: non-finite float value"
+                                    ));
+                                }
+                                if x.abs() < 1e15 && x == (x as i64) as f64 {
+                                    let _ = write!(out, "{}", x as i64);
+                                } else {
+                                    let _ = write!(out, "{x}");
+                                }
+                            }
+                            3 => {
+                                let p = unsafe { (api.column_text)(stmt, i) };
+                                let len =
+                                    unsafe { (api.column_bytes)(stmt, i) }.max(0) as usize;
+                                let text: &[u8] = if p.is_null() {
+                                    b""
+                                } else {
+                                    unsafe { core::slice::from_raw_parts(p, len) }
+                                };
+                                write_json_string(&mut out, text);
+                            }
+                            4 => {
+                                let p = unsafe { (api.column_blob)(stmt, i) };
+                                let len =
+                                    unsafe { (api.column_bytes)(stmt, i) }.max(0) as usize;
+                                out.push(b"\"blob:");
+                                if !p.is_null() {
+                                    let bytes =
+                                        unsafe { core::slice::from_raw_parts(p, len) };
+                                    for b in bytes {
+                                        let _ = write!(out, "{b:02x}");
+                                    }
+                                }
+                                out.push_byte(b'"');
+                            }
+                            _ => out.push(b"null"),
+                        }
+                    }
+                    out.push_byte(b'}');
+                }
+                unsafe { (api.finalize)(stmt) };
+            }
+            out.push_byte(b']');
+            if out.ptr.is_null() {
+                out.reserve(1);
+            }
+            rt.set_dst_bytes(out.ptr, out.len);
+        }
+        op::SQLITE_CLOSE => {
+            let handle = rt.i64_of(0);
+            let table = sqlite_table(rt);
+            let count = unsafe { *table.add(1) } as usize;
+            let mut found: Option<usize> = None;
+            for i in 0..count {
+                let e = unsafe { table.add(2 + i * 2) };
+                if unsafe { *e } == handle as u64 {
+                    found = Some(i);
+                    break;
+                }
+            }
+            let i = match found {
+                Some(i) => i,
+                None => rt.fail(format_args!("sqlite: handle {handle} is not open")),
+            };
+            let db = unsafe { *table.add(2 + i * 2 + 1) } as *mut u8;
+            // Swap-remove so the handle cannot be closed twice.
+            unsafe {
+                let last = table.add(2 + (count - 1) * 2);
+                let e = table.add(2 + i * 2);
+                *e = *last;
+                *e.add(1) = *last.add(1);
+                *table.add(1) = (count - 1) as u64;
+            }
+            let rc = unsafe { (api.close)(db) };
+            if rc != 0 {
+                rt.fail(format_args!(
+                    "sqlite_close: {}",
+                    core::str::from_utf8(sqlite_errmsg(&api, db)).unwrap_or("<error>")
+                ));
+            }
+            rt.set_dst_bool(true);
+        }
+        _ => unreachable_op(rt, opcode),
+    }
+}
+
 // ---- entry point ----
 
 /// Single entry point called by AOT-generated code. See the module
@@ -1930,6 +2320,9 @@ pub extern "C" fn pmd_rt(ctx: *mut Ctx) {
             exec_file_op(&rt, opcode)
         }
         op::FFI_CALL_I64 | op::FFI_CALL_STR => exec_ffi_op(&rt, opcode),
+        op::SQLITE_OPEN | op::SQLITE_EXEC | op::SQLITE_QUERY | op::SQLITE_CLOSE => {
+            exec_sqlite_op(&rt, opcode)
+        }
         _ => unreachable_op(&rt, opcode),
     }
 }

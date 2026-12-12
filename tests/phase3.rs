@@ -126,10 +126,10 @@ fn check_elf(bytes: &[u8], machine: u16) {
 // ---------- supported-opcode surface ----------
 
 #[test]
-fn aot_supports_all_112_opcodes() {
+fn aot_supports_all_116_opcodes() {
     // Phase 7: full coverage on both targets (60 inline-codegen
     // opcodes + 52 embedded-runtime host opcodes).
-    assert_eq!(Op::ALL.len(), 112);
+    assert_eq!(Op::ALL.len(), 116);
     for op in Op::ALL {
         assert!(aot_supported_op(*op), "{} must be AOT-supported", op.name());
     }
@@ -215,7 +215,7 @@ fn aot_compiles_from_decoded_pd() {
 
 // ---------- native execution vs interpreter (x86_64 host) ----------
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn examples_match_interpreter() {
     assert_matches_interpreter("hello", include_str!("../examples/hello.pds"));
@@ -224,7 +224,7 @@ fn examples_match_interpreter() {
     assert_matches_interpreter("arrays", include_str!("../examples/arrays.pds"));
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn scalar_arithmetic_and_logic_match() {
     let src = "\
@@ -274,7 +274,7 @@ cap stdio
     assert_matches_interpreter("scalar", src);
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn vector_dataflow_matches() {
     let src = "\
@@ -308,7 +308,7 @@ arena a1 f64 4 gen const 3
     assert_matches_interpreter("vector", src);
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn loops_jumps_and_arrays_match() {
     let src = "\
@@ -357,7 +357,7 @@ label skip:
     assert_matches_interpreter("loops_arrays", src);
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn recursion_and_multi_arg_calls_match() {
     let src = "\
@@ -402,7 +402,7 @@ fn poly(i64, i64, i64, i64) -> i64 {
     assert_matches_interpreter("recursion", src);
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn runtime_errors_exit_1_with_message() {
     assert_native_error(
@@ -452,7 +452,7 @@ fn runtime_errors_exit_1_with_message() {
     );
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn call_limits_are_enforced_natively() {
     assert_native_error(
@@ -576,7 +576,7 @@ fn cli_build_targets() {
     );
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn cli_native_binary_runs() {
     let pmd = env!("CARGO_BIN_EXE_pmd");

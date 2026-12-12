@@ -7,6 +7,63 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 for the toolchain. The `.pd` binary format is versioned separately; see
 `SPEC.md`.
 
+## [1.0.7] - 2026-12-12
+
+### Added
+
+- **Windows x86_64 PE backend** (`pmd build --target windows-x86_64`,
+  aliases `windows`/`win64`; default output gets `.exe`): PE32+ console
+  executable, NX on, fixed image base, imports only `VirtualAlloc`,
+  `GetStdHandle`, `WriteFile`, `ExitProcess` from `kernel32.dll`.
+- **macOS ARM64 Mach-O backend** (`--target macos-arm64`, aliases
+  `macos`/`darwin-arm64`): Mach-O 64-bit PIE, dyld bind opcodes into
+  `__got` for libSystem `_mmap`/`_write`/`_exit`, ad-hoc code signature
+  (own SHA-256, CodeDirectory 0x20400).
+- Both new backends cover the **59-opcode inline core subset** only in
+  1.0.7. Host-operation opcodes (strings, JSON, file I/O, time, random,
+  FFI, SQLite, `print_str`, `print_f`) are rejected by name with the
+  unsupported list. Linux x86_64/AArch64 remain the full-coverage
+  targets. This is not yet full Windows/macOS parity.
+- **SQLite stdlib**: `sqlite_open` (0xd3), `sqlite_exec` (0xd4),
+  `sqlite_query` (0xd5), `sqlite_close` (0xd6) behind new capability
+  `db`; ISA grows 112 → 116 opcodes. System `libsqlite3` via
+  dlopen/dlsym, no bundled copy, no external crates. Opaque i64 handles
+  (never raw pointers); query returns a JSON array of objects
+  (NULL→null, INTEGER/FLOAT→number, TEXT→string, BLOB→`blob:`+hex),
+  capped at 100,000 rows. Interpreter (Unix-like platforms) and Linux
+  native AOT (dynamic ELF, like FFI) supported; replay returns recorded
+  results without touching a database. Example: `examples/sqlite.pds`.
+- **WebSocket**: reserved `/ws` RFC 6455 echo endpoint in Pmd Web —
+  upgrade validation, text/binary echo, fragmented-message reassembly,
+  ping→pong, close handshake, masked-client enforcement (close 1002),
+  message cap from `max_body_bytes` (close 1009). Echo/connectivity
+  endpoint, not a programmable pub/sub bus.
+- **TLS termination**: `pmd serve --tls-cert PEM --tls-key PEM` via the
+  system OpenSSL (dlopen, no bundled TLS, no external crates). Both
+  flags required together; missing libssl or bad cert/key is a startup
+  error, never a silent plaintext fallback. Non-Unix builds report
+  clearly and need a reverse proxy.
+- **GitHub Actions matrix**: `ubuntu-24.04`, `ubuntu-24.04-arm`,
+  `macos-15`, `windows-2025` legs run Clippy, the full test suite and a
+  release build; the Windows/macOS legs execute the PE/Mach-O outputs
+  natively (`tests/platform107.rs`), the ARM64 leg executes AArch64 ELF
+  natively. Formatting stays a single Ubuntu leg; a musl AArch64
+  cross-check job is kept.
+
+### Notes / limits
+
+- PE/Mach-O outputs were structurally verified in the Linux build
+  environment (`file`, `objdump -p` imports, Mach-O header/load-command
+  parse); native execution is proven by the CI matrix legs above, not
+  claimed from the Linux host.
+- SQLite interpreter support is Unix-like only in this build; Windows
+  interpreter SQLite and Windows/macOS host-runtime AOT parity are
+  future work. TLS needs a loadable system OpenSSL on a Unix-like
+  platform.
+- `.pd` binary format version 1.2 unchanged; MCP stays at 16 tools.
+  Benchmark record remains the 1.0.6 measurement in
+  `benchmarks/RESULTS.md` (no new numbers claimed for 1.0.7).
+
 ## [Unreleased]
 
 ## [1.0.6] - 2026-12-12

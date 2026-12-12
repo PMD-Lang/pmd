@@ -9,7 +9,7 @@ what information makes a question easy to answer.
 - **Website:** <https://pmdlang.com> — overview, installation, and
   documentation in 12 languages.
 - **Specification:** [`SPEC.md`](SPEC.md) is the normative reference for
-  the `.pd` format, the 112 opcodes, and the verifier rules. If the
+  the `.pd` format, the 116 opcodes, and the verifier rules. If the
   documentation and `SPEC.md` ever disagree, `SPEC.md` wins — and please
   file an issue so we can fix the documentation.
 - **Examples:** the [`examples/`](examples/) directory contains runnable
@@ -57,7 +57,7 @@ questions are covered by [TRADEMARK.md](TRADEMARK.md).
 
 ## What support covers
 
-Pmd 1.0.6 is provided under the MIT OR Apache-2.0 license, without
+Pmd 1.0.7 is provided under the MIT OR Apache-2.0 license, without
 warranty. We do our best to answer questions and fix bugs in the current
 release, but response times are not guaranteed. Known limits are
 documented honestly in `SPEC.md` and summarized in

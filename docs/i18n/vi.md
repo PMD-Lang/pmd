@@ -14,8 +14,8 @@ cargo build --release
 
 ## Tính năng
 
-- 112 opcode, verifier, assembler (.pds), interpreter, decompiler
-- Biên dịch AOT native cho Linux x86_64 và AArch64 (đủ 112 opcode, codegen vector SIMD)
+- 116 opcode, verifier, assembler (.pds), interpreter, decompiler
+- Biên dịch AOT native cho Linux x86_64 và AArch64 (đủ 116 opcode, codegen vector SIMD)
 - Pmd Web: HTTP server HTTP/1.1 với handler viết bằng chính Pmd (keep-alive, chunked, gzip)
 - Package manager: dependency path, registry thư mục và git, kèm lockfile checksum
 - MCP server (tools/resources/prompts), LSP (completion/hover/definition), debugger theo frame
@@ -50,9 +50,11 @@ cargo build --release
 
 **Pmd 1.0.6 — hiệu năng vector, JSON và mảng nhỏ:** AVX2 dispatch lúc chạy (CPUID/OSXSAVE/XCR0) với fallback SSE2 và fusion chuỗi binop/binop/cmp/select_zero/reduce_sum (một vòng lặp, không vector trung gian; NEON trên AArch64) đưa vector native 220.5 → 7.8 ms trong cùng phiên đo, nhanh nhất bảng 11 ngôn ngữ ở 7.5 ms. JSON có chuỗi zero-copy, stringify theo chunk, đường nhanh số nguyên và độ sâu lưu sẵn O(1) ở runtime native, cùng giá trị chia sẻ bằng Arc và move nguồn đã chết ở interpreter (JSON interpreter 575.8 → ~290 ms cùng phiên). Mảng set tại chỗ khi nguồn chứng minh được đã chết và mảng nhỏ không thoát ra ngoài dùng scratch stack 128 byte (mảng native 12.2 → 7.1 ms cùng phiên). AVX2 cmp/select_zero độc lập chưa phát riêng. Định dạng nhị phân `.pd` phiên bản 1.2, 112 opcode và 16 MCP tool không đổi.
 
+**Pmd 1.0.7 — backend Windows/macOS, SQLite, WebSocket và TLS:** `pmd build --target windows-x86_64` xuất file thực thi console PE32+ (import kernel32: VirtualAlloc, GetStdHandle, WriteFile, ExitProcess) và `--target macos-arm64` xuất file Mach-O arm64 (libSystem `_mmap`/`_write`/`_exit`, chữ ký ad-hoc). Cả hai mới phủ tập con lõi inline 59 opcode trong 1.0.7; các opcode host-operation (chuỗi, JSON, file I/O, FFI, SQLite, `print_str`/`print_f`) bị từ chối theo tên, nên đây chưa phải parity đầy đủ cho Windows/macOS — Linux x86_64/AArch64 vẫn là đích đầy đủ 116 opcode. Bốn opcode SQLite mới (`sqlite_open`/`sqlite_exec`/`sqlite_query`/`sqlite_close`, 0xd3–0xd6, capability `db`) dùng `libsqlite3` hệ thống qua dlopen trong interpreter và binary native Linux; kết quả truy vấn là mảng JSON các object (giới hạn 100.000 dòng). Pmd Web có endpoint WebSocket echo RFC 6455 tại `/ws` (echo text/binary, ping→pong, bắt tay đóng; chưa phải bus pub/sub lập trình được) và TLS tích hợp qua OpenSSL hệ thống (`pmd serve --tls-cert PEM --tls-key PEM`; thiếu libssl là lỗi khởi động, không bao giờ âm thầm quay về plaintext). GitHub Actions nay chạy matrix macOS/Windows/Ubuntu (x86_64 + ARM64) thực thi native các output PE/Mach-O/ELF. Định dạng nhị phân `.pd` phiên bản 1.2 không đổi; ISA tăng lên 116 opcode và MCP vẫn 16 tool.
+
 ## Trạng thái
 
-Phiên bản 1.0.6 (Giai đoạn 9). Đặc tả đầy đủ ở SPEC.md (tiếng Anh); trang này là bản tóm tắt.
+Phiên bản 1.0.7 (Giai đoạn 9). Đặc tả đầy đủ ở SPEC.md (tiếng Anh); trang này là bản tóm tắt.
 
 ## Giới hạn đã biết
 
