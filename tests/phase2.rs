@@ -1,6 +1,6 @@
 use pmd::{
-    assemble, cap, decompile, inspect, parse_json, run, stringify_json, verify, Frame,
-    JsonValue, Op, Program, Value,
+    assemble, cap, decompile, inspect, parse_json, run, stringify_json, verify, Frame, JsonValue,
+    Op, Program, Value,
 };
 
 fn run_src(src: &str) -> Vec<String> {
@@ -30,7 +30,16 @@ fn example_functions() {
 fn example_strings() {
     assert_eq!(
         run_src(include_str!("../examples/strings.pds")),
-        vec!["hello, Pmd", "10", "answer=42", "124", "hello", "4", "0", "1"]
+        vec![
+            "hello, Pmd",
+            "10",
+            "answer=42",
+            "124",
+            "hello",
+            "4",
+            "0",
+            "1"
+        ]
     );
 }
 
@@ -559,9 +568,7 @@ cap stdio,fs_read,fs_write
 
     // Reading a missing file is a deterministic runtime error.
     let missing = temp_path("missing_xyz");
-    let src = format!(
-        "cap fs_read\n%path = const_str \"{missing}\"\n%c = file_read_str %path\n"
-    );
+    let src = format!("cap fs_read\n%path = const_str \"{missing}\"\n%c = file_read_str %path\n");
     let prog = assemble(&src).expect("assemble");
     assert!(run(&prog).unwrap_err().contains("file_read_str"));
 }

@@ -123,9 +123,11 @@ pub fn parse_project_config(text: &str) -> Result<ProjectConfig, String> {
             "docroot" => cfg.docroot = Some(as_string(value)?),
             "entry" => cfg.entry = Some(as_string(value)?),
             "port" => {
-                cfg.port = Some(value.parse::<u16>().map_err(|_| {
-                    format!("pmd.toml line {}: port must be 0..=65535", ln + 1)
-                })?)
+                cfg.port = Some(
+                    value
+                        .parse::<u16>()
+                        .map_err(|_| format!("pmd.toml line {}: port must be 0..=65535", ln + 1))?,
+                )
             }
             _ => {}
         }
@@ -235,15 +237,17 @@ impl HttpServer {
             .canonicalize()
             .map_err(|e| format!("docroot {}: {e}", config.docroot.display()))?;
         if !docroot.is_dir() {
-            return Err(format!("docroot {} is not a directory", config.docroot.display()));
+            return Err(format!(
+                "docroot {} is not a directory",
+                config.docroot.display()
+            ));
         }
         let program = match program {
             Some(prog) => {
                 verify(&prog)?;
                 if prog.caps & cap::NET == 0 {
                     return Err(
-                        "web program must declare the net capability (add `cap net`)"
-                            .to_string(),
+                        "web program must declare the net capability (add `cap net`)".to_string(),
                     );
                 }
                 let handler = prog
@@ -310,7 +314,11 @@ impl HttpServer {
                 let _ = self.accept_loop();
             })
             .map_err(|e| format!("cannot spawn accept thread: {e}"))?;
-        Ok(ServerHandle { addr, shutdown, join: Some(join) })
+        Ok(ServerHandle {
+            addr,
+            shutdown,
+            join: Some(join),
+        })
     }
 
     fn accept_loop(self) -> Result<(), String> {
@@ -324,8 +332,12 @@ impl HttpServer {
                     if shared.active.load(Ordering::Relaxed) >= shared.config.max_connections {
                         let mut stream = stream;
                         let resp = error_response(503, "server busy", "/");
-                        let _ = write_response(&mut stream, &resp, false, shared.config.write_timeout);
-                        shared.metrics.requests_total.fetch_add(1, Ordering::Relaxed);
+                        let _ =
+                            write_response(&mut stream, &resp, false, shared.config.write_timeout);
+                        shared
+                            .metrics
+                            .requests_total
+                            .fetch_add(1, Ordering::Relaxed);
                         shared.metrics.record(503);
                         continue;
                     }
@@ -394,7 +406,8 @@ impl Response {
         }
     }
     fn with_header(mut self, name: &str, value: &str) -> Response {
-        self.extra_headers.push((name.to_string(), value.to_string()));
+        self.extra_headers
+            .push((name.to_string(), value.to_string()));
         self
     }
 }
@@ -468,13 +481,19 @@ fn handle_connection(mut stream: TcpStream, shared: &Shared) {
         Ok(Some(req)) => req,
         Ok(None) => return, // client connected and went away; nothing to count
         Err(resp) => {
-            shared.metrics.requests_total.fetch_add(1, Ordering::Relaxed);
+            shared
+                .metrics
+                .requests_total
+                .fetch_add(1, Ordering::Relaxed);
             shared.metrics.record(resp.status);
             let _ = write_response(&mut stream, &resp, false, shared.config.write_timeout);
             return;
         }
     };
-    shared.metrics.requests_total.fetch_add(1, Ordering::Relaxed);
+    shared
+        .metrics
+        .requests_total
+        .fetch_add(1, Ordering::Relaxed);
     let head_only = request.method == "HEAD";
     let response = dispatch(&request, shared);
     shared.metrics.record(response.status);
@@ -487,7 +506,12 @@ fn handle_connection(mut stream: TcpStream, shared: &Shared) {
             started.elapsed().as_millis()
         );
     }
-    let _ = write_response(&mut stream, &response, head_only, shared.config.write_timeout);
+    let _ = write_response(
+        &mut stream,
+        &response,
+        head_only,
+        shared.config.write_timeout,
+    );
     let _ = stream.shutdown(std::net::Shutdown::Write);
 }
 
@@ -498,7 +522,11 @@ fn dispatch(req: &Request, shared: &Shared) -> Response {
     }
     // HEAD is dispatched as GET everywhere; the body is suppressed when
     // the response is written.
-    let method = if req.method == "HEAD" { "GET" } else { req.method.as_str() };
+    let method = if req.method == "HEAD" {
+        "GET"
+    } else {
+        req.method.as_str()
+    };
 
     // Reserved endpoints, answered by the host before the handler so
     // they stay available even if handler code is broken.
@@ -561,7 +589,11 @@ fn dispatch(req: &Request, shared: &Shared) -> Response {
                         if shared.config.log {
                             eprintln!("[{HANDLER_NAME}] bad response: {e}");
                         }
-                        return error_response(500, "handler returned a malformed response", &req.path);
+                        return error_response(
+                            500,
+                            "handler returned a malformed response",
+                            &req.path,
+                        );
                     }
                 }
             }
@@ -607,7 +639,11 @@ fn parse_handler_response(spec: &str) -> Result<Option<Response>, String> {
         return Err("content-type contains control characters".to_string());
     }
     let body = parts.next().unwrap_or("");
-    Ok(Some(Response::new(status, content_type, body.as_bytes().to_vec())))
+    Ok(Some(Response::new(
+        status,
+        content_type,
+        body.as_bytes().to_vec(),
+    )))
 }
 
 enum StaticResult {
@@ -728,7 +764,10 @@ pub fn content_type_for(path: &Path) -> &'static str {
 /// Read and parse one HTTP request. `Ok(None)` means the client went
 /// away without sending anything. Errors are ready-to-send responses.
 /// One request per connection: responses carry `Connection: close`.
-fn read_request(stream: &mut TcpStream, config: &ServerConfig) -> Result<Option<Request>, Response> {
+fn read_request(
+    stream: &mut TcpStream,
+    config: &ServerConfig,
+) -> Result<Option<Request>, Response> {
     let mut buf: Vec<u8> = Vec::with_capacity(8192);
     let mut chunk = [0u8; 8192];
     let header_end;
@@ -771,7 +810,13 @@ fn read_request(stream: &mut TcpStream, config: &ServerConfig) -> Result<Option<
 
     let header_text = match std::str::from_utf8(&buf[..header_end]) {
         Ok(t) => t.to_string(),
-        Err(_) => return Err(error_response(400, "request headers are not valid UTF-8", "/")),
+        Err(_) => {
+            return Err(error_response(
+                400,
+                "request headers are not valid UTF-8",
+                "/",
+            ))
+        }
     };
     let mut lines = header_text.split('\n').map(|l| l.trim_end_matches('\r'));
     let request_line = lines.next().unwrap_or("").trim();
@@ -788,7 +833,11 @@ fn read_request(stream: &mut TcpStream, config: &ServerConfig) -> Result<Option<
         return Err(error_response(400, "malformed method", "/"));
     }
     if version != "HTTP/1.1" && version != "HTTP/1.0" {
-        return Err(error_response(505, "only HTTP/1.0 and HTTP/1.1 are supported", "/"));
+        return Err(error_response(
+            505,
+            "only HTTP/1.0 and HTTP/1.1 are supported",
+            "/",
+        ));
     }
     if !target.starts_with('/') {
         return Err(error_response(
@@ -806,7 +855,11 @@ fn read_request(stream: &mut TcpStream, config: &ServerConfig) -> Result<Option<
         Err(msg) => return Err(error_response(400, msg, "/")),
     };
     if path.chars().any(|c| (c as u32) < 0x20 || c == '\\') {
-        return Err(error_response(400, "path contains control characters or backslash", "/"));
+        return Err(error_response(
+            400,
+            "path contains control characters or backslash",
+            "/",
+        ));
     }
 
     let mut headers: Vec<(String, String)> = Vec::new();
@@ -815,7 +868,11 @@ fn read_request(stream: &mut TcpStream, config: &ServerConfig) -> Result<Option<
             continue;
         }
         if line.starts_with(' ') || line.starts_with('\t') {
-            return Err(error_response(400, "folded headers are not supported", &path));
+            return Err(error_response(
+                400,
+                "folded headers are not supported",
+                &path,
+            ));
         }
         let (name, value) = match line.split_once(':') {
             Some((n, v)) => (n.trim().to_ascii_lowercase(), v.trim().to_string()),
@@ -854,7 +911,11 @@ fn read_request(stream: &mut TcpStream, config: &ServerConfig) -> Result<Option<
                 .map_err(|_| error_response(400, "invalid Content-Length", &path))?;
             if let Some(prev) = seen_length {
                 if prev != parsed {
-                    return Err(error_response(400, "conflicting Content-Length headers", &path));
+                    return Err(error_response(
+                        400,
+                        "conflicting Content-Length headers",
+                        &path,
+                    ));
                 }
             }
             seen_length = Some(parsed);
@@ -895,10 +956,7 @@ fn read_request(stream: &mut TcpStream, config: &ServerConfig) -> Result<Option<
 
 /// Byte offset just past the header terminator (`\r\n\r\n` or `\n\n`).
 fn find_header_end(buf: &[u8]) -> Option<usize> {
-    let crlf = buf
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .map(|i| i + 4);
+    let crlf = buf.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4);
     let lf = buf.windows(2).position(|w| w == b"\n\n").map(|i| i + 2);
     match (crlf, lf) {
         (Some(a), Some(b)) => Some(a.min(b)),
@@ -1006,7 +1064,10 @@ mod tests {
     #[test]
     fn http_date_known_values() {
         assert_eq!(format_http_date(0), "Thu, 01 Jan 1970 00:00:00 GMT");
-        assert_eq!(format_http_date(784_111_777), "Sun, 06 Nov 1994 08:49:37 GMT");
+        assert_eq!(
+            format_http_date(784_111_777),
+            "Sun, 06 Nov 1994 08:49:37 GMT"
+        );
     }
 
     #[test]

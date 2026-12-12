@@ -1,4 +1,4 @@
-# Pmd — Clean-Room Core (Phase 5)
+# Pmd — Clean-Room Core (Phase 6)
 
 A fixed-frame binary programming language for AI agents, designed and
 implemented from scratch.
@@ -55,7 +55,7 @@ random + time), `file_io` (capability-gated file read/write),
 a checked-in `pmd.lock`), and `lambda/` (bootstrap + handler for the
 AWS Lambda custom runtime).
 
-## Status — Phase 5
+## Status — Phase 6
 
 Working today: original `.pd` binary format v1.1 (Phase 1 v1.0 files
 still decode and run), 98 opcodes, verifier, assembler, interpreter,
@@ -66,14 +66,38 @@ random, capability-gated file I/O, counted loops, forward jumps,
 vector dataflow, and CLI (`new`, `check`, `build`, `run`, `inspect`,
 `decompile`; decompile output re-assembles).
 
-- **AOT native compilation**: `pmd build --target x86_64|aarch64`
-  emits a static ELF64 Linux executable (no dynamic linker, no libc)
-  for the numeric core subset — 48 of 98 opcodes: constants,
-  arithmetic/comparison/select, arena load and reductions, vector
-  dataflow, arrays, functions/recursion, counted loops, forward
-  jumps, `assert_finite`, and `print_f`/`print_i`/`print_bool`, with
-  the same call/step limits and deterministic runtime errors as the
-  interpreter. The default `pmd build` target stays `.pd` bytecode.
+- **AOT native compilation (full)**: `pmd build --target
+  x86_64|aarch64` emits a static ELF64 Linux executable (no dynamic
+  linker, no libc) covering **all 98 opcodes** on both targets. The
+  48-opcode numeric core (constants, arithmetic/comparison/select,
+  arena load and reductions, vector dataflow, arrays,
+  functions/recursion, counted loops, forward jumps,
+  `assert_finite`, `print_i`/`print_bool`) is emitted as inline
+  native code; the 50 host-operation opcodes (strings/bytes, JSON,
+  file/time/random, `print_str`, routing helpers — plus `print_f`
+  for exact f64 formatting) call an embedded native runtime library
+  (`runtime/pmd_rt.rs`, position-independent, direct syscalls,
+  embedded only when a program needs it: ~88 KiB; pure numeric
+  binaries stay a few KiB). Same call/step limits and deterministic
+  runtime errors as the interpreter; output matches the interpreter
+  byte-for-byte in tests, including AArch64 binaries executed under
+  qemu-aarch64. The default `pmd build` target stays `.pd` bytecode.
+
+  Measured 2026-12-12 on this machine (AMD EPYC 9D25, 4 vCPU,
+  release build, best of 5 runs including process start;
+  `benchmarks/bench.py`):
+
+  | program | interpreter | AOT native | speedup |
+  | --- | ---: | ---: | ---: |
+  | vector (arena 1M, 10 passes) | 150.0 ms | 208.6 ms | 0.7x |
+  | fib(27) recursion | 385.1 ms | 56.0 ms | 6.9x |
+  | JSON parse/get/stringify x200k | 501.7 ms | 281.3 ms | 1.8x |
+  | string concat/slice x200k | 105.9 ms | 12.1 ms | 8.8x |
+
+  Honest read: scalar/recursion/string code is several times
+  faster native; JSON is modestly faster; vector dataflow is
+  currently *slower* native (scalar element loops, no SIMD yet,
+  where the Rust interpreter autovectorizes).
 - **Pmd Web**: `pmd new --web` scaffolds a project, `pmd serve` /
   `pmd dev` runs an HTTP/1.1 server (std-only, thread-per-connection,
   127.0.0.1:8080 by default) whose routing and handler logic are a
@@ -106,30 +130,32 @@ vector dataflow, and CLI (`new`, `check`, `build`, `run`, `inspect`,
   Verified against mock Runtime APIs in tests; not yet deployed to
   real AWS from this environment.
 
-Not yet: AOT for strings/bytes/JSON/file/time/random/HTTP (those
-programs fail AOT compilation with a clear error; web, MCP, packages,
-and Lambda run on the interpreter/host runtime), TLS, HTTP
+Not yet: AOT-compiled web *serving* (handler programs compile
+natively like any program, but `pmd serve`, MCP, packages, and
+Lambda run on the interpreter/host runtime), SIMD vector codegen,
+TLS, HTTP
 keep-alive/HTTP/2/chunked bodies, binary handler bodies or custom
 response headers, FFI, closures or globals, a package registry or
 version ranges (local paths + exact pins only, one shared function
 namespace), MCP resources/prompts or HTTP transport, LSP
-completion/hover/definition, Lambda binary/streaming payloads. The
-AArch64 backend's ELF output is validated in tests but has not yet
-been executed on ARM hardware in this environment. File access is
+completion/hover/definition, Lambda binary/streaming payloads. AArch64
+binaries are executed under qemu-aarch64 in tests; they have not yet
+run on physical ARM hardware in this environment. File access is
 capability-gated but not sandboxed to a directory. See `SPEC.md`.
-Phase 5 is a complete language + toolchain core to build on, not yet
+Phase 6 is a complete language + toolchain core to build on, not yet
 a full replacement for a mature toolchain.
 
 ## Roadmap
 
-Beyond Phase 5: AOT coverage for strings/JSON, a package registry
-with version ranges, LSP completion/hover/definition, MCP
+Beyond Phase 6: SIMD vector codegen and a freeing allocator for
+AOT, a package registry with version ranges, LSP
+completion/hover/definition, MCP
 resources/prompts and HTTP transport, Lambda streaming/binary
 payloads and real-AWS verification, HTTP TLS/keep-alive.
 
 ---
 
-# Pmd — Lõi Clean-Room (Giai đoạn 5)
+# Pmd — Lõi Clean-Room (Giai đoạn 6)
 
 Ngôn ngữ lập trình nhị phân frame cố định cho AI agent, được thiết kế và
 viết mới hoàn toàn từ đầu.
@@ -184,7 +210,7 @@ xác định + thời gian), `file_io` (đọc/ghi file theo capability),
 `pmd.lock` đã commit), và `lambda/` (bootstrap + handler cho AWS
 Lambda custom runtime).
 
-## Trạng thái — Giai đoạn 5
+## Trạng thái — Giai đoạn 6
 
 Đã chạy được: format nhị phân `.pd` v1.1 tự thiết kế (file v1.0 của giai
 đoạn 1 vẫn đọc và chạy được), 98 opcode, verifier, assembler,
@@ -195,13 +221,28 @@ hạn kiểu copy-on-write, JSON parse/stringify, thời gian, random xác
 nhảy có điều kiện, xử lý vector, và CLI đầy đủ lệnh cơ bản (decompile
 ra mã assemble lại được).
 
-- **Biên dịch AOT native**: `pmd build --target x86_64|aarch64` sinh
-  executable ELF64 Linux tĩnh (không dynamic linker, không libc) cho
-  tập lõi số học — 48/98 opcode: hằng số, số học/so sánh/select, load
+- **Biên dịch AOT native (đầy đủ)**: `pmd build --target
+  x86_64|aarch64` sinh executable ELF64 Linux tĩnh (không dynamic
+  linker, không libc) phủ **toàn bộ 98 opcode** trên cả hai kiến
+  trúc. Lõi số học 48 opcode (hằng số, số học/so sánh/select, load
   arena và reduce, xử lý vector, mảng, hàm/đệ quy, vòng lặp đếm, nhảy
-  tiến, `assert_finite`, và `print_f`/`print_i`/`print_bool`, với cùng
-  giới hạn gọi hàm/bước chạy và lỗi runtime xác định như interpreter.
-  Target mặc định của `pmd build` vẫn là bytecode `.pd`.
+  tiến, `assert_finite`, `print_i`/`print_bool`) được sinh mã native
+  inline; 50 opcode cần host (chuỗi/bytes, JSON, file/time/random,
+  `print_str`, routing helper — và `print_f` để format f64 chính xác)
+  gọi runtime native nhúng (`runtime/pmd_rt.rs`, position-independent,
+  syscall trực tiếp, chỉ nhúng khi chương trình cần: ~88 KiB; binary
+  thuần số vẫn chỉ vài KiB). Cùng giới hạn gọi hàm/bước chạy và lỗi
+  runtime xác định như interpreter; output khớp interpreter từng byte
+  trong test, gồm cả binary AArch64 chạy dưới qemu-aarch64. Target
+  mặc định của `pmd build` vẫn là bytecode `.pd`.
+
+  Số đo ngày 12/12/2026 trên máy này (AMD EPYC 9D25, 4 vCPU, bản
+  release, tốt nhất trong 5 lần chạy gồm khởi động process;
+  `benchmarks/bench.py`): vector arena 1M x10 vòng — interpreter
+  150,0 ms, native 208,6 ms (0,7x, native chậm hơn vì vòng lặp scalar
+  chưa có SIMD); fib(27) đệ quy — 385,1 ms so với 56,0 ms (6,9x);
+  JSON parse/get/stringify x200k — 501,7 ms so với 281,3 ms (1,8x);
+  chuỗi concat/slice x200k — 105,9 ms so với 12,1 ms (8,8x).
 - **Pmd Web**: `pmd new --web` tạo project mẫu, `pmd serve` / `pmd dev`
   chạy HTTP server HTTP/1.1 (chỉ dùng std, thread-per-connection, mặc
   định 127.0.0.1:8080) với routing và handler là hàm
@@ -234,23 +275,25 @@ ra mã assemble lại được).
   6 MiB). Đã kiểm chứng với mock Runtime API trong test; chưa deploy
   lên AWS thật từ môi trường này.
 
-Chưa có: AOT cho chuỗi/bytes/JSON/file/time/random/HTTP (các chương
-trình đó báo lỗi rõ ràng khi build AOT; web, MCP, package và Lambda
-chạy bằng interpreter/host runtime), TLS, keep-alive/HTTP/2/body dạng
+Chưa có: phục vụ web bằng bản AOT (chương trình handler vẫn biên
+dịch native như mọi chương trình, nhưng `pmd serve`, MCP, package và
+Lambda chạy bằng interpreter/host runtime), codegen vector SIMD,
+TLS, keep-alive/HTTP/2/body dạng
 chunked, body nhị phân cho handler hay header response tùy chỉnh,
 FFI, closure/biến toàn cục, registry package hay version range (chỉ
 đường dẫn local + pin chính xác, dùng chung một namespace hàm), MCP
 resources/prompts hay HTTP transport, LSP completion/hover/definition,
-payload nhị phân/streaming cho Lambda. Backend AArch64 đã được kiểm
-chứng cấu trúc ELF trong test nhưng chưa chạy trên phần cứng ARM
+payload nhị phân/streaming cho Lambda. Binary AArch64 đã chạy thật
+dưới qemu-aarch64 trong test; chưa chạy trên phần cứng ARM vật lý
 trong môi trường này. Truy cập file được kiểm soát bằng capability
-nhưng chưa sandbox theo thư mục. Xem `SPEC.md`. Giai đoạn 5 là lõi ngôn
+nhưng chưa sandbox theo thư mục. Xem `SPEC.md`. Giai đoạn 6 là lõi ngôn
 ngữ + toolchain hoàn chỉnh để phát triển tiếp, chưa thay thế hoàn toàn
 một toolchain trưởng thành.
 
 ## Lộ trình
 
-Sau giai đoạn 5: AOT cho chuỗi/JSON, registry package với version
-range, LSP completion/hover/definition, MCP resources/prompts và HTTP
+Sau giai đoạn 6: codegen vector SIMD và allocator có giải phóng cho
+AOT, registry package với version range, LSP
+completion/hover/definition, MCP resources/prompts và HTTP
 transport, payload streaming/nhị phân cho Lambda và kiểm chứng trên
 AWS thật, HTTP TLS/keep-alive.

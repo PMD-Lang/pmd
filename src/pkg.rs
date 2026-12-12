@@ -108,8 +108,9 @@ impl Sha256 {
                 .wrapping_add(w[i - 7])
                 .wrapping_add(s1);
         }
-        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h) =
-            (state[0], state[1], state[2], state[3], state[4], state[5], state[6], state[7]);
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h) = (
+            state[0], state[1], state[2], state[3], state[4], state[5], state[6], state[7],
+        );
         for i in 0..64 {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ (!e & g);
@@ -429,8 +430,8 @@ pub fn read_manifest(dir: &Path) -> Result<Option<Manifest>, String> {
     if !path.is_file() {
         return Ok(None);
     }
-    let text = fs::read_to_string(&path)
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let text =
+        fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     Ok(Some(parse_manifest(&text)?))
 }
 
@@ -517,9 +518,7 @@ impl Lockfile {
                         "checksum" => pkg.checksum = parse_toml_string(value, &ctx)?,
                         "source" => {}
                         other => {
-                            return Err(format!(
-                                "pmd.lock line {line_no}: unknown key {other:?}"
-                            ))
+                            return Err(format!("pmd.lock line {line_no}: unknown key {other:?}"))
                         }
                     }
                 }
@@ -562,8 +561,8 @@ pub fn checksum_dir(dir: &Path) -> Result<String, String> {
             .unwrap_or(file)
             .to_string_lossy()
             .replace('\\', "/");
-        let meta = fs::metadata(file)
-            .map_err(|e| format!("cannot stat {}: {e}", file.display()))?;
+        let meta =
+            fs::metadata(file).map_err(|e| format!("cannot stat {}: {e}", file.display()))?;
         if meta.len() > MAX_CHECKSUM_FILE_BYTES {
             return Err(format!(
                 "{} is {} bytes; package files are capped at {} bytes for checksumming",
@@ -580,8 +579,7 @@ pub fn checksum_dir(dir: &Path) -> Result<String, String> {
                 MAX_CHECKSUM_TOTAL_BYTES
             ));
         }
-        let bytes =
-            fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        let bytes = fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
         hasher.update(rel.as_bytes());
         hasher.update(&[0]);
         hasher.update(&(bytes.len() as u64).to_le_bytes());
@@ -592,8 +590,7 @@ pub fn checksum_dir(dir: &Path) -> Result<String, String> {
 }
 
 fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    let entries = fs::read_dir(dir)
-        .map_err(|e| format!("cannot list {}: {e}", dir.display()))?;
+    let entries = fs::read_dir(dir).map_err(|e| format!("cannot list {}: {e}", dir.display()))?;
     let mut paths: Vec<PathBuf> = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| format!("cannot list {}: {e}", dir.display()))?;
@@ -653,8 +650,8 @@ fn relative_path(from_dir: &Path, to: &Path) -> String {
 }
 
 fn resolve_internal(root: &Path) -> Result<Vec<Resolved>, String> {
-    let root_abs = fs::canonicalize(root)
-        .map_err(|e| format!("project directory {}: {e}", root.display()))?;
+    let root_abs =
+        fs::canonicalize(root).map_err(|e| format!("project directory {}: {e}", root.display()))?;
     let root_manifest = read_manifest(&root_abs)?.ok_or_else(|| {
         format!(
             "no pmd.toml in {} (run `pmd new` or create one with a [dependencies] table)",
@@ -710,10 +707,7 @@ fn resolve_dep(
     if stack.iter().any(|(name, d)| name == &dep.name || *d == dir) {
         let mut chain: Vec<String> = stack.iter().map(|(n, _)| n.clone()).collect();
         chain.push(dep.name.clone());
-        return Err(format!(
-            "dependency cycle detected: {}",
-            chain.join(" -> ")
-        ));
+        return Err(format!("dependency cycle detected: {}", chain.join(" -> ")));
     }
     let manifest = read_manifest(&dir)?.unwrap_or_default();
     let version = manifest
@@ -763,11 +757,7 @@ fn check_version_req(dep: &Dependency, actual: &str) -> Result<(), String> {
 }
 
 /// The entry file of a dependency package.
-pub fn dependency_entry(
-    dir: &Path,
-    manifest: &Manifest,
-    name: &str,
-) -> Result<PathBuf, String> {
+pub fn dependency_entry(dir: &Path, manifest: &Manifest, name: &str) -> Result<PathBuf, String> {
     if let Some(entry) = &manifest.entry {
         let path = dir.join(entry);
         if path.is_file() {
@@ -794,8 +784,8 @@ pub fn dependency_entry(
 
 /// Resolve the project's dependency graph into a lockfile (in memory).
 pub fn resolve_project(root: &Path) -> Result<Lockfile, String> {
-    let root_abs = fs::canonicalize(root)
-        .map_err(|e| format!("project directory {}: {e}", root.display()))?;
+    let root_abs =
+        fs::canonicalize(root).map_err(|e| format!("project directory {}: {e}", root.display()))?;
     let resolved = resolve_internal(root)?;
     Ok(Lockfile {
         packages: resolved
@@ -885,8 +875,7 @@ pub fn install_project(root: &Path, locked: bool) -> Result<Lockfile, String> {
     }
     let lock = resolve_project(root)?;
     let path = root.join("pmd.lock");
-    fs::write(&path, lock.render())
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    fs::write(&path, lock.render()).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     Ok(lock)
 }
 
@@ -914,7 +903,6 @@ fn use_line(line: &str) -> Option<Result<String, String>> {
 pub fn has_imports(source: &str) -> bool {
     source.lines().any(|l| use_line(l).is_some())
 }
-
 
 /// Code with comments and string-literal contents removed, for brace
 /// counting that strings like `"{"` must not disturb.
@@ -1044,11 +1032,8 @@ impl Expander {
                 .iter()
                 .map(|d| d.name.clone())
                 .collect();
-            let expanded = self.expand(
-                &lib_source,
-                &sub_allowed,
-                &format!("dependency {name:?}"),
-            )?;
+            let expanded =
+                self.expand(&lib_source, &sub_allowed, &format!("dependency {name:?}"))?;
             out.push_str(&format!(
                 "# --- begin use {name} ({}) ---\n",
                 entry.display()
@@ -1074,8 +1059,8 @@ pub fn expand_imports(source: &str, root: &Path) -> Result<String, String> {
     if read_lock(root)?.is_some() {
         verify_lock(root)?;
     }
-    let root_abs = fs::canonicalize(root)
-        .map_err(|e| format!("project directory {}: {e}", root.display()))?;
+    let root_abs =
+        fs::canonicalize(root).map_err(|e| format!("project directory {}: {e}", root.display()))?;
     let root_manifest = read_manifest(&root_abs)?.ok_or_else(|| {
         format!(
             "program uses packages but there is no pmd.toml in {}",
@@ -1136,13 +1121,11 @@ pub fn find_project_root(start_dir: &Path) -> Option<PathBuf> {
 /// for `.pds` source that uses them (project root found by walking up
 /// from the file's directory).
 pub fn load_program_file(path: &Path) -> Result<Program, String> {
-    let bytes =
-        fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let bytes = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     if path.extension().map(|e| e == "pd").unwrap_or(false) {
         return Program::decode(&bytes);
     }
-    let text =
-        String::from_utf8(bytes).map_err(|_| "source is not valid UTF-8".to_string())?;
+    let text = String::from_utf8(bytes).map_err(|_| "source is not valid UTF-8".to_string())?;
     if has_imports(&text) {
         let parent = path
             .parent()

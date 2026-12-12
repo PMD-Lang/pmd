@@ -20,7 +20,8 @@ fn temp_dir(name: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("pmd-phase5-{name}-{}-{nanos}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("pmd-phase5-{name}-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -37,7 +38,9 @@ fn json(text: &str) -> JsonValue {
 }
 
 fn get<'a>(value: &'a JsonValue, key: &str) -> &'a JsonValue {
-    value.get(key).unwrap_or_else(|| panic!("missing {key} in {value:?}"))
+    value
+        .get(key)
+        .unwrap_or_else(|| panic!("missing {key} in {value:?}"))
 }
 
 // ---------------------------------------------------------------------
@@ -75,7 +78,10 @@ fn formatter_examples_are_canonical() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples");
     let mut files = Vec::new();
     collect_pds(&root, &mut files);
-    assert!(files.len() >= 12, "expected example .pds files, got {files:?}");
+    assert!(
+        files.len() >= 12,
+        "expected example .pds files, got {files:?}"
+    );
     for file in files {
         let source = std::fs::read_to_string(&file).unwrap();
         assert!(
@@ -108,9 +114,16 @@ fn cli_fmt_check_and_rewrite() {
         .arg(&file)
         .output()
         .unwrap();
-    assert!(!check.status.success(), "fmt --check must fail on messy input");
+    assert!(
+        !check.status.success(),
+        "fmt --check must fail on messy input"
+    );
     let fmt = Command::new(pmd).arg("fmt").arg(&file).output().unwrap();
-    assert!(fmt.status.success(), "{}", String::from_utf8_lossy(&fmt.stderr));
+    assert!(
+        fmt.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fmt.stderr)
+    );
     assert_eq!(
         std::fs::read_to_string(&file).unwrap(),
         "cap stdio\n%x = const_i64 7\n%p = print_i %x\n"
@@ -204,7 +217,10 @@ fn packages_resolve_lock_and_run_transitively() {
     assert_eq!(lock.packages[0].version, "0.1.0");
     assert_eq!(lock.packages[0].path, "../base");
     assert_eq!(lock.packages[1].version, "0.2.0");
-    assert!(lock.packages.iter().all(|p| p.checksum.starts_with("sha256:") && p.checksum.len() == 71));
+    assert!(lock
+        .packages
+        .iter()
+        .all(|p| p.checksum.starts_with("sha256:") && p.checksum.len() == 71));
 
     // Lockfile on disk parses back to the same value.
     let on_disk = std::fs::read_to_string(app.join("pmd.lock")).unwrap();
@@ -224,7 +240,10 @@ fn packages_resolve_lock_and_run_transitively() {
         "fn inc(i64) -> i64 {\n  %x = param 0\n  %two = const_i64 2\n  %out = add_i %x %two\n  %r = return %out\n}\n",
     );
     let err = verify_lock(&app).unwrap_err();
-    assert!(err.contains("checksum mismatch") && err.contains("base"), "{err}");
+    assert!(
+        err.contains("checksum mismatch") && err.contains("base"),
+        "{err}"
+    );
     let err = load_program_file(&app.join("src/main.pds")).unwrap_err();
     assert!(err.contains("checksum mismatch"), "{err}");
     // Re-locking accepts the new contents.
@@ -247,17 +266,38 @@ fn packages_errors_are_clear() {
     assert!(err.contains("ghost") && err.contains("not found"), "{err}");
 
     // Dependency cycle.
-    write(&root.join("a/pmd.toml"), "name = \"a\"\n\n[dependencies]\nb = \"../b\"\n");
-    write(&root.join("a/src/lib.pds"), "use b\n\nfn fa(i64) -> i64 {\n  %x = param 0\n  %r = return %x\n}\n");
-    write(&root.join("b/pmd.toml"), "name = \"b\"\n\n[dependencies]\na = \"../a\"\n");
-    write(&root.join("b/src/lib.pds"), "use a\n\nfn fb(i64) -> i64 {\n  %x = param 0\n  %r = return %x\n}\n");
-    write(&root.join("cyc/pmd.toml"), "name = \"cyc\"\n\n[dependencies]\na = \"../a\"\n");
+    write(
+        &root.join("a/pmd.toml"),
+        "name = \"a\"\n\n[dependencies]\nb = \"../b\"\n",
+    );
+    write(
+        &root.join("a/src/lib.pds"),
+        "use b\n\nfn fa(i64) -> i64 {\n  %x = param 0\n  %r = return %x\n}\n",
+    );
+    write(
+        &root.join("b/pmd.toml"),
+        "name = \"b\"\n\n[dependencies]\na = \"../a\"\n",
+    );
+    write(
+        &root.join("b/src/lib.pds"),
+        "use a\n\nfn fb(i64) -> i64 {\n  %x = param 0\n  %r = return %x\n}\n",
+    );
+    write(
+        &root.join("cyc/pmd.toml"),
+        "name = \"cyc\"\n\n[dependencies]\na = \"../a\"\n",
+    );
     let err = resolve_project(&root.join("cyc")).unwrap_err();
     assert!(err.contains("cycle"), "{err}");
 
     // Version pin mismatch.
-    write(&root.join("lib/pmd.toml"), "name = \"lib\"\nversion = \"1.0.0\"\n");
-    write(&root.join("lib/src/lib.pds"), "fn fl(i64) -> i64 {\n  %x = param 0\n  %r = return %x\n}\n");
+    write(
+        &root.join("lib/pmd.toml"),
+        "name = \"lib\"\nversion = \"1.0.0\"\n",
+    );
+    write(
+        &root.join("lib/src/lib.pds"),
+        "fn fl(i64) -> i64 {\n  %x = param 0\n  %r = return %x\n}\n",
+    );
     write(
         &root.join("pin/pmd.toml"),
         "name = \"pin\"\n\n[dependencies]\nlib = { path = \"../lib\", version = \"2.0.0\" }\n",
@@ -266,7 +306,10 @@ fn packages_errors_are_clear() {
     assert!(err.contains("pins version"), "{err}");
 
     // use of an undeclared package.
-    write(&root.join("undecl/pmd.toml"), "name = \"undecl\"\n\n[dependencies]\nlib = \"../lib\"\n");
+    write(
+        &root.join("undecl/pmd.toml"),
+        "name = \"undecl\"\n\n[dependencies]\nlib = \"../lib\"\n",
+    );
     write(
         &root.join("undecl/main.pds"),
         "use other\ncap stdio\n%x = const_i64 1\n%p = print_i %x\n",
@@ -306,7 +349,11 @@ fn packages_example_in_repo_runs() {
     let prog = load_program_file(&app.join("src/main.pds")).unwrap();
     assert_eq!(
         run(&prog).unwrap().lines,
-        vec!["81".to_string(), "10".to_string(), "hello, Pmd packages".to_string()]
+        vec![
+            "81".to_string(),
+            "10".to_string(),
+            "hello, Pmd packages".to_string()
+        ]
     );
 }
 
@@ -320,14 +367,22 @@ fn cli_install_and_run_with_packages() {
         .arg(root.join("app"))
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(String::from_utf8_lossy(&out.stdout).contains("mathlib 0.2.0"));
     let out = Command::new(pmd)
         .args(["install", "--locked"])
         .arg(root.join("app"))
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let out = Command::new(pmd)
         .arg("run")
         .arg(root.join("app/src/main.pds"))
@@ -354,7 +409,10 @@ fn mcp_protocol_and_tools() {
     let result = get(&resp, "result");
     assert_eq!(get(result, "protocolVersion").as_str(), Some("2025-03-26"));
     assert_eq!(get(get(result, "serverInfo"), "name").as_str(), Some("pmd"));
-    assert_eq!(get(get(result, "serverInfo"), "version").as_str(), Some("0.5.0"));
+    assert_eq!(
+        get(get(result, "serverInfo"), "version").as_str(),
+        Some("0.6.0")
+    );
 
     // Notifications get no response.
     assert!(handle_message(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
@@ -368,7 +426,10 @@ fn mcp_protocol_and_tools() {
         JsonValue::Arr(items) => items.clone(),
         other => panic!("tools not an array: {other:?}"),
     };
-    let names: Vec<&str> = tools.iter().map(|t| get(t, "name").as_str().unwrap()).collect();
+    let names: Vec<&str> = tools
+        .iter()
+        .map(|t| get(t, "name").as_str().unwrap())
+        .collect();
     assert_eq!(names, vec!["check", "run", "inspect", "fmt"]);
     for tool in &tools {
         assert!(get(tool, "inputSchema").get("type").is_some());
@@ -383,7 +444,11 @@ fn mcp_protocol_and_tools() {
     };
 
     // run with inline source (JSON-escaped by construction).
-    let resp = call(4, "run", r#"{"source":"cap stdio\n%x = const_i64 42\n%p = print_i %x\n"}"#);
+    let resp = call(
+        4,
+        "run",
+        r#"{"source":"cap stdio\n%x = const_i64 42\n%p = print_i %x\n"}"#,
+    );
     let result = get(&resp, "result");
     assert_eq!(get(result, "isError"), &JsonValue::Bool(false));
     let structured = get(result, "structuredContent");
@@ -404,7 +469,11 @@ fn mcp_protocol_and_tools() {
 
     // inspect by path (repo example).
     let hello = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/hello.pds");
-    let resp = call(6, "inspect", &format!(r#"{{"path":{}}}"#, json_string(&hello.to_string_lossy())));
+    let resp = call(
+        6,
+        "inspect",
+        &format!(r#"{{"path":{}}}"#, json_string(&hello.to_string_lossy())),
+    );
     let structured = get(get(&resp, "result"), "structuredContent");
     assert_eq!(get(structured, "ok"), &JsonValue::Bool(true));
 
@@ -412,10 +481,17 @@ fn mcp_protocol_and_tools() {
     let resp = call(7, "fmt", r#"{"source":"%x=const_i64 1\n"}"#);
     let structured = get(get(&resp, "result"), "structuredContent");
     assert_eq!(get(structured, "changed"), &JsonValue::Bool(true));
-    assert_eq!(get(structured, "formatted").as_str(), Some("%x = const_i64 1\n"));
+    assert_eq!(
+        get(structured, "formatted").as_str(),
+        Some("%x = const_i64 1\n")
+    );
 
     // Tool failure: isError result, not a protocol error.
-    let resp = call(8, "run", r#"{"source":"%x = const_i64 1\n%p = print_i %x\n"}"#);
+    let resp = call(
+        8,
+        "run",
+        r#"{"source":"%x = const_i64 1\n%p = print_i %x\n"}"#,
+    );
     let result = get(&resp, "result");
     assert_eq!(get(result, "isError"), &JsonValue::Bool(true));
     assert!(get(get(result, "structuredContent"), "error")
@@ -430,7 +506,8 @@ fn mcp_protocol_and_tools() {
     // Unknown tool / method / malformed JSON: JSON-RPC errors.
     let resp = call(10, "nope", "{}");
     assert_eq!(get(get(&resp, "error"), "code"), &JsonValue::Num(-32602.0));
-    let resp = json(&handle_message(r#"{"jsonrpc":"2.0","id":11,"method":"resources/list"}"#).unwrap());
+    let resp =
+        json(&handle_message(r#"{"jsonrpc":"2.0","id":11,"method":"resources/list"}"#).unwrap());
     assert_eq!(get(get(&resp, "error"), "code"), &JsonValue::Num(-32601.0));
     let resp = json(&handle_message("{not json").unwrap());
     assert_eq!(get(get(&resp, "error"), "code"), &JsonValue::Num(-32700.0));
@@ -455,11 +532,20 @@ fn mcp_over_real_stdio() {
         "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n",
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"run\",\"arguments\":{\"source\":\"cap stdio\\n%x = const_i64 6\\n%y = const_i64 7\\n%z = mul_i %x %y\\n%p = print_i %z\\n\"}}}\n",
     );
-    child.stdin.take().unwrap().write_all(requests.as_bytes()).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(requests.as_bytes())
+        .unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
     let lines: Vec<&str> = std::str::from_utf8(&out.stdout).unwrap().lines().collect();
-    assert_eq!(lines.len(), 2, "notification must not produce a line: {lines:?}");
+    assert_eq!(
+        lines.len(),
+        2,
+        "notification must not produce a line: {lines:?}"
+    );
     let run_resp = json(lines[1]);
     let structured = get(get(&run_resp, "result"), "structuredContent");
     assert_eq!(
@@ -482,7 +568,10 @@ fn lsp_diagnostics_formatting_lifecycle() {
     ));
     assert!(!exit);
     let caps = get(get(&out[0], "result"), "capabilities");
-    assert_eq!(get(caps, "documentFormattingProvider"), &JsonValue::Bool(true));
+    assert_eq!(
+        get(caps, "documentFormattingProvider"),
+        &JsonValue::Bool(true)
+    );
     assert_eq!(get(caps, "textDocumentSync"), &JsonValue::Num(1.0));
 
     // Opening a broken document publishes a diagnostic on the right line.
@@ -490,7 +579,10 @@ fn lsp_diagnostics_formatting_lifecycle() {
         r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/a.pds","languageId":"pmd","version":1,"text":"cap stdio\n%x = const_i64 1\n%p = print_i %missing\n"}}}"#,
     ));
     assert_eq!(out.len(), 1);
-    assert_eq!(get(&out[0], "method").as_str(), Some("textDocument/publishDiagnostics"));
+    assert_eq!(
+        get(&out[0], "method").as_str(),
+        Some("textDocument/publishDiagnostics")
+    );
     let diags = match get(get(&out[0], "params"), "diagnostics") {
         JsonValue::Arr(items) => items.clone(),
         other => panic!("{other:?}"),
@@ -524,7 +616,10 @@ fn lsp_diagnostics_formatting_lifecycle() {
     let (out, _) = server.handle(&json(
         r#"{"jsonrpc":"2.0","id":3,"method":"textDocument/hover","params":{}}"#,
     ));
-    assert_eq!(get(get(&out[0], "error"), "code"), &JsonValue::Num(-32601.0));
+    assert_eq!(
+        get(get(&out[0], "error"), "code"),
+        &JsonValue::Num(-32601.0)
+    );
 
     // shutdown + exit: code 0. exit without shutdown: code 1.
     let (_, _) = server.handle(&json(r#"{"jsonrpc":"2.0","id":4,"method":"shutdown"}"#));
@@ -553,7 +648,12 @@ fn lsp_over_real_stdio() {
         frame(r#"{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#),
         frame(r#"{"jsonrpc":"2.0","method":"exit"}"#),
     );
-    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "lsp exit code: {:?}", out.status);
     let text = String::from_utf8_lossy(&out.stdout);
@@ -705,7 +805,10 @@ fn lambda_runtime_against_mock_api() {
     let posts = mock.finish();
     assert_eq!(posts.len(), 2, "{posts:?}");
     assert_eq!(posts[0].0, "/2018-06-01/runtime/invocation/req-1/response");
-    assert_eq!(json(&posts[0].1), json(r#"{"n_plus_one":42,"request_id":"req-1"}"#));
+    assert_eq!(
+        json(&posts[0].1),
+        json(r#"{"n_plus_one":42,"request_id":"req-1"}"#)
+    );
     assert_eq!(posts[1].0, "/2018-06-01/runtime/invocation/req-2/error");
     let error = json(&posts[1].1);
     assert_eq!(get(&error, "errorType").as_str(), Some("Pmd.HandlerError"));
@@ -723,8 +826,18 @@ fn lambda_scaffold_and_bootstrap_against_mock_api() {
         .arg(&project)
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    for rel in ["bootstrap", "src/handler.pds", "pmd.toml", "event.json", "README.md"] {
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for rel in [
+        "bootstrap",
+        "src/handler.pds",
+        "pmd.toml",
+        "event.json",
+        "README.md",
+    ] {
         assert!(project.join(rel).is_file(), "missing {rel}");
     }
     #[cfg(unix)]
@@ -781,14 +894,20 @@ fn lambda_scaffold_and_bootstrap_against_mock_api() {
     );
     // Invalid JSON event: the handler itself returns an error object.
     assert_eq!(posts[1].0, "/2018-06-01/runtime/invocation/req-b/response");
-    assert_eq!(json(&posts[1].1), json(r#"{"error":"event is not valid JSON"}"#));
+    assert_eq!(
+        json(&posts[1].1),
+        json(r#"{"error":"event is not valid JSON"}"#)
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn lambda_handler_validation() {
     let dir = temp_dir("lambda-validate");
-    write(&dir.join("nohandle.pds"), "cap stdio\n%x = const_i64 1\n%p = print_i %x\n");
+    write(
+        &dir.join("nohandle.pds"),
+        "cap stdio\n%x = const_i64 1\n%p = print_i %x\n",
+    );
     let err = pmd::lambda::load_handler(&dir.join("nohandle.pds")).unwrap_err();
     assert!(err.contains("no fn handle"), "{err}");
     write(
@@ -819,10 +938,10 @@ fn lambda_handler_validation() {
 }
 
 #[test]
-fn cli_version_is_phase5() {
+fn cli_version_is_phase6() {
     let out = Command::new(env!("CARGO_BIN_EXE_pmd"))
         .arg("--version")
         .output()
         .unwrap();
-    assert!(String::from_utf8_lossy(&out.stdout).contains("pmd 0.5.0"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("pmd 0.6.0"));
 }

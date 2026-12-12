@@ -96,7 +96,10 @@ label top:
 %d = jump_if_false %c top
 ";
     let err = assemble(src).expect_err("must reject backward jump");
-    assert!(err.contains("forward jumps only"), "unexpected error: {err}");
+    assert!(
+        err.contains("forward jumps only"),
+        "unexpected error: {err}"
+    );
 }
 
 #[test]

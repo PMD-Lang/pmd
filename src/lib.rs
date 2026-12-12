@@ -16,7 +16,11 @@
 //! an MCP server over stdio (see `mcp`), a local-path package manager
 //! with a checksum lockfile (see `pkg`), a `.pds` formatter and a
 //! minimal LSP server (see `formatter`, `lsp`), and an AWS Lambda custom
-//! runtime (see `lambda`). See SPEC.md.
+//! runtime (see `lambda`). Phase 6 completes the AOT compiler: all
+//! 98 opcodes compile to native code on x86_64 and AArch64, with the
+//! 50 host-operation opcodes (strings/bytes, JSON, file/time/random,
+//! `print_str`, routing helpers) calling an embedded native runtime
+//! library (see `aot` and `runtime/pmd_rt.rs`). See SPEC.md.
 
 pub mod aot;
 #[path = "fmt.rs"]
@@ -78,12 +82,24 @@ pub mod cap {
 
     pub fn names(mask: u64) -> Vec<&'static str> {
         let mut out = Vec::new();
-        if mask & STDIO != 0 { out.push("stdio"); }
-        if mask & FS_READ != 0 { out.push("fs_read"); }
-        if mask & FS_WRITE != 0 { out.push("fs_write"); }
-        if mask & NET != 0 { out.push("net"); }
-        if mask & CLOCK != 0 { out.push("clock"); }
-        if mask & RANDOM != 0 { out.push("random"); }
+        if mask & STDIO != 0 {
+            out.push("stdio");
+        }
+        if mask & FS_READ != 0 {
+            out.push("fs_read");
+        }
+        if mask & FS_WRITE != 0 {
+            out.push("fs_write");
+        }
+        if mask & NET != 0 {
+            out.push("net");
+        }
+        if mask & CLOCK != 0 {
+            out.push("clock");
+        }
+        if mask & RANDOM != 0 {
+            out.push("random");
+        }
         out
     }
 }
@@ -291,30 +307,104 @@ pub enum Op {
 
 impl Op {
     pub const ALL: &'static [Op] = &[
-        Op::ConstF64, Op::ConstI64, Op::LoadArena, Op::AddF, Op::SubF,
-        Op::MulF, Op::DivF, Op::NegF, Op::AddI, Op::SubI, Op::MulI,
-        Op::DivI, Op::CmpGtF, Op::CmpLtF, Op::CmpEqF, Op::CmpGtI,
-        Op::CmpLtI, Op::CmpEqI, Op::Select, Op::SelectZero,
-        Op::ReduceSum, Op::ReduceCount, Op::AssertFinite, Op::PrintF,
-        Op::PrintI, Op::JumpIfFalse, Op::LoopStart, Op::LoopEnd,
-        Op::LoopIndex, Op::ConstBool, Op::ConstStr, Op::ConstBytes,
-        Op::Param, Op::Arg, Op::ArgPush, Op::Call, Op::Return,
-        Op::StrLen, Op::BytesLen, Op::StrConcat, Op::BytesConcat,
-        Op::StrEq, Op::StrCmp, Op::BytesEq, Op::StrToBytes,
-        Op::BytesToStr, Op::I64ToStr, Op::F64ToStr, Op::StrToI64,
-        Op::StrToF64, Op::PrintStr, Op::StrSlice, Op::BytesSlice,
-        Op::BytesGet, Op::StrContains, Op::PrintBool, Op::ArrayI64New,
-        Op::ArrayF64New, Op::ArrayLen, Op::ArrayI64Get, Op::ArrayI64Set,
-        Op::ArrayF64Get, Op::ArrayF64Set, Op::I64ToF64, Op::F64ToI64,
-        Op::NotBool, Op::AndBool, Op::OrBool, Op::JsonParse,
-        Op::JsonStringify, Op::JsonType, Op::JsonGet, Op::JsonAt,
-        Op::JsonLen, Op::JsonAsI64, Op::JsonAsF64, Op::JsonAsStr,
-        Op::JsonAsBool, Op::JsonNull, Op::JsonFromI64, Op::JsonFromF64,
-        Op::JsonFromStr, Op::JsonFromBool, Op::JsonPush, Op::JsonSet,
-        Op::TimeNowMs, Op::RandomSeed, Op::RandomNextI64, Op::RandomRange,
-        Op::RandomF64, Op::FileReadStr, Op::FileWriteStr,
-        Op::FileAppendStr, Op::FileExists, Op::StrStartsWith,
-        Op::StrEndsWith, Op::StrIndexOf, Op::JsonValid,
+        Op::ConstF64,
+        Op::ConstI64,
+        Op::LoadArena,
+        Op::AddF,
+        Op::SubF,
+        Op::MulF,
+        Op::DivF,
+        Op::NegF,
+        Op::AddI,
+        Op::SubI,
+        Op::MulI,
+        Op::DivI,
+        Op::CmpGtF,
+        Op::CmpLtF,
+        Op::CmpEqF,
+        Op::CmpGtI,
+        Op::CmpLtI,
+        Op::CmpEqI,
+        Op::Select,
+        Op::SelectZero,
+        Op::ReduceSum,
+        Op::ReduceCount,
+        Op::AssertFinite,
+        Op::PrintF,
+        Op::PrintI,
+        Op::JumpIfFalse,
+        Op::LoopStart,
+        Op::LoopEnd,
+        Op::LoopIndex,
+        Op::ConstBool,
+        Op::ConstStr,
+        Op::ConstBytes,
+        Op::Param,
+        Op::Arg,
+        Op::ArgPush,
+        Op::Call,
+        Op::Return,
+        Op::StrLen,
+        Op::BytesLen,
+        Op::StrConcat,
+        Op::BytesConcat,
+        Op::StrEq,
+        Op::StrCmp,
+        Op::BytesEq,
+        Op::StrToBytes,
+        Op::BytesToStr,
+        Op::I64ToStr,
+        Op::F64ToStr,
+        Op::StrToI64,
+        Op::StrToF64,
+        Op::PrintStr,
+        Op::StrSlice,
+        Op::BytesSlice,
+        Op::BytesGet,
+        Op::StrContains,
+        Op::PrintBool,
+        Op::ArrayI64New,
+        Op::ArrayF64New,
+        Op::ArrayLen,
+        Op::ArrayI64Get,
+        Op::ArrayI64Set,
+        Op::ArrayF64Get,
+        Op::ArrayF64Set,
+        Op::I64ToF64,
+        Op::F64ToI64,
+        Op::NotBool,
+        Op::AndBool,
+        Op::OrBool,
+        Op::JsonParse,
+        Op::JsonStringify,
+        Op::JsonType,
+        Op::JsonGet,
+        Op::JsonAt,
+        Op::JsonLen,
+        Op::JsonAsI64,
+        Op::JsonAsF64,
+        Op::JsonAsStr,
+        Op::JsonAsBool,
+        Op::JsonNull,
+        Op::JsonFromI64,
+        Op::JsonFromF64,
+        Op::JsonFromStr,
+        Op::JsonFromBool,
+        Op::JsonPush,
+        Op::JsonSet,
+        Op::TimeNowMs,
+        Op::RandomSeed,
+        Op::RandomNextI64,
+        Op::RandomRange,
+        Op::RandomF64,
+        Op::FileReadStr,
+        Op::FileWriteStr,
+        Op::FileAppendStr,
+        Op::FileExists,
+        Op::StrStartsWith,
+        Op::StrEndsWith,
+        Op::StrIndexOf,
+        Op::JsonValid,
     ];
 
     pub fn code(self) -> u8 {
@@ -540,9 +630,7 @@ impl Op {
             Op::FileReadStr | Op::FileExists => cap::FS_READ,
             Op::FileWriteStr | Op::FileAppendStr => cap::FS_WRITE,
             Op::TimeNowMs => cap::CLOCK,
-            Op::RandomSeed | Op::RandomNextI64 | Op::RandomRange | Op::RandomF64 => {
-                cap::RANDOM
-            }
+            Op::RandomSeed | Op::RandomNextI64 | Op::RandomRange | Op::RandomF64 => cap::RANDOM,
             _ => 0,
         }
     }
@@ -567,7 +655,14 @@ pub struct Frame {
 
 impl Frame {
     pub fn new(op: Op, a: i32, b: i32, imm: i32) -> Frame {
-        Frame { op, lane: Lane::F64, flags: 0, a, b, imm }
+        Frame {
+            op,
+            lane: Lane::F64,
+            flags: 0,
+            a,
+            b,
+            imm,
+        }
     }
 }
 
@@ -674,7 +769,7 @@ impl Program {
             body.extend_from_slice(&(s.len() as u32).to_le_bytes());
             body.extend_from_slice(s);
             let pad = (4 - (s.len() % 4)) % 4;
-            body.extend(std::iter::repeat(0u8).take(pad));
+            body.extend(std::iter::repeat_n(0u8, pad));
         }
         for f in &self.functions {
             body.extend_from_slice(&f.name_idx.to_le_bytes());
@@ -685,7 +780,7 @@ impl Program {
             for i in 0..MAX_PARAMS {
                 body.push(f.params.get(i).map(|l| l.code()).unwrap_or(0));
             }
-            body.extend(std::iter::repeat(0u8).take(10)); // reserved
+            body.extend(std::iter::repeat_n(0u8, 10)); // reserved
         }
         for f in &self.frames {
             body.push(f.op.code());
@@ -758,20 +853,31 @@ impl Program {
                 Ok(())
             }
         };
-        need(off, const_count.checked_mul(8).ok_or("const count overflow")?)?;
+        need(
+            off,
+            const_count.checked_mul(8).ok_or("const count overflow")?,
+        )?;
         let mut consts = Vec::with_capacity(const_count);
         for _ in 0..const_count {
             consts.push(u64::from_le_bytes(body[off..off + 8].try_into().unwrap()));
             off += 8;
         }
-        need(off, arena_count.checked_mul(16).ok_or("arena count overflow")?)?;
+        need(
+            off,
+            arena_count.checked_mul(16).ok_or("arena count overflow")?,
+        )?;
         let mut arenas = Vec::with_capacity(arena_count);
         for _ in 0..arena_count {
             let count = u64::from_le_bytes(body[off..off + 8].try_into().unwrap());
             let kind = body[off + 8];
             let gen = body[off + 9];
             let gen_param = i32::from_le_bytes(body[off + 12..off + 16].try_into().unwrap());
-            arenas.push(ArenaDesc { count, kind, gen, gen_param });
+            arenas.push(ArenaDesc {
+                count,
+                kind,
+                gen,
+                gen_param,
+            });
             off += 16;
         }
         let mut strings = Vec::with_capacity(string_count.min(1_000_000));
@@ -789,7 +895,12 @@ impl Program {
             need(off, pad)?;
             off += pad;
         }
-        need(off, function_count.checked_mul(32).ok_or("function count overflow")?)?;
+        need(
+            off,
+            function_count
+                .checked_mul(32)
+                .ok_or("function count overflow")?,
+        )?;
         let mut functions = Vec::with_capacity(function_count);
         for i in 0..function_count {
             let f = &body[off..off + 32];
@@ -815,14 +926,19 @@ impl Program {
             });
             off += 32;
         }
-        need(off, frame_count.checked_mul(FRAME_LEN).ok_or("frame count overflow")?)?;
+        need(
+            off,
+            frame_count
+                .checked_mul(FRAME_LEN)
+                .ok_or("frame count overflow")?,
+        )?;
         let mut frames = Vec::with_capacity(frame_count);
         for i in 0..frame_count {
             let f = &body[off + i * FRAME_LEN..off + (i + 1) * FRAME_LEN];
             let op = Op::from_code(f[0])
                 .ok_or_else(|| format!("frame {i}: unknown opcode {:#04x}", f[0]))?;
-            let lane = Lane::from_code(f[1])
-                .ok_or_else(|| format!("frame {i}: unknown lane {}", f[1]))?;
+            let lane =
+                Lane::from_code(f[1]).ok_or_else(|| format!("frame {i}: unknown lane {}", f[1]))?;
             frames.push(Frame {
                 op,
                 lane,
@@ -875,10 +991,14 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 ///   properly nested and jumps never land inside a loop body from outside
 /// - call limits declared in the header are in the allowed range, so
 ///   recursion is always bounded by depth and by total call budget
+///
 /// Returns the inferred lane of every frame.
 pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
     if prog.caps & !cap::ALL != 0 {
-        return Err(format!("unknown capability bits {:#x}", prog.caps & !cap::ALL));
+        return Err(format!(
+            "unknown capability bits {:#x}",
+            prog.caps & !cap::ALL
+        ));
     }
     if prog.max_call_depth == 0 || prog.max_call_depth > MAX_CALL_DEPTH_LIMIT {
         return Err(format!(
@@ -899,7 +1019,10 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
     }
     for (i, a) in prog.arenas.iter().enumerate() {
         if a.count > MAX_ARENA_ELEMENTS {
-            return Err(format!("arena {i}: element count {} exceeds limit", a.count));
+            return Err(format!(
+                "arena {i}: element count {} exceeds limit",
+                a.count
+            ));
         }
     }
     let n = prog.frames.len();
@@ -927,7 +1050,9 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
             return Err(format!("function {fi}: too many parameters"));
         }
         if f.ret == Lane::Args || f.params.contains(&Lane::Args) {
-            return Err(format!("function {fi}: args lane is not allowed in a signature"));
+            return Err(format!(
+                "function {fi}: args lane is not allowed in a signature"
+            ));
         }
         let name = prog
             .strings
@@ -936,7 +1061,11 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
         let name = std::str::from_utf8(name)
             .map_err(|_| format!("function {fi}: name is not valid UTF-8"))?;
         if name.is_empty()
-            || name.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
+            || name
+                .chars()
+                .next()
+                .map(|c| c.is_ascii_digit())
+                .unwrap_or(false)
             || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         {
             return Err(format!("function {fi}: invalid name {name:?}"));
@@ -980,7 +1109,10 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
         match f.op {
             Op::LoopStart => {
                 if f.imm < 0 || f.imm as usize >= n {
-                    return Err(format!("frame {i}: loop_start target {} out of bounds", f.imm));
+                    return Err(format!(
+                        "frame {i}: loop_start target {} out of bounds",
+                        f.imm
+                    ));
                 }
                 stack.push(i);
             }
@@ -989,7 +1121,9 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
                     .pop()
                     .ok_or_else(|| format!("frame {i}: loop_end without loop_start"))?;
                 if prog.frames[start].imm as usize != i || f.imm as usize != start {
-                    return Err(format!("frame {i}: loop_start/loop_end do not reference each other"));
+                    return Err(format!(
+                        "frame {i}: loop_start/loop_end do not reference each other"
+                    ));
                 }
                 if segment_of(start) != segment_of(i) {
                     return Err(format!("frame {i}: loop crosses a function boundary"));
@@ -1000,10 +1134,16 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
         }
     }
     if let Some(start) = stack.pop() {
-        return Err(format!("frame {start}: loop_start without matching loop_end"));
+        return Err(format!(
+            "frame {start}: loop_start without matching loop_end"
+        ));
     }
     let inside_loop = |pc: usize, ranges: &[(usize, usize)]| -> Vec<(usize, usize)> {
-        ranges.iter().cloned().filter(|&(s, e)| pc > s && pc < e).collect()
+        ranges
+            .iter()
+            .cloned()
+            .filter(|&(s, e)| pc > s && pc < e)
+            .collect()
     };
 
     let mut lanes: Vec<Lane> = Vec::with_capacity(n);
@@ -1046,7 +1186,11 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
                 if f.imm < 0 || f.imm as usize >= prog.consts.len() {
                     return Err(format!("frame {pc}: const index {} out of bounds", f.imm));
                 }
-                if f.op == Op::ConstF64 { Lane::F64 } else { Lane::I64 }
+                if f.op == Op::ConstF64 {
+                    Lane::F64
+                } else {
+                    Lane::I64
+                }
             }
             Op::ConstBool => {
                 if f.imm != 0 && f.imm != 1 {
@@ -1063,7 +1207,11 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
                 {
                     return Err(format!("frame {pc}: const_str entry is not valid UTF-8"));
                 }
-                if f.op == Op::ConstStr { Lane::Str } else { Lane::Bytes }
+                if f.op == Op::ConstStr {
+                    Lane::Str
+                } else {
+                    Lane::Bytes
+                }
             }
             Op::LoadArena => {
                 if f.imm < 0 || f.imm as usize >= prog.arenas.len() {
@@ -1075,9 +1223,7 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
                 Lane::VecF64
             }
             Op::Param => {
-                let fi = seg_fn.ok_or_else(|| {
-                    format!("frame {pc}: param outside a function")
-                })?;
+                let fi = seg_fn.ok_or_else(|| format!("frame {pc}: param outside a function"))?;
                 let params = &prog.functions[fi].params;
                 if f.imm < 0 || f.imm as usize >= params.len() {
                     return Err(format!(
@@ -1099,23 +1245,32 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
             Op::ArgPush => {
                 let la = src(f.a, "src_a")?;
                 if la != Lane::Args {
-                    return Err(format!("frame {pc}: arg_push needs an argument list, got {la}"));
+                    return Err(format!(
+                        "frame {pc}: arg_push needs an argument list, got {la}"
+                    ));
                 }
                 let lb = src(f.b, "src_b")?;
                 if lb == Lane::Args {
-                    return Err(format!("frame {pc}: arg_push cannot append an argument list"));
+                    return Err(format!(
+                        "frame {pc}: arg_push cannot append an argument list"
+                    ));
                 }
                 let mut types = arg_types[f.a as usize].clone().unwrap_or_default();
                 types.push(lb);
                 if types.len() > MAX_PARAMS {
-                    return Err(format!("frame {pc}: too many call arguments (max {MAX_PARAMS})"));
+                    return Err(format!(
+                        "frame {pc}: too many call arguments (max {MAX_PARAMS})"
+                    ));
                 }
                 this_arg_types = Some(types);
                 Lane::Args
             }
             Op::Call => {
                 if f.imm < 0 || f.imm as usize >= prog.functions.len() {
-                    return Err(format!("frame {pc}: function index {} out of bounds", f.imm));
+                    return Err(format!(
+                        "frame {pc}: function index {} out of bounds",
+                        f.imm
+                    ));
                 }
                 let callee = &prog.functions[f.imm as usize];
                 if callee.params.is_empty() {
@@ -1145,9 +1300,7 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
                 callee.ret
             }
             Op::Return => {
-                let fi = seg_fn.ok_or_else(|| {
-                    format!("frame {pc}: return outside a function")
-                })?;
+                let fi = seg_fn.ok_or_else(|| format!("frame {pc}: return outside a function"))?;
                 let want = prog.functions[fi].ret;
                 expect(f.a, "return value", want)?;
                 want
@@ -1160,7 +1313,12 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
                     (Lane::VecF64, Lane::F64)
                     | (Lane::F64, Lane::VecF64)
                     | (Lane::VecF64, Lane::VecF64) => Lane::VecF64,
-                    _ => return Err(format!("frame {pc}: {} needs f64 operands, got {la} and {lb}", f.op.name())),
+                    _ => {
+                        return Err(format!(
+                            "frame {pc}: {} needs f64 operands, got {la} and {lb}",
+                            f.op.name()
+                        ))
+                    }
                 }
             }
             Op::NegF => {
@@ -1174,7 +1332,10 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
                 let la = src(f.a, "src_a")?;
                 let lb = src(f.b, "src_b")?;
                 if la != Lane::I64 || lb != Lane::I64 {
-                    return Err(format!("frame {pc}: {} needs i64 operands, got {la} and {lb}", f.op.name()));
+                    return Err(format!(
+                        "frame {pc}: {} needs i64 operands, got {la} and {lb}",
+                        f.op.name()
+                    ));
                 }
                 Lane::I64
             }
@@ -1186,14 +1347,22 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
                     (Lane::VecF64, Lane::F64)
                     | (Lane::F64, Lane::VecF64)
                     | (Lane::VecF64, Lane::VecF64) => Lane::VecBool,
-                    _ => return Err(format!("frame {pc}: {} needs f64 operands, got {la} and {lb}", f.op.name())),
+                    _ => {
+                        return Err(format!(
+                            "frame {pc}: {} needs f64 operands, got {la} and {lb}",
+                            f.op.name()
+                        ))
+                    }
                 }
             }
             Op::CmpGtI | Op::CmpLtI | Op::CmpEqI => {
                 let la = src(f.a, "src_a")?;
                 let lb = src(f.b, "src_b")?;
                 if la != Lane::I64 || lb != Lane::I64 {
-                    return Err(format!("frame {pc}: {} needs i64 operands, got {la} and {lb}", f.op.name()));
+                    return Err(format!(
+                        "frame {pc}: {} needs i64 operands, got {la} and {lb}",
+                        f.op.name()
+                    ));
                 }
                 Lane::Bool
             }
@@ -1210,7 +1379,11 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
                     }
                     (Lane::Bool, _) => la,
                     (Lane::VecBool, Lane::VecF64) => Lane::VecF64,
-                    _ => return Err(format!("frame {pc}: select mask {lm} does not match value lane {la}")),
+                    _ => {
+                        return Err(format!(
+                            "frame {pc}: select mask {lm} does not match value lane {la}"
+                        ))
+                    }
                 }
             }
             Op::SelectZero => {
@@ -1219,7 +1392,11 @@ pub fn verify(prog: &Program) -> Result<Vec<Lane>, String> {
                 match (lm, lv) {
                     (Lane::Bool, Lane::F64) => Lane::F64,
                     (Lane::VecBool, Lane::VecF64) => Lane::VecF64,
-                    _ => return Err(format!("frame {pc}: select_zero mask {lm} does not match value lane {lv}")),
+                    _ => {
+                        return Err(format!(
+                            "frame {pc}: select_zero mask {lm} does not match value lane {lv}"
+                        ))
+                    }
                 }
             }
             Op::ReduceSum => {
@@ -1601,7 +1778,10 @@ impl<'a> JsonParser<'a> {
         self.bytes.get(self.pos).cloned()
     }
     fn skip_ws(&mut self) {
-        while matches!(self.peek(), Some(b' ') | Some(b'\t') | Some(b'\n') | Some(b'\r')) {
+        while matches!(
+            self.peek(),
+            Some(b' ') | Some(b'\t') | Some(b'\n') | Some(b'\r')
+        ) {
             self.pos += 1;
         }
     }
@@ -1824,7 +2004,10 @@ pub fn parse_json(text: &str) -> Result<JsonValue, String> {
     if text.len() > MAX_STRING_BYTES {
         return Err("json parse error: input exceeds size limit".into());
     }
-    let mut p = JsonParser { bytes: text.as_bytes(), pos: 0 };
+    let mut p = JsonParser {
+        bytes: text.as_bytes(),
+        pos: 0,
+    };
     let v = p.value(1)?;
     p.skip_ws();
     if p.pos != text.len() {
@@ -2182,7 +2365,8 @@ pub fn assemble(source: &str) -> Result<Program, String> {
             if let Some(start) = loop_stack.pop() {
                 let end = prog.frames.len();
                 prog.frames[start].imm = end as i32;
-                prog.frames.push(Frame::new(Op::LoopEnd, -1, -1, start as i32));
+                prog.frames
+                    .push(Frame::new(Op::LoopEnd, -1, -1, start as i32));
             } else if let Some(fi) = cur_fn.take() {
                 for (idx, label) in pending_jumps.drain(..) {
                     let target = labels
@@ -2196,7 +2380,9 @@ pub fn assemble(source: &str) -> Result<Program, String> {
                 names.clear();
                 labels.clear();
             } else {
-                return Err(format!("line {line}: closing brace without loop or function"));
+                return Err(format!(
+                    "line {line}: closing brace without loop or function"
+                ));
             }
             continue;
         }
@@ -2216,7 +2402,9 @@ pub fn assemble(source: &str) -> Result<Program, String> {
                 return Err(format!("line {line}: limit directive inside a function"));
             }
             if tokens.len() != 3 {
-                return Err(format!("line {line}: expected: limit call_depth|call_budget N"));
+                return Err(format!(
+                    "line {line}: expected: limit call_depth|call_budget N"
+                ));
             }
             let v: u32 = tokens[2]
                 .parse()
@@ -2235,7 +2423,9 @@ pub fn assemble(source: &str) -> Result<Program, String> {
             // arena NAME f64 COUNT gen KIND [PARAM]
             let parts = &tokens[1..];
             if parts.len() < 5 || parts[1] != "f64" || parts[3] != "gen" {
-                return Err(format!("line {line}: expected: arena NAME f64 COUNT gen KIND [PARAM]"));
+                return Err(format!(
+                    "line {line}: expected: arena NAME f64 COUNT gen KIND [PARAM]"
+                ));
             }
             let count: u64 = parts[2]
                 .parse()
@@ -2245,18 +2435,27 @@ pub fn assemble(source: &str) -> Result<Program, String> {
                 "seq" => (1u8, 0i32),
                 "seq_mod" => (
                     2u8,
-                    parts.get(5).and_then(|s| s.parse().ok())
+                    parts
+                        .get(5)
+                        .and_then(|s| s.parse().ok())
                         .ok_or_else(|| format!("line {line}: seq_mod needs a parameter"))?,
                 ),
                 "const" => (
                     3u8,
-                    parts.get(5).and_then(|s| s.parse().ok())
+                    parts
+                        .get(5)
+                        .and_then(|s| s.parse().ok())
                         .ok_or_else(|| format!("line {line}: const needs a parameter"))?,
                 ),
                 other => return Err(format!("line {line}: unknown arena generator {other}")),
             };
             arenas.insert(parts[0].clone(), prog.arenas.len() as i32);
-            prog.arenas.push(ArenaDesc { count, kind: 0, gen, gen_param: param });
+            prog.arenas.push(ArenaDesc {
+                count,
+                kind: 0,
+                gen,
+                gen_param: param,
+            });
             continue;
         }
         if head == "fn" {
@@ -2285,12 +2484,13 @@ pub fn assemble(source: &str) -> Result<Program, String> {
             let mut params = Vec::new();
             for t in tokens[open + 1..close].iter().filter(|t| t.as_str() != ",") {
                 params.push(
-                    Lane::from_name(t)
-                        .ok_or_else(|| format!("line {line}: unknown lane {t}"))?,
+                    Lane::from_name(t).ok_or_else(|| format!("line {line}: unknown lane {t}"))?,
                 );
             }
             if params.len() > MAX_PARAMS {
-                return Err(format!("line {line}: too many parameters (max {MAX_PARAMS})"));
+                return Err(format!(
+                    "line {line}: too many parameters (max {MAX_PARAMS})"
+                ));
             }
             if tokens.get(close + 1).map(|t| t.as_str()) != Some("->")
                 || tokens.get(close + 3).map(|t| t.as_str()) != Some("{")
@@ -2341,7 +2541,9 @@ pub fn assemble(source: &str) -> Result<Program, String> {
         }
         // %name = op args...
         if tokens.len() < 3 || tokens[1] != "=" {
-            return Err(format!("line {line}: expected `%name = op args`, got: {text}"));
+            return Err(format!(
+                "line {line}: expected `%name = op args`, got: {text}"
+            ));
         }
         let name = tokens[0]
             .strip_prefix('%')
@@ -2359,7 +2561,11 @@ pub fn assemble(source: &str) -> Result<Program, String> {
         }
         let need = |k: usize| -> Result<(), String> {
             if args.len() != k {
-                Err(format!("line {line}: {} takes {k} argument(s), got {}", op.name(), args.len()))
+                Err(format!(
+                    "line {line}: {} takes {k} argument(s), got {}",
+                    op.name(),
+                    args.len()
+                ))
             } else {
                 Ok(())
             }
@@ -2371,8 +2577,7 @@ pub fn assemble(source: &str) -> Result<Program, String> {
                 return Err(format!("line {line}: call needs a function name"));
             }
             let callee = args[0].to_string();
-            let operands: Vec<i32> =
-                args[1..].iter().map(|t| r(t)).collect::<Result<_, _>>()?;
+            let operands: Vec<i32> = args[1..].iter().map(|t| r(t)).collect::<Result<_, _>>()?;
             let a = if operands.is_empty() {
                 -1
             } else if operands.len() == 1
@@ -2403,13 +2608,17 @@ pub fn assemble(source: &str) -> Result<Program, String> {
         let frame = match op {
             Op::ConstF64 => {
                 need(1)?;
-                let v: f64 = args[0].parse().map_err(|_| format!("line {line}: bad f64 constant"))?;
+                let v: f64 = args[0]
+                    .parse()
+                    .map_err(|_| format!("line {line}: bad f64 constant"))?;
                 let idx = const_idx(&mut prog, v.to_bits());
                 Frame::new(op, -1, -1, idx)
             }
             Op::ConstI64 => {
                 need(1)?;
-                let v: i64 = args[0].parse().map_err(|_| format!("line {line}: bad i64 constant"))?;
+                let v: i64 = args[0]
+                    .parse()
+                    .map_err(|_| format!("line {line}: bad i64 constant"))?;
                 let idx = const_idx(&mut prog, v as u64);
                 Frame::new(op, -1, -1, idx)
             }
@@ -2456,28 +2665,59 @@ pub fn assemble(source: &str) -> Result<Program, String> {
                 pending_jumps.push((prog.frames.len(), args[1].to_string()));
                 Frame::new(op, cond, -1, -1)
             }
-            Op::LoopIndex | Op::JsonNull | Op::TimeNowMs | Op::RandomNextI64
-            | Op::RandomF64 => {
+            Op::LoopIndex | Op::JsonNull | Op::TimeNowMs | Op::RandomNextI64 | Op::RandomF64 => {
                 need(0)?;
                 Frame::new(op, -1, -1, -1)
             }
             // Three-operand ops: imm holds the third operand frame.
-            Op::Select | Op::StrSlice | Op::BytesSlice | Op::ArrayI64Set
-            | Op::ArrayF64Set | Op::JsonSet => {
+            Op::Select
+            | Op::StrSlice
+            | Op::BytesSlice
+            | Op::ArrayI64Set
+            | Op::ArrayF64Set
+            | Op::JsonSet => {
                 need(3)?;
                 Frame::new(op, r(args[0])?, r(args[1])?, r(args[2])?)
             }
             // Unary ops.
-            Op::NegF | Op::ReduceSum | Op::ReduceCount | Op::AssertFinite
-            | Op::PrintF | Op::PrintI | Op::PrintStr | Op::PrintBool
-            | Op::Return | Op::Arg | Op::StrLen | Op::BytesLen | Op::StrToBytes
-            | Op::BytesToStr | Op::I64ToStr | Op::F64ToStr | Op::StrToI64
-            | Op::StrToF64 | Op::ArrayLen | Op::I64ToF64 | Op::F64ToI64
-            | Op::NotBool | Op::JsonParse | Op::JsonStringify | Op::JsonType
-            | Op::JsonLen | Op::JsonAsI64 | Op::JsonAsF64 | Op::JsonAsStr
-            | Op::JsonAsBool | Op::JsonFromI64 | Op::JsonFromF64
-            | Op::JsonFromStr | Op::JsonFromBool | Op::RandomSeed
-            | Op::RandomRange | Op::FileReadStr | Op::FileExists
+            Op::NegF
+            | Op::ReduceSum
+            | Op::ReduceCount
+            | Op::AssertFinite
+            | Op::PrintF
+            | Op::PrintI
+            | Op::PrintStr
+            | Op::PrintBool
+            | Op::Return
+            | Op::Arg
+            | Op::StrLen
+            | Op::BytesLen
+            | Op::StrToBytes
+            | Op::BytesToStr
+            | Op::I64ToStr
+            | Op::F64ToStr
+            | Op::StrToI64
+            | Op::StrToF64
+            | Op::ArrayLen
+            | Op::I64ToF64
+            | Op::F64ToI64
+            | Op::NotBool
+            | Op::JsonParse
+            | Op::JsonStringify
+            | Op::JsonType
+            | Op::JsonLen
+            | Op::JsonAsI64
+            | Op::JsonAsF64
+            | Op::JsonAsStr
+            | Op::JsonAsBool
+            | Op::JsonFromI64
+            | Op::JsonFromF64
+            | Op::JsonFromStr
+            | Op::JsonFromBool
+            | Op::RandomSeed
+            | Op::RandomRange
+            | Op::FileReadStr
+            | Op::FileExists
             | Op::JsonValid => {
                 need(1)?;
                 Frame::new(op, r(args[0])?, -1, -1)
@@ -2582,7 +2822,13 @@ pub fn decompile(prog: &Program) -> String {
         match f.op {
             Op::ConstF64 => format!("{}", f64::from_bits(prog.consts[f.imm as usize])),
             Op::ConstI64 => format!("{}", prog.consts[f.imm as usize] as i64),
-            Op::ConstBool => if f.imm == 1 { "true".into() } else { "false".into() },
+            Op::ConstBool => {
+                if f.imm == 1 {
+                    "true".into()
+                } else {
+                    "false".into()
+                }
+            }
             Op::ConstStr => {
                 let s = std::str::from_utf8(&prog.strings[f.imm as usize]).unwrap_or("");
                 escape_str_literal(s)
@@ -2603,22 +2849,55 @@ pub fn decompile(prog: &Program) -> String {
                 }
             }
             Op::JumpIfFalse => format!("%{} l{}", f.a, f.imm),
-            Op::Select | Op::StrSlice | Op::BytesSlice | Op::ArrayI64Set
-            | Op::ArrayF64Set | Op::JsonSet => {
+            Op::Select
+            | Op::StrSlice
+            | Op::BytesSlice
+            | Op::ArrayI64Set
+            | Op::ArrayF64Set
+            | Op::JsonSet => {
                 format!("%{} %{} %{}", f.a, f.b, f.imm)
             }
-            Op::LoopIndex | Op::JsonNull | Op::TimeNowMs | Op::RandomNextI64
-            | Op::RandomF64 => String::new(),
-            Op::NegF | Op::ReduceSum | Op::ReduceCount | Op::AssertFinite
-            | Op::PrintF | Op::PrintI | Op::PrintStr | Op::PrintBool
-            | Op::Return | Op::Arg | Op::StrLen | Op::BytesLen | Op::StrToBytes
-            | Op::BytesToStr | Op::I64ToStr | Op::F64ToStr | Op::StrToI64
-            | Op::StrToF64 | Op::ArrayLen | Op::I64ToF64 | Op::F64ToI64
-            | Op::NotBool | Op::JsonParse | Op::JsonStringify | Op::JsonType
-            | Op::JsonLen | Op::JsonAsI64 | Op::JsonAsF64 | Op::JsonAsStr
-            | Op::JsonAsBool | Op::JsonFromI64 | Op::JsonFromF64
-            | Op::JsonFromStr | Op::JsonFromBool | Op::RandomSeed
-            | Op::RandomRange | Op::FileReadStr | Op::FileExists
+            Op::LoopIndex | Op::JsonNull | Op::TimeNowMs | Op::RandomNextI64 | Op::RandomF64 => {
+                String::new()
+            }
+            Op::NegF
+            | Op::ReduceSum
+            | Op::ReduceCount
+            | Op::AssertFinite
+            | Op::PrintF
+            | Op::PrintI
+            | Op::PrintStr
+            | Op::PrintBool
+            | Op::Return
+            | Op::Arg
+            | Op::StrLen
+            | Op::BytesLen
+            | Op::StrToBytes
+            | Op::BytesToStr
+            | Op::I64ToStr
+            | Op::F64ToStr
+            | Op::StrToI64
+            | Op::StrToF64
+            | Op::ArrayLen
+            | Op::I64ToF64
+            | Op::F64ToI64
+            | Op::NotBool
+            | Op::JsonParse
+            | Op::JsonStringify
+            | Op::JsonType
+            | Op::JsonLen
+            | Op::JsonAsI64
+            | Op::JsonAsF64
+            | Op::JsonAsStr
+            | Op::JsonAsBool
+            | Op::JsonFromI64
+            | Op::JsonFromF64
+            | Op::JsonFromStr
+            | Op::JsonFromBool
+            | Op::RandomSeed
+            | Op::RandomRange
+            | Op::FileReadStr
+            | Op::FileExists
             | Op::JsonValid => {
                 format!("%{}", f.a)
             }
@@ -2629,11 +2908,10 @@ pub fn decompile(prog: &Program) -> String {
     // Emit one segment (function body or main) with structured loops.
     let emit_segment = |out: &mut String, start: usize, end: usize, base: usize| {
         let mut level = base;
-        for i in start..end {
+        for (i, f) in prog.frames.iter().enumerate().take(end).skip(start) {
             if jump_targets.contains(&(i as i32)) {
                 out.push_str(&format!("{}label l{i}:\n", "  ".repeat(base)));
             }
-            let f = &prog.frames[i];
             let indent = "  ".repeat(level);
             match f.op {
                 Op::LoopStart => {
@@ -2802,7 +3080,9 @@ fn checked_slice(
 
 fn check_size(len: usize, pc: usize, what: &str) -> Result<(), String> {
     if len > MAX_STRING_BYTES {
-        Err(format!("frame {pc}: {what} exceeds size limit ({MAX_STRING_BYTES} bytes)"))
+        Err(format!(
+            "frame {pc}: {what} exceeds size limit ({MAX_STRING_BYTES} bytes)"
+        ))
     } else {
         Ok(())
     }
@@ -2949,9 +3229,7 @@ impl<'a> Executor<'a> {
                             if xs.len() != ys.len() {
                                 return Err(format!("frame {pc}: vector length mismatch"));
                             }
-                            Value::VecF64(
-                                xs.iter().zip(&ys).map(|(&x, &y)| apply(x, y)).collect(),
-                            )
+                            Value::VecF64(xs.iter().zip(&ys).map(|(&x, &y)| apply(x, y)).collect())
                         }
                         _ => return Err(format!("frame {pc}: bad operands")),
                     }
@@ -2997,9 +3275,7 @@ impl<'a> Executor<'a> {
                             if xs.len() != ys.len() {
                                 return Err(format!("frame {pc}: vector length mismatch"));
                             }
-                            Value::VecBool(
-                                xs.iter().zip(&ys).map(|(&x, &y)| apply(x, y)).collect(),
-                            )
+                            Value::VecBool(xs.iter().zip(&ys).map(|(&x, &y)| apply(x, y)).collect())
                         }
                         _ => return Err(format!("frame {pc}: bad operands")),
                     }
@@ -3019,7 +3295,11 @@ impl<'a> Executor<'a> {
                     let b = get(&slots, start, f.imm, pc)?;
                     match (mask, a, b) {
                         (Value::Bool(m), x, y) => {
-                            if m { x } else { y }
+                            if m {
+                                x
+                            } else {
+                                y
+                            }
                         }
                         (Value::VecBool(ms), Value::VecF64(xs), Value::VecF64(ys)) => {
                             if ms.len() != xs.len() || xs.len() != ys.len() {
@@ -3040,9 +3320,7 @@ impl<'a> Executor<'a> {
                     let mask = get(&slots, start, f.a, pc)?;
                     let v = get(&slots, start, f.b, pc)?;
                     match (mask, v) {
-                        (Value::Bool(m), Value::F64(x)) => {
-                            Value::F64(if m { x } else { 0.0 })
-                        }
+                        (Value::Bool(m), Value::F64(x)) => Value::F64(if m { x } else { 0.0 }),
                         (Value::VecBool(ms), Value::VecF64(xs)) => {
                             if ms.len() != xs.len() {
                                 return Err(format!("frame {pc}: vector length mismatch"));
@@ -3062,9 +3340,7 @@ impl<'a> Executor<'a> {
                     _ => return Err(format!("frame {pc}: bad operand")),
                 },
                 Op::ReduceCount => match get(&slots, start, f.a, pc)? {
-                    Value::VecBool(ms) => {
-                        Value::I64(ms.iter().filter(|&&m| m).count() as i64)
-                    }
+                    Value::VecBool(ms) => Value::I64(ms.iter().filter(|&&m| m).count() as i64),
                     _ => return Err(format!("frame {pc}: bad operand")),
                 },
                 Op::AssertFinite => {
@@ -3108,7 +3384,7 @@ impl<'a> Executor<'a> {
                 }
                 Op::LoopStart => {
                     let count = as_i64(get(&slots, start, f.a, pc)?, pc)?;
-                    if count < 0 || count > MAX_LOOP_ITERATIONS {
+                    if !(0..=MAX_LOOP_ITERATIONS).contains(&count) {
                         return Err(format!(
                             "frame {pc}: loop count {count} out of allowed range"
                         ));
@@ -3116,7 +3392,11 @@ impl<'a> Executor<'a> {
                     if count == 0 {
                         next = f.imm as usize + 1;
                     } else {
-                        loops.push(LoopState { start: pc, remaining: count, index: 0 });
+                        loops.push(LoopState {
+                            start: pc,
+                            remaining: count,
+                            index: 0,
+                        });
                     }
                     Value::I64(count)
                 }
@@ -3142,9 +3422,7 @@ impl<'a> Executor<'a> {
                 }
                 // Strings / bytes. str_len is the UTF-8 byte length;
                 // slices use byte indices and must land on char boundaries.
-                Op::StrLen => {
-                    Value::I64(as_str(get(&slots, start, f.a, pc)?, pc)?.len() as i64)
-                }
+                Op::StrLen => Value::I64(as_str(get(&slots, start, f.a, pc)?, pc)?.len() as i64),
                 Op::BytesLen => {
                     Value::I64(as_bytes(get(&slots, start, f.a, pc)?, pc)?.len() as i64)
                 }
@@ -3327,21 +3605,15 @@ impl<'a> Executor<'a> {
                     xs[idx] = as_f64(get(&slots, start, f.imm, pc)?, pc)?;
                     Value::ArrF64(xs)
                 }
-                Op::I64ToF64 => {
-                    Value::F64(as_i64(get(&slots, start, f.a, pc)?, pc)? as f64)
-                }
+                Op::I64ToF64 => Value::F64(as_i64(get(&slots, start, f.a, pc)?, pc)? as f64),
                 Op::F64ToI64 => {
                     let x = as_f64(get(&slots, start, f.a, pc)?, pc)?;
                     if !x.is_finite() || x < i64::MIN as f64 || x >= 9_223_372_036_854_775_808.0 {
-                        return Err(format!(
-                            "frame {pc}: f64_to_i64: {x} is out of i64 range"
-                        ));
+                        return Err(format!("frame {pc}: f64_to_i64: {x} is out of i64 range"));
                     }
                     Value::I64(x as i64)
                 }
-                Op::NotBool => {
-                    Value::Bool(!as_bool(get(&slots, start, f.a, pc)?, pc)?)
-                }
+                Op::NotBool => Value::Bool(!as_bool(get(&slots, start, f.a, pc)?, pc)?),
                 Op::AndBool => {
                     let a = as_bool(get(&slots, start, f.a, pc)?, pc)?;
                     let b = as_bool(get(&slots, start, f.b, pc)?, pc)?;
@@ -3355,15 +3627,11 @@ impl<'a> Executor<'a> {
                 // JSON
                 Op::JsonParse => {
                     let s = as_str(get(&slots, start, f.a, pc)?, pc)?;
-                    Value::Json(
-                        parse_json(&s).map_err(|e| format!("frame {pc}: {e}"))?,
-                    )
+                    Value::Json(parse_json(&s).map_err(|e| format!("frame {pc}: {e}"))?)
                 }
                 Op::JsonStringify => {
                     let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
-                    Value::Str(
-                        stringify_json(&j).map_err(|e| format!("frame {pc}: {e}"))?,
-                    )
+                    Value::Str(stringify_json(&j).map_err(|e| format!("frame {pc}: {e}"))?)
                 }
                 Op::JsonType => {
                     let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
@@ -3473,11 +3741,10 @@ impl<'a> Executor<'a> {
                     }
                 }
                 Op::JsonNull => Value::Json(JsonValue::Null),
-                Op::JsonFromI64 => {
-                    Value::Json(JsonValue::Num(
-                        as_i64(get(&slots, start, f.a, pc)?, pc)? as f64,
-                    ))
-                }
+                Op::JsonFromI64 => Value::Json(JsonValue::Num(as_i64(
+                    get(&slots, start, f.a, pc)?,
+                    pc,
+                )? as f64)),
                 Op::JsonFromF64 => {
                     let x = as_f64(get(&slots, start, f.a, pc)?, pc)?;
                     if !x.is_finite() {
@@ -3487,12 +3754,12 @@ impl<'a> Executor<'a> {
                     }
                     Value::Json(JsonValue::Num(x))
                 }
-                Op::JsonFromStr => Value::Json(JsonValue::Str(
-                    as_str(get(&slots, start, f.a, pc)?, pc)?,
-                )),
-                Op::JsonFromBool => Value::Json(JsonValue::Bool(
-                    as_bool(get(&slots, start, f.a, pc)?, pc)?,
-                )),
+                Op::JsonFromStr => {
+                    Value::Json(JsonValue::Str(as_str(get(&slots, start, f.a, pc)?, pc)?))
+                }
+                Op::JsonFromBool => {
+                    Value::Json(JsonValue::Bool(as_bool(get(&slots, start, f.a, pc)?, pc)?))
+                }
                 Op::JsonPush => {
                     let j = as_json(get(&slots, start, f.a, pc)?, pc)?;
                     let v = as_json(get(&slots, start, f.b, pc)?, pc)?;
@@ -3544,7 +3811,9 @@ impl<'a> Executor<'a> {
                 Op::TimeNowMs => {
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
-                        .map_err(|_| format!("frame {pc}: system clock is before the Unix epoch"))?;
+                        .map_err(|_| {
+                            format!("frame {pc}: system clock is before the Unix epoch")
+                        })?;
                     Value::I64(now.as_millis() as i64)
                 }
                 Op::RandomSeed => {
@@ -3570,17 +3839,15 @@ impl<'a> Executor<'a> {
                 }
                 Op::FileReadStr => {
                     let path = as_str(get(&slots, start, f.a, pc)?, pc)?;
-                    let meta = std::fs::metadata(&path).map_err(|e| {
-                        format!("frame {pc}: file_read_str {path:?}: {e}")
-                    })?;
+                    let meta = std::fs::metadata(&path)
+                        .map_err(|e| format!("frame {pc}: file_read_str {path:?}: {e}"))?;
                     if meta.len() > MAX_STRING_BYTES as u64 {
                         return Err(format!(
                             "frame {pc}: file_read_str {path:?}: file exceeds size limit"
                         ));
                     }
-                    let text = std::fs::read_to_string(&path).map_err(|e| {
-                        format!("frame {pc}: file_read_str {path:?}: {e}")
-                    })?;
+                    let text = std::fs::read_to_string(&path)
+                        .map_err(|e| format!("frame {pc}: file_read_str {path:?}: {e}"))?;
                     Value::Str(text)
                 }
                 Op::FileWriteStr | Op::FileAppendStr => {
@@ -3594,9 +3861,8 @@ impl<'a> Executor<'a> {
                         .append(f.op == Op::FileAppendStr)
                         .open(&path)
                         .map_err(|e| format!("frame {pc}: {} {path:?}: {e}", f.op.name()))?;
-                    file.write_all(content.as_bytes()).map_err(|e| {
-                        format!("frame {pc}: {} {path:?}: {e}", f.op.name())
-                    })?;
+                    file.write_all(content.as_bytes())
+                        .map_err(|e| format!("frame {pc}: {} {path:?}: {e}", f.op.name()))?;
                     Value::I64(content.len() as i64)
                 }
                 Op::FileExists => {

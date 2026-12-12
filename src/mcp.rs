@@ -49,12 +49,7 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 const KNOWN_PROTOCOL_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
 
 fn obj(pairs: Vec<(&str, JsonValue)>) -> JsonValue {
-    JsonValue::Obj(
-        pairs
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect(),
-    )
+    JsonValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
 fn text(s: impl Into<String>) -> JsonValue {
@@ -99,7 +94,10 @@ fn tool_result(structured: JsonValue, human: String, is_error: bool) -> JsonValu
 
 fn tool_error(message: String) -> JsonValue {
     tool_result(
-        obj(vec![("ok", JsonValue::Bool(false)), ("error", text(message.clone()))]),
+        obj(vec![
+            ("ok", JsonValue::Bool(false)),
+            ("error", text(message.clone())),
+        ]),
         message,
         true,
     )
@@ -218,9 +216,7 @@ fn function_summaries(prog: &Program) -> JsonValue {
                     ("name", text(prog.function_name(f))),
                     (
                         "params",
-                        JsonValue::Arr(
-                            f.params.iter().map(|l| text(l.name())).collect(),
-                        ),
+                        JsonValue::Arr(f.params.iter().map(|l| text(l.name())).collect()),
                     ),
                     ("returns", text(f.ret.name())),
                 ])
@@ -270,9 +266,7 @@ fn call_tool(name: &str, args: &JsonValue) -> Result<JsonValue, (i64, String)> {
                                 ("ok", JsonValue::Bool(true)),
                                 (
                                     "lines",
-                                    JsonValue::Arr(
-                                        out.lines.iter().cloned().map(text).collect(),
-                                    ),
+                                    JsonValue::Arr(out.lines.iter().cloned().map(text).collect()),
                                 ),
                             ]),
                             human,
@@ -394,10 +388,7 @@ pub fn handle_message(line: &str) -> Option<String> {
         }
     };
     if let JsonValue::Arr(items) = &parsed {
-        let responses: Vec<JsonValue> = items
-            .iter()
-            .filter_map(|item| handle_one(item))
-            .collect();
+        let responses: Vec<JsonValue> = items.iter().filter_map(handle_one).collect();
         if responses.is_empty() {
             return None;
         }
@@ -415,7 +406,11 @@ fn handle_one(msg: &JsonValue) -> Option<JsonValue> {
         // including notifications/initialized and notifications/cancelled.
         (Some(_), None) => return None,
         (None, Some(id)) => {
-            return Some(error_response(id, -32600, "invalid request: missing method"))
+            return Some(error_response(
+                id,
+                -32600,
+                "invalid request: missing method",
+            ))
         }
         (None, None) => {
             return Some(error_response(

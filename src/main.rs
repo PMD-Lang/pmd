@@ -130,7 +130,10 @@ fn main() {
                         out = Some(PathBuf::from(args.get(i).ok_or("-o needs a path")?));
                     } else if a == "--target" {
                         i += 1;
-                        target = args.get(i).ok_or("--target needs a value (pd, x86_64, or aarch64)")?.clone();
+                        target = args
+                            .get(i)
+                            .ok_or("--target needs a value (pd, x86_64, or aarch64)")?
+                            .clone();
                     } else if let Some(v) = a.strip_prefix("--target=") {
                         target = v.to_string();
                     } else if a.starts_with('-') {
@@ -142,14 +145,21 @@ fn main() {
                     }
                     i += 1;
                 }
-                let path = input.ok_or("usage: pmd build <file.pds|.pd> [-o out] [--target pd|x86_64|aarch64]")?;
+                let path = input.ok_or(
+                    "usage: pmd build <file.pds|.pd> [-o out] [--target pd|x86_64|aarch64]",
+                )?;
                 let mut prog = load(&path)?;
                 verify_and_stamp(&mut prog)?;
                 if target == "pd" || target == "bytecode" {
                     let out = out.unwrap_or_else(|| path.with_extension("pd"));
                     let bytes = prog.encode();
                     fs::write(&out, &bytes).map_err(|e| e.to_string())?;
-                    println!("Built {} ({} bytes, {} frames, target pd)", out.display(), bytes.len(), prog.frames.len());
+                    println!(
+                        "Built {} ({} bytes, {} frames, target pd)",
+                        out.display(),
+                        bytes.len(),
+                        prog.frames.len()
+                    );
                 } else {
                     let aot = AotTarget::parse(&target).ok_or_else(|| {
                         format!("unknown target {target:?}: use pd, x86_64, or aarch64")
@@ -169,7 +179,13 @@ fn main() {
                         fs::set_permissions(&out, fs::Permissions::from_mode(0o755))
                             .map_err(|e| e.to_string())?;
                     }
-                    println!("Built {} ({} bytes, {} frames, target {})", out.display(), bytes.len(), prog.frames.len(), aot.name());
+                    println!(
+                        "Built {} ({} bytes, {} frames, target {})",
+                        out.display(),
+                        bytes.len(),
+                        prog.frames.len(),
+                        aot.name()
+                    );
                 }
                 Ok(())
             }
@@ -271,10 +287,16 @@ fn scaffold_web(root: &Path) -> Result<(), String> {
         fs::write(&path, content).map_err(|e| format!("cannot write {}: {e}", path.display()))
     };
     write(src.join("main.pds"), WEB_MAIN)?;
-    write(public.join("index.html"), &WEB_INDEX.replace("{{name}}", &escape_html(&name)))?;
+    write(
+        public.join("index.html"),
+        &WEB_INDEX.replace("{{name}}", &escape_html(&name)),
+    )?;
     write(public.join("style.css"), WEB_STYLE)?;
     write(public.join("app.js"), WEB_APP_JS)?;
-    write(public.join("404.html"), &WEB_404.replace("{{name}}", &escape_html(&name)))?;
+    write(
+        public.join("404.html"),
+        &WEB_404.replace("{{name}}", &escape_html(&name)),
+    )?;
     write(
         root.join("pmd.toml"),
         &format!(
@@ -282,13 +304,19 @@ fn scaffold_web(root: &Path) -> Result<(), String> {
             name.replace('\\', "\\\\").replace('"', "\\\"")
         ),
     )?;
-    write(root.join("README.md"), &WEB_README.replace("{{name}}", &name))?;
+    write(
+        root.join("README.md"),
+        &WEB_README.replace("{{name}}", &name),
+    )?;
     println!("Created Pmd Web project at {}", root.display());
     println!("  src/main.pds     (fn handle: routing + JSON API, written in Pmd)");
     println!("  public/          (index.html, style.css, app.js, 404.html)");
     println!("  pmd.toml         (port / host / docroot / entry)");
     println!("  README.md");
-    println!("\nRun it:\n  pmd serve {}\n  # then open http://{DEFAULT_BIND}:{DEFAULT_PORT}/", root.display());
+    println!(
+        "\nRun it:\n  pmd serve {}\n  # then open http://{DEFAULT_BIND}:{DEFAULT_PORT}/",
+        root.display()
+    );
     Ok(())
 }
 
@@ -307,7 +335,9 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         let a = &args[i];
         let take_value = |i: &mut usize, what: &str| -> Result<String, String> {
             *i += 1;
-            args.get(*i).cloned().ok_or_else(|| format!("{what} needs a value"))
+            args.get(*i)
+                .cloned()
+                .ok_or_else(|| format!("{what} needs a value"))
         };
         if a == "--port" {
             let v = take_value(&mut i, "--port")?;
@@ -403,8 +433,8 @@ fn read_project_config(dir: &Path) -> Result<pmd::http::ProjectConfig, String> {
     if !path.is_file() {
         return Ok(pmd::http::ProjectConfig::default());
     }
-    let text = fs::read_to_string(&path)
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let text =
+        fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     parse_project_config(&text)
 }
 
@@ -629,7 +659,9 @@ fn cmd_fmt(args: &[String]) -> Result<(), String> {
         let formatted = pmd::formatter::format_source(&source)?;
         if check {
             if formatted != source {
-                return Err("stdin is not formatted (run `pmd fmt` to see the canonical form)".into());
+                return Err(
+                    "stdin is not formatted (run `pmd fmt` to see the canonical form)".into(),
+                );
             }
             println!("OK stdin: already formatted");
         } else {
@@ -639,8 +671,8 @@ fn cmd_fmt(args: &[String]) -> Result<(), String> {
     }
     let mut unformatted: Vec<String> = Vec::new();
     for path in &files {
-        let source = fs::read_to_string(path)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let source =
+            fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let formatted = pmd::formatter::format_source(&source)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         if formatted == source {
@@ -680,7 +712,10 @@ fn cmd_install(args: &[String], is_install: bool) -> Result<(), String> {
         if a == "--locked" {
             locked = true;
         } else if a.starts_with('-') {
-            return Err(format!("unknown {} option {a}", if is_install { "install" } else { "resolve" }));
+            return Err(format!(
+                "unknown {} option {a}",
+                if is_install { "install" } else { "resolve" }
+            ));
         } else if dir.is_none() {
             dir = Some(PathBuf::from(a));
         } else {
@@ -715,7 +750,10 @@ fn cmd_install(args: &[String], is_install: bool) -> Result<(), String> {
             root.join("pmd.lock").display()
         );
         for pkg in &lock.packages {
-            println!("  {} {} ({}) {}", pkg.name, pkg.version, pkg.path, pkg.checksum);
+            println!(
+                "  {} {} ({}) {}",
+                pkg.name, pkg.version, pkg.path, pkg.checksum
+            );
         }
     }
     Ok(())
@@ -766,14 +804,20 @@ fn scaffold_lambda(root: &Path) -> Result<(), String> {
         ),
     )?;
     write(root.join("event.json"), "{\n  \"name\": \"Pmd\"\n}\n")?;
-    write(root.join("README.md"), &LAMBDA_README.replace("{{name}}", &name))?;
+    write(
+        root.join("README.md"),
+        &LAMBDA_README.replace("{{name}}", &name),
+    )?;
     println!("Created Pmd Lambda project at {}", root.display());
     println!("  bootstrap          (executable; execs ./pmd lambda-run)");
     println!("  src/handler.pds    (fn handle(event, context) -> response JSON)");
     println!("  pmd.toml           (name / version / entry / [dependencies])");
     println!("  event.json         (sample invocation event)");
     println!("  README.md          (deploy + local mock instructions)");
-    println!("\nTest the handler logic:\n  pmd check {}/src/handler.pds", root.display());
+    println!(
+        "\nTest the handler logic:\n  pmd check {}/src/handler.pds",
+        root.display()
+    );
     Ok(())
 }
 

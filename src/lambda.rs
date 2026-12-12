@@ -70,13 +70,13 @@ impl LambdaConfig {
              for local testing point it at a mock Runtime API, e.g. 127.0.0.1:9001)"
                 .to_string()
         })?;
-        let max_invocations = match std::env::var("PMD_LAMBDA_MAX_INVOCATIONS") {
-            Ok(v) => Some(
-                v.parse::<u64>()
-                    .map_err(|_| format!("PMD_LAMBDA_MAX_INVOCATIONS must be a number, got {v:?}"))?,
-            ),
-            Err(_) => None,
-        };
+        let max_invocations =
+            match std::env::var("PMD_LAMBDA_MAX_INVOCATIONS") {
+                Ok(v) => Some(v.parse::<u64>().map_err(|_| {
+                    format!("PMD_LAMBDA_MAX_INVOCATIONS must be a number, got {v:?}")
+                })?),
+                Err(_) => None,
+            };
         Ok(LambdaConfig {
             runtime_api,
             handler_path,
@@ -86,12 +86,7 @@ impl LambdaConfig {
 }
 
 fn obj(pairs: Vec<(&str, JsonValue)>) -> JsonValue {
-    JsonValue::Obj(
-        pairs
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect(),
-    )
+    JsonValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
 fn error_payload(error_type: &str, message: &str) -> String {
@@ -135,9 +130,8 @@ fn http_request(
     stream
         .set_write_timeout(Some(Duration::from_secs(10)))
         .map_err(|e| format!("Runtime API socket: {e}"))?;
-    let mut request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n"
-    );
+    let mut request =
+        format!("{method} {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n");
     if let Some(body) = body {
         request.push_str(&format!(
             "Content-Type: application/json\r\nContent-Length: {}\r\n",
@@ -185,10 +179,7 @@ fn http_request(
     let mut headers: HashMap<String, String> = HashMap::new();
     for line in lines {
         if let Some((name, value)) = line.split_once(':') {
-            headers.insert(
-                name.trim().to_ascii_lowercase(),
-                value.trim().to_string(),
-            );
+            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
         }
     }
     let mut body_bytes: Vec<u8> = raw[header_end..].to_vec();
@@ -317,10 +308,7 @@ fn context_json(headers: &HashMap<String, String>, request_id: &str) -> String {
         }
     }
     if let Some(trace) = headers.get("lambda-runtime-trace-id") {
-        pairs.push((
-            "trace_id".to_string(),
-            JsonValue::Str(trace.clone()),
-        ));
+        pairs.push(("trace_id".to_string(), JsonValue::Str(trace.clone())));
     }
     for (env, key) in [
         ("AWS_LAMBDA_FUNCTION_NAME", "function_name"),
@@ -344,11 +332,7 @@ fn context_json(headers: &HashMap<String, String>, request_id: &str) -> String {
 
 /// Invoke the handler once. Returns the response JSON text, or an
 /// error message for the invocation error endpoint.
-pub fn invoke_handler(
-    prog: &Program,
-    event: &str,
-    context: &str,
-) -> Result<String, String> {
+pub fn invoke_handler(prog: &Program, event: &str, context: &str) -> Result<String, String> {
     let arity = prog
         .functions
         .iter()
@@ -382,9 +366,8 @@ pub fn invoke_handler(
             response.len()
         ));
     }
-    parse_json(&response).map_err(|e| {
-        format!("handler returned invalid JSON ({e}); return response JSON text")
-    })?;
+    parse_json(&response)
+        .map_err(|e| format!("handler returned invalid JSON ({e}); return response JSON text"))?;
     Ok(response)
 }
 

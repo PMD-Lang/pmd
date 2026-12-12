@@ -32,8 +32,7 @@ fn run_native_x86(name: &str, src: &str) -> Output {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod +x");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod +x");
     }
     run_executable(&path)
 }
@@ -71,7 +70,11 @@ fn assert_matches_interpreter(name: &str, src: &str) {
         out.status.code(),
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(stdout_lines(&out), expected, "{name}: native vs interpreter");
+    assert_eq!(
+        stdout_lines(&out),
+        expected,
+        "{name}: native vs interpreter"
+    );
 }
 
 fn assert_native_error(name: &str, src: &str, needle: &str) {
@@ -123,14 +126,20 @@ fn check_elf(bytes: &[u8], machine: u16) {
 // ---------- supported-opcode surface ----------
 
 #[test]
-fn aot_supports_48_core_opcodes() {
-    let supported = Op::ALL.iter().filter(|op| aot_supported_op(**op)).count();
-    assert_eq!(supported, 48);
+fn aot_supports_all_98_opcodes() {
+    // Phase 6: full coverage on both targets (48 inline-codegen
+    // opcodes + 50 embedded-runtime host opcodes).
     assert_eq!(Op::ALL.len(), 98);
+    for op in Op::ALL {
+        assert!(aot_supported_op(*op), "{} must be AOT-supported", op.name());
+    }
 }
 
 #[test]
-fn unsupported_opcodes_fail_at_compile_time() {
+fn host_opcode_programs_compile_for_both_targets() {
+    // Programs that Phase 3 rejected (strings/JSON/stdlib/file I/O)
+    // now compile to native binaries for both targets. Executing
+    // them and comparing with the interpreter is in tests/phase6.rs.
     for (name, src) in [
         ("strings", include_str!("../examples/strings.pds")),
         ("json", include_str!("../examples/json.pds")),
@@ -139,18 +148,17 @@ fn unsupported_opcodes_fail_at_compile_time() {
     ] {
         let prog = assemble(src).expect("assemble");
         for target in [AotTarget::X86_64, AotTarget::AArch64] {
-            let err = compile_aot(&prog, target).expect_err("must reject unsupported opcode");
-            assert!(
-                err.contains("not supported by AOT"),
-                "{name}/{target:?}: unexpected error {err}"
-            );
+            let bytes = compile_aot(&prog, target)
+                .unwrap_or_else(|e| panic!("{name}/{target:?} must compile: {e}"));
+            assert_eq!(&bytes[0..4], b"\x7fELF", "{name}/{target:?}");
         }
     }
-    // A string-typed function signature is rejected even before its body.
+    // A string-typed function signature compiles too.
     let src = "cap stdio\nfn greet(str) -> str {\n  %n = param 0\n  %r = return %n\n}\n%x = const_i64 1\n%p = print_i %x\n";
     let prog = assemble(src).expect("assemble");
-    let err = compile_aot(&prog, AotTarget::X86_64).expect_err("must reject str signature");
-    assert!(err.contains("str"), "unexpected error: {err}");
+    for target in [AotTarget::X86_64, AotTarget::AArch64] {
+        compile_aot(&prog, target).expect("str signature must compile");
+    }
 }
 
 #[test]
@@ -182,7 +190,19 @@ fn x86_64_elf_is_valid_for_examples() {
     let prog = assemble(include_str!("../examples/hello.pds")).expect("assemble");
     let bytes = compile_aot(&prog, AotTarget::X86_64).expect("compile x86_64");
     check_elf(&bytes, 62); // EM_X86_64
-    assert!(bytes.len() < 64 * 1024, "hello binary should stay small");
+                           // hello uses print_f, so the embedded native runtime (~73 KiB)
+                           // is included for exact f64 formatting since Phase 6.
+    assert!(bytes.len() < 128 * 1024, "hello binary should stay small");
+    // A program with no host-operation opcodes and no print_f does
+    // not embed the runtime and stays a few KiB.
+    let prog = assemble("cap stdio\n%x = const_i64 42\n%p = print_i %x\n").expect("assemble");
+    let bytes = compile_aot(&prog, AotTarget::X86_64).expect("compile x86_64");
+    check_elf(&bytes, 62);
+    assert!(
+        bytes.len() < 16 * 1024,
+        "pure numeric binary should not embed the runtime ({} bytes)",
+        bytes.len()
+    );
 }
 
 #[test]
@@ -496,7 +516,11 @@ fn cli_build_targets() {
         .args(["build", hello.to_str().unwrap(), "-o", pd.to_str().unwrap()])
         .output()
         .expect("run pmd build");
-    assert!(out.status.success(), "pd build: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "pd build: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let bytes = std::fs::read(&pd).expect("read .pd");
     assert_eq!(&bytes[0..4], b"PMDC");
 
@@ -513,7 +537,11 @@ fn cli_build_targets() {
         ])
         .output()
         .expect("run pmd build aarch64");
-    assert!(out.status.success(), "aarch64 build: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "aarch64 build: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     check_elf(&std::fs::read(&arm).expect("read arm binary"), 183);
 
     // Unknown target is a clear error.
@@ -524,22 +552,28 @@ fn cli_build_targets() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("unknown target"));
 
-    // Unsupported opcode via CLI: clear error, no binary written.
+    // String programs build natively since Phase 6.
     let strings = manifest.join("examples/strings.pds");
-    let nope = dir.join("strings_native");
+    let strings_native = dir.join("strings_native");
     let out = Command::new(pmd)
         .args([
             "build",
             strings.to_str().unwrap(),
             "--target=x86_64",
             "-o",
-            nope.to_str().unwrap(),
+            strings_native.to_str().unwrap(),
         ])
         .output()
         .expect("run pmd build strings");
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("not supported by AOT"));
-    assert!(!nope.exists(), "no binary may be produced for unsupported programs");
+    assert!(
+        out.status.success(),
+        "strings build: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    check_elf(
+        &std::fs::read(&strings_native).expect("read strings binary"),
+        62,
+    );
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -561,7 +595,11 @@ fn cli_native_binary_runs() {
         ])
         .output()
         .expect("run pmd build x86_64");
-    assert!(out.status.success(), "build: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "build: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let run_out = run_executable(&prog);
     assert!(run_out.status.success());
     assert_eq!(stdout_lines(&run_out), vec!["3628800", "true", "6"]);

@@ -167,9 +167,7 @@ pub fn format_source(source: &str) -> Result<String, String> {
         }
     }
     if depth != 0 {
-        return Err(format!(
-            "unbalanced braces: {depth} block(s) never closed"
-        ));
+        return Err(format!("unbalanced braces: {depth} block(s) never closed"));
     }
     // No trailing blank lines (pending_blank is simply dropped).
     let mut out = out_lines.join("\n");

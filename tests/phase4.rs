@@ -14,10 +14,8 @@ fn temp_dir(name: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "pmd-phase4-{name}-{}-{nanos}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("pmd-phase4-{name}-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -77,7 +75,11 @@ fn start_example_server() -> Fixture {
     let server = HttpServer::bind(config, Some(prog)).unwrap();
     let handle = server.start_background().unwrap();
     let addr = handle.local_addr();
-    Fixture { handle: Some(handle), addr, root }
+    Fixture {
+        handle: Some(handle),
+        addr,
+        root,
+    }
 }
 
 struct HttpResponse {
@@ -124,7 +126,11 @@ fn raw_request(addr: SocketAddr, request: &str) -> HttpResponse {
                 .map(|(n, v)| (n.trim().to_ascii_lowercase(), v.trim().to_string()))
         })
         .collect();
-    HttpResponse { status, headers, body: raw[split + 4..].to_vec() }
+    HttpResponse {
+        status,
+        headers,
+        body: raw[split + 4..].to_vec(),
+    }
 }
 
 fn get(addr: SocketAddr, path: &str) -> HttpResponse {
@@ -141,7 +147,10 @@ fn static_files_and_content_types() {
 
     let home = get(addr, "/");
     assert_eq!(home.status, 200);
-    assert_eq!(home.header("content-type"), Some("text/html; charset=utf-8"));
+    assert_eq!(
+        home.header("content-type"),
+        Some("text/html; charset=utf-8")
+    );
     assert!(home.body_text().contains("<h1>home</h1>"));
 
     for (path, ctype) in [
@@ -173,7 +182,10 @@ fn handler_routing_json_api_and_methods() {
         hello.header("content-type"),
         Some("application/json; charset=utf-8")
     );
-    assert_eq!(hello.body_text(), "{\"message\":\"hello from Pmd\",\"service\":\"pmd-web\"}");
+    assert_eq!(
+        hello.body_text(),
+        "{\"message\":\"hello from Pmd\",\"service\":\"pmd-web\"}"
+    );
 
     // Query string does not break exact-path routing in the handler.
     assert_eq!(get(addr, "/api/hello?x=1").status, 200);
@@ -354,7 +366,11 @@ fn handle(str, str, str, str, str) -> str {
 "##,
     )
     .unwrap();
-    let config = ServerConfig { port: 0, docroot: public, ..ServerConfig::default() };
+    let config = ServerConfig {
+        port: 0,
+        docroot: public,
+        ..ServerConfig::default()
+    };
     let handle = HttpServer::bind(config, Some(prog))
         .unwrap()
         .start_background()
@@ -378,7 +394,11 @@ fn bind_validation_errors() {
     let root = temp_dir("validate");
     let public = root.join("public");
     std::fs::create_dir_all(&public).unwrap();
-    let cfg = || ServerConfig { port: 0, docroot: public.clone(), ..ServerConfig::default() };
+    let cfg = || ServerConfig {
+        port: 0,
+        docroot: public.clone(),
+        ..ServerConfig::default()
+    };
 
     // No net capability.
     let prog = assemble(
@@ -461,7 +481,7 @@ cap stdio
 }
 
 #[test]
-fn call_function_and_aot_rejection() {
+fn call_function_and_aot_compilation() {
     let handler_src = std::fs::read_to_string(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/web_server/src/main.pds"),
     )
@@ -481,10 +501,14 @@ fn call_function_and_aot_rejection() {
     }
     assert!(call_function(&prog, "missing", &args).is_err());
 
-    // AOT does not cover HTTP/strings yet and must say so, not emit a
-    // wrong binary. Web serving is interpreter/host-runtime in Phase 4.
-    let err = compile_aot(&prog, AotTarget::X86_64).err().unwrap();
-    assert!(err.contains("does not support yet"), "{err}");
+    // Since Phase 6 the handler program (strings/JSON/routing)
+    // compiles to native binaries for both targets. Web *serving*
+    // still runs on the interpreter/host runtime; AOT compiles the
+    // program's main and handler frames like any other program.
+    for target in [AotTarget::X86_64, AotTarget::AArch64] {
+        let bytes = compile_aot(&prog, target).expect("handler must compile natively");
+        assert_eq!(&bytes[0..4], b"\x7fELF");
+    }
 }
 
 #[test]
@@ -497,7 +521,11 @@ fn cli_scaffold_and_serve() {
         .arg(&app)
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     for rel in [
         "src/main.pds",
         "public/index.html",
@@ -515,7 +543,11 @@ fn cli_scaffold_and_serve() {
         .arg(app.join("src/main.pds"))
         .output()
         .unwrap();
-    assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
 
     // Serve on an ephemeral port and read the bound address from stdout.
     let mut child = std::process::Command::new(pmd)

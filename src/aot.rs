@@ -1,34 +1,42 @@
-//! Phase 3: AOT native code generation for Linux x86_64 and AArch64.
+//! AOT native code generation for Linux x86_64 and AArch64
+//! (Phase 3 core, Phase 6 full coverage).
 //!
 //! Original clean-room implementation. The compiler emits a static ELF64
-//! executable directly: no dynamic linker, no libc, only Linux syscalls
-//! (`write`, `mmap`, `exit`). Instruction encodings and the ELF layout
-//! follow the public x86_64 / AArch64 and ELF specifications.
+//! executable directly: no dynamic linker, no libc, only Linux syscalls.
+//! Instruction encodings and the ELF layout follow the public x86_64 /
+//! AArch64 and ELF specifications.
 //!
-//! Supported subset (48 of 94 opcodes): scalar f64/i64/bool constants,
-//! arithmetic, comparisons, select, conversions and boolean logic,
-//! arena load, vector arithmetic/comparison/select, reductions,
-//! bounded copy-on-write i64/f64 arrays, functions with bounded
-//! recursion, counted loops, forward jumps, `assert_finite`, and
-//! `print_f` / `print_i` / `print_bool`. Any other opcode (strings,
-//! bytes, JSON, file/time/random stdlib, `print_str`) is rejected at
-//! compile time with a clear error; a wrong binary is never produced.
+//! Coverage is all 98 opcodes on both targets. The numeric core
+//! (constants, arithmetic, comparisons, select, conversions, arena
+//! load, vector ops, reductions, arrays, functions/recursion, loops,
+//! jumps, `assert_finite`, `print_i`/`print_bool`) is emitted
+//! as inline native code by the backends below. The 50 host-operation
+//! opcodes (strings/bytes, JSON, file/time/random, `print_str`,
+//! routing helpers) call an embedded native runtime library
+//! (`runtime/pmd_rt.rs`, compiled position-independent for each target
+//! and embedded from `src/rt_x86_64.bin` / `src/rt_aarch64.bin` only
+//! when a program uses them; `print_f` also goes through the
+//! runtime for exact f64 formatting). The runtime is ordinary native code
+//! using direct syscalls; it implements primitive operations and does
+//! not interpret Pmd frames. Its relocations are applied by this
+//! compiler for the load address it chooses.
 //!
 //! Runtime model, identical in spirit to the interpreter:
 //! - Each SSA frame has a 16-byte slot (word0 = scalar bits or heap
-//!   pointer, word1 = element length for vectors/arrays/args) plus a
-//!   validity byte, so reading a value skipped by a jump is a
-//!   deterministic runtime error, exactly as in the interpreter.
+//!   pointer, word1 = byte/element length for str/bytes/vectors/
+//!   arrays/args) plus a validity byte, so reading a value skipped by
+//!   a jump is a deterministic runtime error, exactly as in the
+//!   interpreter.
 //! - Call depth, call budget, and the 100M step limit are enforced.
 //! - Checked i64 arithmetic, division by zero, bounds checks, vector
-//!   length checks, loop-count range, and `assert_finite` all fail
-//!   with a message on stderr and exit code 1.
-//! - Heap values (vectors, arrays, argument lists) come from a bump
-//!   allocator over a 1 GiB anonymous `mmap`; nothing is freed.
-//! - `print_f` prints plain decimal notation (no exponent) with up to
-//!   16 significant digits; integer-valued results in i64 range print
-//!   exactly. The last digit can differ from the interpreter's
-//!   shortest-round-trip formatting for some values.
+//!   length checks, loop-count range, string/JSON/file errors, and
+//!   `assert_finite` all fail with a message on stderr and exit code 1.
+//! - Heap values (vectors, arrays, argument lists, strings, JSON
+//!   nodes) come from a bump allocator over a 1 GiB anonymous `mmap`;
+//!   nothing is freed.
+//! - `print_f`, `f64_to_str`, and JSON number formatting use the
+//!   runtime's exact shortest-round-trip f64 formatting (plain
+//!   decimal, no exponent), matching the interpreter digit for digit.
 
 use std::collections::HashMap;
 
@@ -71,73 +79,257 @@ impl AotTarget {
     }
 }
 
-/// Whether the AOT compiler supports this opcode (in a supported lane).
+/// Whether the AOT compiler supports this opcode. Phase 6 covers
+/// every opcode on both targets; the exhaustive match makes adding
+/// a new opcode a compile error here until AOT support is decided.
 pub fn aot_supported_op(op: Op) -> bool {
+    match op {
+        Op::ConstF64
+        | Op::ConstI64
+        | Op::LoadArena
+        | Op::AddF
+        | Op::SubF
+        | Op::MulF
+        | Op::DivF
+        | Op::NegF
+        | Op::AddI
+        | Op::SubI
+        | Op::MulI
+        | Op::DivI
+        | Op::CmpGtF
+        | Op::CmpLtF
+        | Op::CmpEqF
+        | Op::CmpGtI
+        | Op::CmpLtI
+        | Op::CmpEqI
+        | Op::Select
+        | Op::SelectZero
+        | Op::ReduceSum
+        | Op::ReduceCount
+        | Op::AssertFinite
+        | Op::PrintF
+        | Op::PrintI
+        | Op::JumpIfFalse
+        | Op::LoopStart
+        | Op::LoopEnd
+        | Op::LoopIndex
+        | Op::ConstBool
+        | Op::ConstStr
+        | Op::ConstBytes
+        | Op::Param
+        | Op::Arg
+        | Op::ArgPush
+        | Op::Call
+        | Op::Return
+        | Op::StrLen
+        | Op::BytesLen
+        | Op::StrConcat
+        | Op::BytesConcat
+        | Op::StrEq
+        | Op::StrCmp
+        | Op::BytesEq
+        | Op::StrToBytes
+        | Op::BytesToStr
+        | Op::I64ToStr
+        | Op::F64ToStr
+        | Op::StrToI64
+        | Op::StrToF64
+        | Op::PrintStr
+        | Op::StrSlice
+        | Op::BytesSlice
+        | Op::BytesGet
+        | Op::StrContains
+        | Op::PrintBool
+        | Op::ArrayI64New
+        | Op::ArrayF64New
+        | Op::ArrayLen
+        | Op::ArrayI64Get
+        | Op::ArrayI64Set
+        | Op::ArrayF64Get
+        | Op::ArrayF64Set
+        | Op::I64ToF64
+        | Op::F64ToI64
+        | Op::NotBool
+        | Op::AndBool
+        | Op::OrBool
+        | Op::JsonParse
+        | Op::JsonStringify
+        | Op::JsonType
+        | Op::JsonGet
+        | Op::JsonAt
+        | Op::JsonLen
+        | Op::JsonAsI64
+        | Op::JsonAsF64
+        | Op::JsonAsStr
+        | Op::JsonAsBool
+        | Op::JsonNull
+        | Op::JsonFromI64
+        | Op::JsonFromF64
+        | Op::JsonFromStr
+        | Op::JsonFromBool
+        | Op::JsonPush
+        | Op::JsonSet
+        | Op::TimeNowMs
+        | Op::RandomSeed
+        | Op::RandomNextI64
+        | Op::RandomRange
+        | Op::RandomF64
+        | Op::FileReadStr
+        | Op::FileWriteStr
+        | Op::FileAppendStr
+        | Op::FileExists
+        | Op::StrStartsWith
+        | Op::StrEndsWith
+        | Op::StrIndexOf
+        | Op::JsonValid => true,
+    }
+}
+
+/// Whether this opcode is implemented by the embedded native runtime
+/// (`runtime/pmd_rt.rs`) rather than inline code generation. These
+/// are the 50 host-operation opcodes; the other 48 are emitted as
+/// inline native instructions by both backends.
+fn aot_rt_op(op: Op) -> bool {
     matches!(
         op,
-        Op::ConstF64
-            | Op::ConstI64
-            | Op::ConstBool
-            | Op::LoadArena
-            | Op::Param
-            | Op::Arg
-            | Op::ArgPush
-            | Op::Call
-            | Op::Return
-            | Op::AddF
-            | Op::SubF
-            | Op::MulF
-            | Op::DivF
-            | Op::NegF
-            | Op::AddI
-            | Op::SubI
-            | Op::MulI
-            | Op::DivI
-            | Op::CmpGtF
-            | Op::CmpLtF
-            | Op::CmpEqF
-            | Op::CmpGtI
-            | Op::CmpLtI
-            | Op::CmpEqI
-            | Op::Select
-            | Op::SelectZero
-            | Op::ReduceSum
-            | Op::ReduceCount
-            | Op::AssertFinite
-            | Op::PrintF
-            | Op::PrintI
-            | Op::PrintBool
-            | Op::JumpIfFalse
-            | Op::LoopStart
-            | Op::LoopEnd
-            | Op::LoopIndex
-            | Op::ArrayI64New
-            | Op::ArrayF64New
-            | Op::ArrayLen
-            | Op::ArrayI64Get
-            | Op::ArrayI64Set
-            | Op::ArrayF64Get
-            | Op::ArrayF64Set
-            | Op::I64ToF64
-            | Op::F64ToI64
-            | Op::NotBool
-            | Op::AndBool
-            | Op::OrBool
+        Op::ConstStr
+            | Op::ConstBytes
+            | Op::StrLen
+            | Op::BytesLen
+            | Op::StrConcat
+            | Op::BytesConcat
+            | Op::StrEq
+            | Op::StrCmp
+            | Op::BytesEq
+            | Op::StrToBytes
+            | Op::BytesToStr
+            | Op::I64ToStr
+            | Op::F64ToStr
+            | Op::StrToI64
+            | Op::StrToF64
+            | Op::PrintStr
+            | Op::StrSlice
+            | Op::BytesSlice
+            | Op::BytesGet
+            | Op::StrContains
+            | Op::JsonParse
+            | Op::JsonStringify
+            | Op::JsonType
+            | Op::JsonGet
+            | Op::JsonAt
+            | Op::JsonLen
+            | Op::JsonAsI64
+            | Op::JsonAsF64
+            | Op::JsonAsStr
+            | Op::JsonAsBool
+            | Op::JsonNull
+            | Op::JsonFromI64
+            | Op::JsonFromF64
+            | Op::JsonFromStr
+            | Op::JsonFromBool
+            | Op::JsonPush
+            | Op::JsonSet
+            | Op::TimeNowMs
+            | Op::RandomSeed
+            | Op::RandomNextI64
+            | Op::RandomRange
+            | Op::RandomF64
+            | Op::FileReadStr
+            | Op::FileWriteStr
+            | Op::FileAppendStr
+            | Op::FileExists
+            | Op::StrStartsWith
+            | Op::StrEndsWith
+            | Op::StrIndexOf
+            | Op::JsonValid
     )
 }
 
-fn aot_supported_lane(lane: Lane) -> bool {
-    matches!(
-        lane,
-        Lane::F64
-            | Lane::I64
-            | Lane::Bool
-            | Lane::VecF64
-            | Lane::VecBool
-            | Lane::ArrI64
-            | Lane::ArrF64
-            | Lane::Args
-    )
+/// Which operand slots a runtime opcode reads: (src_a, src_b, imm-as
+/// -operand). The backends validity-check exactly these before the
+/// runtime call, matching the interpreter's "not computed" errors.
+fn rt_operand_fields(op: Op) -> (bool, bool, bool) {
+    match op {
+        // No slot operands (constant pool or host state only).
+        Op::ConstStr
+        | Op::ConstBytes
+        | Op::JsonNull
+        | Op::TimeNowMs
+        | Op::RandomNextI64
+        | Op::RandomF64 => (false, false, false),
+        // Two slot operands.
+        Op::StrConcat
+        | Op::BytesConcat
+        | Op::StrEq
+        | Op::StrCmp
+        | Op::BytesEq
+        | Op::BytesGet
+        | Op::StrContains
+        | Op::JsonGet
+        | Op::JsonAt
+        | Op::JsonPush
+        | Op::FileWriteStr
+        | Op::FileAppendStr
+        | Op::StrStartsWith
+        | Op::StrEndsWith
+        | Op::StrIndexOf => (true, true, false),
+        // Three slot operands (imm holds the third frame index).
+        Op::StrSlice | Op::BytesSlice | Op::JsonSet => (true, true, true),
+        // Everything else the runtime handles reads src_a only.
+        _ => (true, false, false),
+    }
+}
+
+/// Opcode byte sent to the runtime. `print_f` is not a runtime
+/// opcode in the language; it uses the internal code 0xf0 so the
+/// runtime formats it with exact shortest-round-trip f64 formatting
+/// (matching the interpreter) instead of the old inline printer.
+fn rt_op_code(op: Op) -> u64 {
+    if op == Op::PrintF {
+        0xf0
+    } else {
+        op.code() as u64
+    }
+}
+
+// Embedded native runtime images, built from runtime/pmd_rt.rs by
+// runtime/build_runtime.py. Format: magic "PMDRT001", then u32
+// entry offset, image length, relocation count, reserved; then
+// (slot, addend) u32 pairs; then the position-independent image.
+const RT_X86_64: &[u8] = include_bytes!("rt_x86_64.bin");
+const RT_AARCH64: &[u8] = include_bytes!("rt_aarch64.bin");
+
+/// Emit the embedded runtime image into the code segment, place
+/// `entry_label` at its `pmd_rt` entry point, and apply its
+/// RELATIVE relocations for the load address chosen here.
+fn emit_rt_image(code: &mut Code, target: AotTarget, entry_label: u32) {
+    let blob = match target {
+        AotTarget::X86_64 => RT_X86_64,
+        AotTarget::AArch64 => RT_AARCH64,
+    };
+    assert_eq!(&blob[0..8], b"PMDRT001", "corrupt embedded runtime blob");
+    let u32_at = |off: usize| u32::from_le_bytes(blob[off..off + 4].try_into().unwrap()) as usize;
+    let entry = u32_at(8);
+    let image_len = u32_at(12);
+    let n_relocs = u32_at(16);
+    let image = &blob[24 + n_relocs * 8..24 + n_relocs * 8 + image_len];
+    // Page-align the image: AArch64 code inside it addresses its
+    // rodata with ADRP+ADD page-relative pairs, which only resolve
+    // correctly if the image keeps its linked page offsets.
+    while !(CODE_FILE_OFFSET + code.bytes.len()).is_multiple_of(4096) {
+        code.bytes.push(0);
+    }
+    let blob_start = code.bytes.len();
+    let base_vaddr = BASE_VADDR + (CODE_FILE_OFFSET + blob_start) as u64;
+    code.emit(&image[..entry]);
+    code.place(entry_label);
+    code.emit(&image[entry..]);
+    for i in 0..n_relocs {
+        let slot = u32_at(24 + i * 8);
+        let addend = u32_at(24 + i * 8 + 4) as u64;
+        let value = base_vaddr + addend;
+        code.bytes[blob_start + slot..blob_start + slot + 8].copy_from_slice(&value.to_le_bytes());
+    }
 }
 
 const HEAP_SIZE: u64 = 1 << 30; // 1 GiB bump-allocator arena (virtual)
@@ -182,7 +374,7 @@ impl Segment {
 }
 
 fn align_up(v: usize, a: usize) -> usize {
-    (v + a - 1) / a * a
+    v.div_ceil(a) * a
 }
 
 /// Static analysis shared by both backends.
@@ -195,39 +387,19 @@ struct Plan {
     loop_end: HashMap<usize, (usize, usize)>,
     /// For a loop_index frame: nesting depth of the innermost loop.
     loop_index_depth: HashMap<usize, usize>,
+    /// Whether any frame needs the embedded native runtime.
+    needs_rt: bool,
 }
 
-fn build_plan(prog: &Program, target: AotTarget) -> Result<Plan, String> {
+fn build_plan(prog: &Program, _target: AotTarget) -> Result<Plan, String> {
+    // Verification (including capability checks for print/file/time/
+    // random) is the only gate: Phase 6 AOT covers every opcode and
+    // every lane on both targets.
     let lanes = verify(prog)?;
-    for f in prog.functions.iter() {
-        for lane in f.params.iter().chain(std::iter::once(&f.ret)) {
-            if !aot_supported_lane(*lane) {
-                return Err(format!(
-                    "AOT target {}: function {} has {} in its signature, which AOT does not support yet; run it with the interpreter (pmd run)",
-                    target.name(),
-                    prog.function_name(f),
-                    lane.name()
-                ));
-            }
-        }
-    }
-    for (pc, frame) in prog.frames.iter().enumerate() {
-        if !aot_supported_op(frame.op) {
-            return Err(format!(
-                "AOT target {}: frame {pc}: opcode {} is not supported by AOT yet (strings/bytes/JSON/file/time/random/HTTP are interpreter-only; web serving runs on the host runtime); run it with the interpreter (pmd run)",
-                target.name(),
-                frame.op.name()
-            ));
-        }
-        if !aot_supported_lane(lanes[pc]) {
-            return Err(format!(
-                "AOT target {}: frame {pc}: {} produces {}, which AOT does not support yet; run it with the interpreter (pmd run)",
-                target.name(),
-                frame.op.name(),
-                lanes[pc].name()
-            ));
-        }
-    }
+    let needs_rt = prog
+        .frames
+        .iter()
+        .any(|f| aot_rt_op(f.op) || f.op == Op::PrintF);
 
     let mut segments: Vec<Segment> = Vec::new();
     for (fi, f) in prog.functions.iter().enumerate() {
@@ -251,12 +423,12 @@ fn build_plan(prog: &Program, target: AotTarget) -> Result<Plan, String> {
     let mut loop_index_depth = HashMap::new();
     for seg in segments.iter_mut() {
         let mut stack: Vec<usize> = Vec::new();
-        for pc in seg.start..seg.end {
-            match prog.frames[pc].op {
+        for (pc, frame) in prog.frames.iter().enumerate().take(seg.end).skip(seg.start) {
+            match frame.op {
                 Op::LoopStart => {
                     let depth = stack.len();
                     seg.max_loop_depth = seg.max_loop_depth.max(depth + 1);
-                    loop_start.insert(pc, (depth, prog.frames[pc].imm as usize));
+                    loop_start.insert(pc, (depth, frame.imm as usize));
                     stack.push(pc);
                 }
                 Op::LoopEnd => {
@@ -272,7 +444,14 @@ fn build_plan(prog: &Program, target: AotTarget) -> Result<Plan, String> {
         }
     }
 
-    Ok(Plan { lanes, segments, loop_start, loop_end, loop_index_depth })
+    Ok(Plan {
+        lanes,
+        segments,
+        loop_start,
+        loop_end,
+        loop_index_depth,
+        needs_rt,
+    })
 }
 
 // ---------- code emitter core (labels + fixups) ----------
@@ -360,43 +539,44 @@ impl Code {
                 }
                 FixKind::ArmBranch26 => {
                     let off = (target as i64 - instr_vaddr as i64) / 4;
-                    assert!((-1 << 25) <= off && off < (1 << 25), "AOT branch out of range");
-                    let mut w = u32::from_le_bytes(
-                        self.bytes[fx.pos..fx.pos + 4].try_into().unwrap(),
+                    assert!(
+                        ((-1 << 25)..(1 << 25)).contains(&off),
+                        "AOT branch out of range"
                     );
+                    let mut w =
+                        u32::from_le_bytes(self.bytes[fx.pos..fx.pos + 4].try_into().unwrap());
                     w = (w & !0x03ff_ffff) | ((off as u32) & 0x03ff_ffff);
                     self.bytes[fx.pos..fx.pos + 4].copy_from_slice(&w.to_le_bytes());
                 }
                 FixKind::ArmCond19 => {
                     let off = (target as i64 - instr_vaddr as i64) / 4;
-                    assert!((-1 << 18) <= off && off < (1 << 18), "AOT cond branch out of range");
-                    let mut w = u32::from_le_bytes(
-                        self.bytes[fx.pos..fx.pos + 4].try_into().unwrap(),
+                    assert!(
+                        ((-1 << 18)..(1 << 18)).contains(&off),
+                        "AOT cond branch out of range"
                     );
+                    let mut w =
+                        u32::from_le_bytes(self.bytes[fx.pos..fx.pos + 4].try_into().unwrap());
                     w = (w & !(0x7_ffff << 5)) | (((off as u32) & 0x7_ffff) << 5);
                     self.bytes[fx.pos..fx.pos + 4].copy_from_slice(&w.to_le_bytes());
                 }
                 FixKind::ArmAdrp => {
-                    let page_diff =
-                        (target & !0xfff) as i64 - (instr_vaddr & !0xfff) as i64;
+                    let page_diff = (target & !0xfff) as i64 - (instr_vaddr & !0xfff) as i64;
                     let imm21 = page_diff >> 12;
                     assert!(
-                        (-1 << 20) <= imm21 && imm21 < (1 << 20),
+                        ((-1 << 20)..(1 << 20)).contains(&imm21),
                         "AOT adrp out of range"
                     );
                     let imm = imm21 as u32;
-                    let mut w = u32::from_le_bytes(
-                        self.bytes[fx.pos..fx.pos + 4].try_into().unwrap(),
-                    );
+                    let mut w =
+                        u32::from_le_bytes(self.bytes[fx.pos..fx.pos + 4].try_into().unwrap());
                     w = (w & !((0x3 << 29) | (0x7_ffff << 5)))
                         | ((imm & 0x3) << 29)
                         | (((imm >> 2) & 0x7_ffff) << 5);
                     self.bytes[fx.pos..fx.pos + 4].copy_from_slice(&w.to_le_bytes());
                 }
                 FixKind::ArmAddLo12 => {
-                    let mut w = u32::from_le_bytes(
-                        self.bytes[fx.pos..fx.pos + 4].try_into().unwrap(),
-                    );
+                    let mut w =
+                        u32::from_le_bytes(self.bytes[fx.pos..fx.pos + 4].try_into().unwrap());
                     w = (w & !(0xfff << 10)) | (((target & 0xfff) as u32) << 10);
                     self.bytes[fx.pos..fx.pos + 4].copy_from_slice(&w.to_le_bytes());
                 }
@@ -444,7 +624,7 @@ impl Pool {
     fn append_strings(&mut self, code: &mut Code) {
         for (id, bytes) in std::mem::take(&mut self.strings) {
             // Keep 8-byte alignment for f64 constant blobs.
-            while code.bytes.len() % 8 != 0 {
+            while !code.bytes.len().is_multiple_of(8) {
                 code.bytes.push(0);
             }
             code.place(id);
@@ -459,7 +639,8 @@ fn build_elf(target: AotTarget, code: &mut Code, data_label: u32) -> Vec<u8> {
     let align = target.page_align();
     let code_end = CODE_FILE_OFFSET + code.bytes.len();
     let data_offset = align_up(code_end, align);
-    code.abs_labels.insert(data_label, BASE_VADDR + data_offset as u64);
+    code.abs_labels
+        .insert(data_label, BASE_VADDR + data_offset as u64);
     code.resolve();
 
     let entry = BASE_VADDR + CODE_FILE_OFFSET as u64; // _start is first
@@ -479,7 +660,7 @@ fn build_elf(target: AotTarget, code: &mut Code, data_label: u32) -> Vec<u8> {
     out[52..54].copy_from_slice(&(ELF_HEADER_LEN as u16).to_le_bytes());
     out[54..56].copy_from_slice(&(PHDR_LEN as u16).to_le_bytes());
     out[56..58].copy_from_slice(&2u16.to_le_bytes()); // two PT_LOADs
-    // Program headers
+                                                      // Program headers
     let phdr = |out: &mut [u8], idx: usize, flags: u32, offset: u64, filesz: u64, memsz: u64| {
         let b = ELF_HEADER_LEN + idx * PHDR_LEN;
         out[b..b + 4].copy_from_slice(&1u32.to_le_bytes()); // PT_LOAD
@@ -500,7 +681,8 @@ fn build_elf(target: AotTarget, code: &mut Code, data_label: u32) -> Vec<u8> {
 }
 
 /// Compile a verified program to a static native ELF executable.
-/// Fails with a clear message for opcodes/lanes AOT does not support.
+/// Covers all 98 opcodes on both targets; fails only if the program
+/// itself does not verify.
 pub fn compile_aot(prog: &Program, target: AotTarget) -> Result<Vec<u8>, String> {
     let plan = build_plan(prog, target)?;
     match target {
@@ -540,7 +722,6 @@ mod x86 {
     const CC_S: u8 = 8;
     const CC_NS: u8 = 9;
     const CC_L: u8 = 12;
-    const CC_GE: u8 = 13;
     const CC_LE: u8 = 14;
     const CC_G: u8 = 15;
 
@@ -548,6 +729,9 @@ mod x86 {
         let mut cx = Cx::new(prog, plan);
         cx.emit_start();
         cx.emit_helpers();
+        if plan.needs_rt {
+            emit_rt_image(&mut cx.code, AotTarget::X86_64, cx.rt);
+        }
         for seg in 0..plan.segments.len() {
             cx.emit_segment(seg);
         }
@@ -570,8 +754,9 @@ mod x86 {
         fail_msg: u32,
         print_i: u32,
         print_bool: u32,
-        print_f: u32,
         data_label: u32,
+        /// Entry label of the embedded native runtime (pmd_rt).
+        rt: u32,
     }
 
     impl<'a> Cx<'a> {
@@ -586,8 +771,8 @@ mod x86 {
             let fail_msg = code.label();
             let print_i = code.label();
             let print_bool = code.label();
-            let print_f = code.label();
             let data_label = code.label();
+            let rt = code.label();
             Cx {
                 prog,
                 plan,
@@ -602,8 +787,8 @@ mod x86 {
                 fail_msg,
                 print_i,
                 print_bool,
-                print_f,
                 data_label,
+                rt,
             }
         }
 
@@ -616,7 +801,11 @@ mod x86 {
 
         // ----- encoding primitives -----
         fn rex(&mut self, w: bool, r: bool, x: bool, b: bool) {
-            self.code.emit(&[0x40 | ((w as u8) << 3) | ((r as u8) << 2) | ((x as u8) << 1) | b as u8]);
+            self.code.emit(&[0x40
+                | ((w as u8) << 3)
+                | ((r as u8) << 2)
+                | ((x as u8) << 1)
+                | b as u8]);
         }
         fn modrm(&mut self, md: u8, reg: u8, rm: u8) {
             self.code.emit(&[(md << 6) | ((reg & 7) << 3) | (rm & 7)]);
@@ -749,14 +938,16 @@ mod x86 {
             self.rex(true, reg >= 8, index >= 8, base >= 8);
             self.code.emit(&[0x8b]);
             self.modrm(0, reg, RSP);
-            self.code.emit(&[(scale << 6) | ((index & 7) << 3) | (base & 7)]);
+            self.code
+                .emit(&[(scale << 6) | ((index & 7) << 3) | (base & 7)]);
         }
         /// mov [base + index*scale], reg
         fn store_indexed(&mut self, reg: u8, base: u8, index: u8, scale: u8) {
             self.rex(true, reg >= 8, index >= 8, base >= 8);
             self.code.emit(&[0x89]);
             self.modrm(0, reg, RSP);
-            self.code.emit(&[(scale << 6) | ((index & 7) << 3) | (base & 7)]);
+            self.code
+                .emit(&[(scale << 6) | ((index & 7) << 3) | (base & 7)]);
         }
         /// movzx reg, byte [base + index]
         fn load_byte_indexed(&mut self, reg: u8, base: u8, index: u8) {
@@ -847,7 +1038,8 @@ mod x86 {
             }
             self.code.emit(&[0x0f, 0x10]);
             self.modrm(0, xmm, RSP);
-            self.code.emit(&[(3 << 6) | ((index & 7) << 3) | (base & 7)]);
+            self.code
+                .emit(&[(3 << 6) | ((index & 7) << 3) | (base & 7)]);
         }
         /// movsd [base + index*8], xmm
         fn movsd_store_indexed(&mut self, xmm: u8, base: u8, index: u8) {
@@ -857,7 +1049,8 @@ mod x86 {
             }
             self.code.emit(&[0x0f, 0x11]);
             self.modrm(0, xmm, RSP);
-            self.code.emit(&[(3 << 6) | ((index & 7) << 3) | (base & 7)]);
+            self.code
+                .emit(&[(3 << 6) | ((index & 7) << 3) | (base & 7)]);
         }
         /// movsd xmm, [rip + label] (f64 constant blob)
         fn movsd_load_label(&mut self, xmm: u8, label: u32) {
@@ -898,7 +1091,7 @@ mod x86 {
             self.cmp_imm(RAX, -4096);
             self.jcc(CC_A, fail); // -4095..=-1 are errno returns
             self.mov_rr(15, RAX); // heap bump pointer
-            // heap_end = base + HEAP_SIZE, stored in the data page
+                                  // heap_end = base + HEAP_SIZE, stored in the data page
             self.rex(true, false, false, false);
             self.code.emit(&[0x8d]);
             self.modrm(2, RCX, RAX);
@@ -926,7 +1119,7 @@ mod x86 {
             let oom = self.fail("pmd runtime error: out of memory (AOT heap exhausted)\n".into());
             self.cmp_rr(15, RAX);
             self.jcc(CC_B, oom); // wrapped around
-            // cmp r15, [rip + heap_end]
+                                 // cmp r15, [rip + heap_end]
             self.rex(true, true, false, false);
             self.code.emit(&[0x3b]);
             self.modrm(0, 15, RBP);
@@ -967,7 +1160,6 @@ mod x86 {
 
             self.emit_print_i();
             self.emit_print_bool();
-            self.emit_print_f();
         }
 
         /// print_i(rax = value): signed decimal + newline to stdout.
@@ -1049,346 +1241,6 @@ mod x86 {
     }
 
     impl<'a> Cx<'a> {
-        fn load_rsp(&mut self, reg: u8, disp: i32) {
-            self.rex(true, reg >= 8, false, false);
-            self.code.emit(&[0x8b]);
-            self.modrm(2, reg, RSP);
-            self.code.emit(&[0x24]);
-            self.code.emit(&disp.to_le_bytes());
-        }
-        fn store_rsp(&mut self, reg: u8, disp: i32) {
-            self.rex(true, reg >= 8, false, false);
-            self.code.emit(&[0x89]);
-            self.modrm(2, reg, RSP);
-            self.code.emit(&[0x24]);
-            self.code.emit(&disp.to_le_bytes());
-        }
-        fn store_imm_rsp(&mut self, disp: i32, val: i32) {
-            self.rex(true, false, false, false);
-            self.code.emit(&[0xc7]);
-            self.modrm(2, 0, RSP);
-            self.code.emit(&[0x24]);
-            self.code.emit(&disp.to_le_bytes());
-            self.code.emit(&val.to_le_bytes());
-        }
-        fn lea_rsp(&mut self, reg: u8, disp: i32) {
-            self.rex(true, reg >= 8, false, false);
-            self.code.emit(&[0x8d]);
-            self.modrm(2, reg, RSP);
-            self.code.emit(&[0x24]);
-            self.code.emit(&disp.to_le_bytes());
-        }
-        /// mov byte [r8], imm8 ; inc r8  (output cursor in print_f)
-        fn out_byte(&mut self, b: u8) {
-            self.code.emit(&[0x41, 0xc6, 0x00, b]);
-            self.inc_reg(8);
-        }
-
-        /// print_f(xmm0 = value). Plain decimal notation, up to 16
-        /// significant digits; integer values in i64 range print exactly.
-        /// Locals: [rsp]=bits [rsp+8]=sign [rsp+16]=exponent
-        ///         [rsp+24]=ndigits [rsp+32..64]=digits [rsp+64..]=output
-        fn emit_print_f(&mut self) {
-            self.code.place(self.print_f);
-            self.sub_imm(RSP, 1024);
-            let write_str = self.code.label();
-            let finite = self.code.label();
-            // movq [rsp], xmm0
-            self.code.emit(&[0x66, 0x48, 0x0f, 0x7e, 0x44, 0x24, 0x00]);
-            self.load_rsp(RAX, 0);
-            self.mov_rr(RCX, RAX);
-            self.mov_imm64(RDX, 0x7ff0_0000_0000_0000);
-            self.and_rr(RCX, RDX);
-            self.cmp_rr(RCX, RDX);
-            self.jcc(CC_NE, finite);
-            // NaN or infinity
-            self.mov_rr(RCX, RAX);
-            self.mov_imm64(RDX, 0x000f_ffff_ffff_ffff);
-            self.and_rr(RCX, RDX);
-            self.test_rr(RCX, RCX);
-            let nan = self.code.label();
-            self.jcc(CC_NE, nan);
-            self.test_rr(RAX, RAX);
-            let neg_inf = self.code.label();
-            self.jcc(CC_S, neg_inf);
-            let s = self.pool.blob(&mut self.code, b"inf\n");
-            self.lea_label(RSI, s);
-            self.mov_imm64(RDX, 4);
-            self.jmp(write_str);
-            self.code.place(neg_inf);
-            let s = self.pool.blob(&mut self.code, b"-inf\n");
-            self.lea_label(RSI, s);
-            self.mov_imm64(RDX, 5);
-            self.jmp(write_str);
-            self.code.place(nan);
-            let s = self.pool.blob(&mut self.code, b"NaN\n");
-            self.lea_label(RSI, s);
-            self.mov_imm64(RDX, 4);
-            self.jmp(write_str);
-
-            self.code.place(finite);
-            // sign flag
-            self.xor_rr(RCX, RCX);
-            self.test_rr(RAX, RAX);
-            let sign_done = self.code.label();
-            self.jcc(CC_NS, sign_done);
-            self.mov_imm64(RCX, 1);
-            self.code.place(sign_done);
-            self.store_rsp(RCX, 8);
-            // xmm0 = |x|
-            self.mov_rr(RCX, RAX);
-            self.mov_imm64(RDX, 0x7fff_ffff_ffff_ffff);
-            self.and_rr(RCX, RDX);
-            self.code.emit(&[0x66, 0x48, 0x0f, 0x6e, 0xc1]); // movq xmm0, rcx
-            self.test_rr(RCX, RCX);
-            let nonzero = self.code.label();
-            self.jcc(CC_NE, nonzero);
-            self.load_rsp(RCX, 8);
-            self.test_rr(RCX, RCX);
-            let neg_zero = self.code.label();
-            self.jcc(CC_NE, neg_zero);
-            let s = self.pool.blob(&mut self.code, b"0\n");
-            self.lea_label(RSI, s);
-            self.mov_imm64(RDX, 2);
-            self.jmp(write_str);
-            self.code.place(neg_zero);
-            let s = self.pool.blob(&mut self.code, b"-0\n");
-            self.lea_label(RSI, s);
-            self.mov_imm64(RDX, 3);
-            self.jmp(write_str);
-
-            self.code.place(nonzero);
-            // Integer fast path: |x| < 2^63 and trunc(|x|) == |x|
-            let not_int = self.code.label();
-            self.f64_const(1, 9223372036854775808.0);
-            self.comisd(0, 1);
-            self.jcc(CC_AE, not_int);
-            self.code.emit(&[0x66, 0x0f, 0x3a, 0x0b, 0xc8, 0x03]); // roundsd xmm1,xmm0,trunc
-            self.comisd(0, 1);
-            self.jcc(CC_NE, not_int);
-            self.code.emit(&[0xf2, 0x48, 0x0f, 0x2c, 0xc0]); // cvttsd2si rax,xmm0
-            self.load_rsp(RCX, 8);
-            self.test_rr(RCX, RCX);
-            let pos_int = self.code.label();
-            self.jcc(CC_E, pos_int);
-            self.neg_reg(RAX);
-            self.code.place(pos_int);
-            self.add_imm(RSP, 1024);
-            self.jmp(self.print_i);
-
-            self.code.place(not_int);
-            self.store_imm_rsp(16, 0); // exponent = 0
-            // Normalize to 1 <= m < 10, tracking decimal exponent.
-            let big16 = self.code.label();
-            let big10 = self.code.label();
-            let small = self.code.label();
-            let digits = self.code.label();
-            self.code.place(big16);
-            self.f64_const(1, 1e16);
-            self.comisd(0, 1);
-            self.jcc(CC_B, big10);
-            self.sse_op(0x5e, 0, 1); // divsd
-            self.load_rsp(RAX, 16);
-            self.add_imm(RAX, 16);
-            self.store_rsp(RAX, 16);
-            self.jmp(big16);
-            self.code.place(big10);
-            self.f64_const(1, 10.0);
-            self.comisd(0, 1);
-            self.jcc(CC_B, small);
-            self.sse_op(0x5e, 0, 1);
-            self.load_rsp(RAX, 16);
-            self.inc_reg(RAX);
-            self.store_rsp(RAX, 16);
-            self.jmp(big10);
-            self.code.place(small);
-            self.f64_const(1, 1.0);
-            self.comisd(0, 1);
-            self.jcc(CC_AE, digits);
-            self.f64_const(1, 1e-15);
-            self.comisd(0, 1);
-            let small10 = self.code.label();
-            self.jcc(CC_AE, small10);
-            self.f64_const(1, 1e16);
-            self.sse_op(0x59, 0, 1); // mulsd
-            self.load_rsp(RAX, 16);
-            self.sub_imm(RAX, 16);
-            self.store_rsp(RAX, 16);
-            self.jmp(small);
-            self.code.place(small10);
-            self.f64_const(1, 10.0);
-            self.sse_op(0x59, 0, 1);
-            self.load_rsp(RAX, 16);
-            self.dec_reg(RAX);
-            self.store_rsp(RAX, 16);
-            self.jmp(small);
-
-            // Generate 18 digits (16 kept + 2 for rounding).
-            self.code.place(digits);
-            self.xor_rr(9, 9);
-            let digit_loop = self.code.label();
-            let round = self.code.label();
-            self.code.place(digit_loop);
-            self.cmp_imm(9, 18);
-            self.jcc(CC_AE, round);
-            self.code.emit(&[0xf2, 0x48, 0x0f, 0x2c, 0xc0]); // cvttsd2si rax,xmm0
-            self.lea_rsp(RCX, 32);
-            self.store_byte_indexed(0, RCX, 9); // digits[i] = al
-            self.code.emit(&[0xf2, 0x48, 0x0f, 0x2a, 0xc8]); // cvtsi2sd xmm1,rax
-            self.sse_op(0x5c, 0, 1); // subsd
-            self.f64_const(1, 10.0);
-            self.sse_op(0x59, 0, 1); // mulsd
-            self.inc_reg(9);
-            self.jmp(digit_loop);
-
-            // Round to 16 significant digits (half-to-even on digit 17).
-            self.code.place(round);
-            let trim = self.code.label();
-            let round_up = self.code.label();
-            self.code.emit(&[0x0f, 0xb6, 0x44, 0x24, 48]); // movzx eax,byte[rsp+48]
-            self.cmp_imm(RAX, 5);
-            self.jcc(CC_B, trim);
-            self.jcc(CC_A, round_up);
-            self.code.emit(&[0x0f, 0xb6, 0x44, 0x24, 49]); // digit 18
-            self.test_rr(RAX, RAX);
-            self.jcc(CC_NE, round_up);
-            self.code.emit(&[0x0f, 0xb6, 0x44, 0x24, 47]); // digit 16
-            self.and_imm(RAX, 1);
-            self.jcc(CC_E, trim);
-            self.code.place(round_up);
-            self.mov_imm64(9, 15);
-            let ru_loop = self.code.label();
-            let ru_store = self.code.label();
-            self.code.place(ru_loop);
-            self.lea_rsp(RCX, 32);
-            self.load_byte_indexed(RAX, RCX, 9);
-            self.inc_reg(RAX);
-            self.cmp_imm(RAX, 10);
-            self.jcc(CC_B, ru_store);
-            self.code.emit(&[0x42, 0xc6, 0x04, 0x09, 0x00]); // mov byte[rcx+r9],0
-            self.dec_reg(9);
-            self.cmp_imm(9, 0);
-            self.jcc(CC_GE, ru_loop);
-            // 999... rounded up to 1000...: exponent += 1
-            self.code.emit(&[0xc6, 0x44, 0x24, 32, 0x01]); // digits[0]=1
-            self.load_rsp(RAX, 16);
-            self.inc_reg(RAX);
-            self.store_rsp(RAX, 16);
-            self.jmp(trim);
-            self.code.place(ru_store);
-            self.store_byte_indexed(0, RCX, 9);
-
-            // Trim trailing zeros.
-            self.code.place(trim);
-            self.store_imm_rsp(24, 16);
-            let trim_loop = self.code.label();
-            let render = self.code.label();
-            self.code.place(trim_loop);
-            self.load_rsp(RAX, 24);
-            self.cmp_imm(RAX, 1);
-            self.jcc(CC_LE, render);
-            self.mov_rr(9, RAX);
-            self.dec_reg(9);
-            self.lea_rsp(RCX, 32);
-            self.load_byte_indexed(RAX, RCX, 9);
-            self.test_rr(RAX, RAX);
-            self.jcc(CC_NE, render);
-            self.load_rsp(RAX, 24);
-            self.dec_reg(RAX);
-            self.store_rsp(RAX, 24);
-            self.jmp(trim_loop);
-
-            // Render plain decimal notation into the output buffer.
-            self.code.place(render);
-            self.lea_rsp(8, 64); // r8 = cursor
-            self.load_rsp(RAX, 8);
-            self.test_rr(RAX, RAX);
-            let no_sign = self.code.label();
-            self.jcc(CC_E, no_sign);
-            self.out_byte(b'-');
-            self.code.place(no_sign);
-            self.load_rsp(10, 16); // r10 = exponent
-            self.load_rsp(11, 24); // r11 = ndigits
-            self.cmp_imm(10, 0);
-            let render_small = self.code.label();
-            let finish = self.code.label();
-            self.jcc(CC_L, render_small);
-            // exponent >= 0: integer part has exponent+1 digits
-            self.mov_rr(RCX, 10);
-            self.inc_reg(RCX); // rcx = int_digits
-            self.xor_rr(9, 9);
-            let copy_loop = self.code.label();
-            let copy_done = self.code.label();
-            self.code.place(copy_loop);
-            self.cmp_rr(9, 11);
-            self.jcc(CC_AE, copy_done);
-            self.cmp_rr(9, RCX);
-            let no_dot = self.code.label();
-            self.jcc(CC_NE, no_dot);
-            self.out_byte(b'.');
-            self.code.place(no_dot);
-            self.lea_rsp(RDX, 32);
-            self.load_byte_indexed(RAX, RDX, 9);
-            self.code.emit(&[0x04, b'0']); // add al,'0'
-            self.code.emit(&[0x41, 0x88, 0x00]); // mov [r8],al
-            self.inc_reg(8);
-            self.inc_reg(9);
-            self.jmp(copy_loop);
-            self.code.place(copy_done);
-            let zero_loop = self.code.label();
-            self.code.place(zero_loop);
-            self.cmp_rr(11, RCX);
-            self.jcc(CC_AE, finish);
-            self.out_byte(b'0');
-            self.inc_reg(11);
-            self.jmp(zero_loop);
-            // exponent < 0: 0.000ddd
-            self.code.place(render_small);
-            self.out_byte(b'0');
-            self.out_byte(b'.');
-            self.mov_imm64(RCX, u64::MAX); // -1
-            self.sub_rr(RCX, 10); // zeros = -1 - exponent
-            let sz_loop = self.code.label();
-            let sz_done = self.code.label();
-            self.code.place(sz_loop);
-            self.test_rr(RCX, RCX);
-            self.jcc(CC_LE, sz_done);
-            self.out_byte(b'0');
-            self.dec_reg(RCX);
-            self.jmp(sz_loop);
-            self.code.place(sz_done);
-            self.xor_rr(9, 9);
-            let sd_loop = self.code.label();
-            self.code.place(sd_loop);
-            self.cmp_rr(9, 11);
-            self.jcc(CC_AE, finish);
-            self.lea_rsp(RDX, 32);
-            self.load_byte_indexed(RAX, RDX, 9);
-            self.code.emit(&[0x04, b'0']);
-            self.code.emit(&[0x41, 0x88, 0x00]);
-            self.inc_reg(8);
-            self.inc_reg(9);
-            self.jmp(sd_loop);
-
-            self.code.place(finish);
-            self.out_byte(b'\n');
-            self.mov_rr(RDX, 8);
-            self.lea_rsp(RSI, 64);
-            self.sub_rr(RDX, RSI);
-            self.mov_imm64(RDI, 1);
-            self.call(self.write_all);
-            self.add_imm(RSP, 1024);
-            self.ret();
-
-            // Tail for fixed strings (inf/NaN/zero): rsi/rdx already set.
-            self.code.place(write_str);
-            self.add_imm(RSP, 1024);
-            self.mov_imm64(RDI, 1);
-            self.jmp(self.write_all);
-        }
-    }
-
-    impl<'a> Cx<'a> {
         fn seg(&self, seg: usize) -> &'a Segment {
             &self.plan.segments[seg]
         }
@@ -1404,10 +1256,7 @@ mod x86 {
             self.code.emit(&[0x80, 0xbb]); // cmp byte [rbx+disp32], 0
             self.code.emit(&off.to_le_bytes());
             self.code.emit(&[0x00]);
-            let stub = self.frame_fail(
-                cur,
-                &format!("value %{operand} has not been computed"),
-            );
+            let stub = self.frame_fail(cur, &format!("value %{operand} has not been computed"));
             self.jcc(CC_E, stub);
         }
         fn set_valid(&mut self, seg: usize, pc: usize) {
@@ -1468,13 +1317,15 @@ mod x86 {
             self.rex(true, reg >= 8, index >= 8, base >= 8);
             self.code.emit(&[0x8b]);
             self.modrm(1, reg, RSP);
-            self.code.emit(&[(scale << 6) | ((index & 7) << 3) | (base & 7), disp as u8]);
+            self.code
+                .emit(&[(scale << 6) | ((index & 7) << 3) | (base & 7), disp as u8]);
         }
         fn store_indexed_disp(&mut self, reg: u8, base: u8, index: u8, scale: u8, disp: i8) {
             self.rex(true, reg >= 8, index >= 8, base >= 8);
             self.code.emit(&[0x89]);
             self.modrm(1, reg, RSP);
-            self.code.emit(&[(scale << 6) | ((index & 7) << 3) | (base & 7), disp as u8]);
+            self.code
+                .emit(&[(scale << 6) | ((index & 7) << 3) | (base & 7), disp as u8]);
         }
         fn cmov(&mut self, cc: u8, dst: u8, src: u8) {
             self.rex(true, dst >= 8, false, src >= 8);
@@ -1508,7 +1359,10 @@ mod x86 {
             }
             self.code.place(self.seg_end_labels[seg]);
             if let Some(fi) = self.seg(seg).func {
-                let name = self.prog.function_name(&self.prog.functions[fi]).to_string();
+                let name = self
+                    .prog
+                    .function_name(&self.prog.functions[fi])
+                    .to_string();
                 let stub = self.fail(format!(
                     "pmd runtime error: function {name} ended without a return\n"
                 ));
@@ -1776,12 +1630,7 @@ mod x86 {
                         self.vec_assert_finite(seg, pc);
                     }
                 }
-                Op::PrintF => {
-                    self.check_valid(seg, pc, f.a);
-                    self.movsd_load_off(0, self.seg(seg).slot_off(f.a as usize));
-                    self.call(self.print_f);
-                    self.copy_operand(seg, pc, f.a);
-                }
+                Op::PrintF => self.emit_rt_call(seg, pc),
                 Op::PrintI => {
                     self.load_operand(RAX, seg, pc, f.a);
                     self.call(self.print_i);
@@ -1902,8 +1751,82 @@ mod x86 {
                     }
                     self.store_result(seg, pc, RAX);
                 }
-                _ => unreachable!("build_plan rejected unsupported opcodes"),
+                op if aot_rt_op(op) => self.emit_rt_call(seg, pc),
+                _ => unreachable!("every opcode is inline or runtime"),
             }
+        }
+
+        /// Host-operation frame: fill the runtime context in the
+        /// data page and call the embedded native runtime (pmd_rt).
+        /// Context layout is documented in runtime/pmd_rt.rs; the
+        /// heap cursor syncs through ctx[1] because the runtime
+        /// allocates from the same bump heap (r15 here).
+        fn emit_rt_call(&mut self, seg: usize, pc: usize) {
+            let f = self.prog.frames[pc];
+            let (use_a, use_b, use_c) = rt_operand_fields(f.op);
+            if use_a {
+                self.check_valid(seg, pc, f.a);
+            }
+            if use_b {
+                self.check_valid(seg, pc, f.b);
+            }
+            if use_c {
+                self.check_valid(seg, pc, f.imm);
+            }
+            // rax = ctx (data page); ctx[1] = heap cursor (r15)
+            self.lea_label(RAX, self.data_label);
+            self.store_base_disp(15, RAX, 8);
+            // ctx[3] = opcode byte, ctx[4] = frame index
+            self.mov_imm64(RCX, rt_op_code(f.op));
+            self.store_base_disp(RCX, RAX, 24);
+            self.mov_imm64(RCX, pc as u64);
+            self.store_base_disp(RCX, RAX, 32);
+            // ctx[5] = destination slot address
+            let dst_off = self.seg(seg).slot_off(pc);
+            self.rex(true, false, false, false);
+            self.code.emit(&[0x8d]);
+            self.modrm(2, RCX, RBX);
+            self.code.emit(&dst_off.to_le_bytes()); // lea rcx,[rbx+dst]
+            self.store_base_disp(RCX, RAX, 40);
+            // ctx[6..9] = operand slot addresses (or null)
+            for (field, used, operand) in [(48, use_a, f.a), (56, use_b, f.b), (64, use_c, f.imm)] {
+                if used {
+                    let off = self.seg(seg).slot_off(operand as usize);
+                    self.rex(true, false, false, false);
+                    self.code.emit(&[0x8d]);
+                    self.modrm(2, RCX, RBX);
+                    self.code.emit(&off.to_le_bytes());
+                } else {
+                    self.xor_rr(RCX, RCX);
+                }
+                self.store_base_disp(RCX, RAX, field);
+            }
+            // ctx[9..11] = constant pool pointer/length (const_str /
+            // const_bytes only)
+            if matches!(f.op, Op::ConstStr | Op::ConstBytes) {
+                let bytes = self.prog.strings[f.imm as usize].clone();
+                let label = self.pool.blob(&mut self.code, &bytes);
+                self.lea_label(RCX, label);
+                self.store_base_disp(RCX, RAX, 72);
+                self.mov_imm64(RCX, bytes.len() as u64);
+                self.store_base_disp(RCX, RAX, 80);
+            } else {
+                self.xor_rr(RCX, RCX);
+                self.store_base_disp(RCX, RAX, 72);
+                self.store_base_disp(RCX, RAX, 80);
+            }
+            // pmd_rt(ctx). The runtime is compiled code expecting
+            // SysV stack alignment; segment frames keep rsp at
+            // 8 (mod 16), so adjust around the call. It preserves
+            // rbx/rbp/r12-r15 (callee-saved), which hold all AOT
+            // state; the heap cursor is reloaded from ctx[1].
+            self.mov_rr(RDI, RAX);
+            self.sub_imm(RSP, 8);
+            self.call(self.rt);
+            self.add_imm(RSP, 8);
+            self.lea_label(RAX, self.data_label);
+            self.load_base_disp(15, RAX, 8);
+            self.set_valid(seg, pc);
         }
 
         /// Compare xmm0 (a) with xmm1 (b); result bool in rax.
@@ -1921,7 +1844,7 @@ mod x86 {
                 _ => {
                     self.comisd(0, 1);
                     self.setcc(0, CC_E);
-                    self.setcc(1, 10); // setnp cl
+                    self.setcc(1, 11); // setnp cl (PF=0: not NaN)
                     self.code.emit(&[0x20, 0xc8]); // and al,cl
                 }
             }
@@ -2008,12 +1931,13 @@ mod x86 {
             }
             let len_op = if a_vec { f.a } else { f.b };
             self.alloc_vec_result(seg, pc, len_op, 1);
-            // rax = result; move to r10 because emit_cmp_f returns in rax
+            // rax = result; move to r10 because emit_cmp_f returns in
+            // rax and clobbers rcx, so the a-vector pointer goes in r11
             self.mov_rr(10, RAX);
             self.load_operand_len(9, seg, len_op);
             if a_vec {
                 let off = self.seg(seg).slot_off(f.a as usize);
-                self.load_off(RCX, off);
+                self.load_off(11, off);
             }
             if b_vec {
                 let off = self.seg(seg).slot_off(f.b as usize);
@@ -2026,7 +1950,7 @@ mod x86 {
             self.cmp_rr(8, 9);
             self.jcc(CC_AE, done_l);
             if a_vec {
-                self.movsd_load_indexed(0, RCX, 8);
+                self.movsd_load_indexed(0, 11, 8);
             } else {
                 self.movsd_load_off(0, self.seg(seg).slot_off(f.a as usize));
             }
@@ -2349,7 +2273,6 @@ mod arm {
     const HS: u32 = 2;
     const LO: u32 = 3;
     const MI: u32 = 4;
-    const PL: u32 = 5;
     const VS: u32 = 6;
     const HI: u32 = 8;
     const GE: u32 = 10;
@@ -2361,6 +2284,9 @@ mod arm {
         let mut cx = Cx::new(prog, plan);
         cx.emit_start();
         cx.emit_helpers();
+        if plan.needs_rt {
+            emit_rt_image(&mut cx.code, AotTarget::AArch64, cx.rt);
+        }
         for seg in 0..plan.segments.len() {
             cx.emit_segment(seg);
         }
@@ -2383,8 +2309,9 @@ mod arm {
         fail_msg: u32,
         print_i: u32,
         print_bool: u32,
-        print_f: u32,
         data_label: u32,
+        /// Entry label of the embedded native runtime (pmd_rt).
+        rt: u32,
     }
 
     impl<'a> Cx<'a> {
@@ -2399,8 +2326,8 @@ mod arm {
             let fail_msg = code.label();
             let print_i = code.label();
             let print_bool = code.label();
-            let print_f = code.label();
             let data_label = code.label();
+            let rt = code.label();
             Cx {
                 prog,
                 plan,
@@ -2415,8 +2342,8 @@ mod arm {
                 fail_msg,
                 print_i,
                 print_bool,
-                print_f,
                 data_label,
+                rt,
             }
         }
 
@@ -2479,9 +2406,6 @@ mod arm {
         }
         fn cmp_reg(&mut self, a: u32, b: u32) {
             self.insn(0xeb00_001f | (b << 16) | (a << 5));
-        }
-        fn tst_reg(&mut self, a: u32, b: u32) {
-            self.insn(0xea00_001f | (b << 16) | (a << 5));
         }
         fn neg_reg(&mut self, dst: u32, src: u32) {
             self.insn(0xcb00_03e0 | (src << 16) | dst);
@@ -2623,19 +2547,19 @@ mod arm {
         }
         // FP
         fn fadd(&mut self, dst: u32, a: u32, b: u32) {
-            self.insn(0x1e62_2800 | (b << 16) | (a << 5) | dst);
+            self.insn(0x1e60_2800 | (b << 16) | (a << 5) | dst);
         }
         fn fsub(&mut self, dst: u32, a: u32, b: u32) {
-            self.insn(0x1e62_3800 | (b << 16) | (a << 5) | dst);
+            self.insn(0x1e60_3800 | (b << 16) | (a << 5) | dst);
         }
         fn fmul(&mut self, dst: u32, a: u32, b: u32) {
-            self.insn(0x1e62_0800 | (b << 16) | (a << 5) | dst);
+            self.insn(0x1e60_0800 | (b << 16) | (a << 5) | dst);
         }
         fn fdiv(&mut self, dst: u32, a: u32, b: u32) {
-            self.insn(0x1e62_1800 | (b << 16) | (a << 5) | dst);
+            self.insn(0x1e60_1800 | (b << 16) | (a << 5) | dst);
         }
         fn fcmp(&mut self, a: u32, b: u32) {
-            self.insn(0x1e61_2000 | (b << 16) | (a << 5));
+            self.insn(0x1e60_2000 | (b << 16) | (a << 5));
         }
         fn fcsel(&mut self, dst: u32, a: u32, b: u32, cond: u32) {
             self.insn(0x1e60_0c00 | (b << 16) | (cond << 12) | (a << 5) | dst);
@@ -2643,14 +2567,8 @@ mod arm {
         fn fneg(&mut self, dst: u32, src: u32) {
             self.insn(0x1e61_4000 | (src << 5) | dst);
         }
-        fn frintz(&mut self, dst: u32, src: u32) {
-            self.insn(0x1e65_c000 | (src << 5) | dst);
-        }
         fn fmov_d_x(&mut self, dreg: u32, reg: u32) {
             self.insn(0x9e67_0000 | (reg << 5) | dreg);
-        }
-        fn fmov_x_d(&mut self, reg: u32, dreg: u32) {
-            self.insn(0x9e66_0000 | (dreg << 5) | reg);
         }
         fn scvtf(&mut self, dreg: u32, reg: u32) {
             self.insn(0x9e62_0000 | (reg << 5) | dreg);
@@ -2671,8 +2589,8 @@ mod arm {
             self.mov_imm(21, MAX_STEPS); // step limit
             self.mov_imm(22, 0); // call depth
             self.mov_imm(23, 0); // call count
-            // mmap(NULL, HEAP_SIZE, PROT_READ|PROT_WRITE,
-            //      MAP_PRIVATE|MAP_ANONYMOUS, -1, 0)
+                                 // mmap(NULL, HEAP_SIZE, PROT_READ|PROT_WRITE,
+                                 //      MAP_PRIVATE|MAP_ANONYMOUS, -1, 0)
             self.mov_imm(0, 0);
             self.mov_imm(1, HEAP_SIZE);
             self.mov_imm(2, 3);
@@ -2745,7 +2663,6 @@ mod arm {
 
             self.emit_print_i();
             self.emit_print_bool();
-            self.emit_print_f();
         }
 
         /// print_i(x0 = value): signed decimal + newline to stdout.
@@ -2816,313 +2733,6 @@ mod arm {
                 self.mov_imm(2, msg.len() as u64);
                 self.b(self.fail_msg);
             }
-        }
-    }
-
-    impl<'a> Cx<'a> {
-        fn store_imm_sp(&mut self, off: i32, val: u64) {
-            self.mov_imm(4, val);
-            self.str_off(4, SP, off);
-        }
-        /// Output cursor in x11 (print_f).
-        fn out_byte(&mut self, b: u8) {
-            self.mov_imm(4, b as u64);
-            self.strb_off(4, 11, 0);
-            self.add_imm(11, 11, 1);
-        }
-
-        /// print_f(d0 = value). Same formatting as the x86_64 backend:
-        /// plain decimal, up to 16 significant digits, exact integers.
-        /// Locals: [sp]=bits [sp+8]=sign [sp+16]=exponent
-        ///         [sp+24]=ndigits [sp+32..64]=digits [sp+64..]=output
-        fn emit_print_f(&mut self) {
-            self.code.place(self.print_f);
-            self.str_pre(30, SP, -16);
-            self.sub_imm(SP, SP, 1024);
-            let write_str = self.code.label();
-            let finite = self.code.label();
-            self.fmov_x_d(0, 0);
-            self.str_off(0, SP, 0);
-            self.mov_imm(2, 0x7ff0_0000_0000_0000);
-            self.and_reg(3, 0, 2);
-            self.cmp_reg(3, 2);
-            self.bcond(NE, finite);
-            self.mov_imm(2, 0x000f_ffff_ffff_ffff);
-            self.and_reg(3, 0, 2);
-            let nan = self.code.label();
-            self.cbnz(3, nan);
-            let neg_inf = self.code.label();
-            self.tst_reg(0, 0);
-            self.bcond(MI, neg_inf);
-            let s = self.pool.blob(&mut self.code, b"inf\n");
-            self.adrp_add(1, s);
-            self.mov_imm(2, 4);
-            self.b(write_str);
-            self.code.place(neg_inf);
-            let s = self.pool.blob(&mut self.code, b"-inf\n");
-            self.adrp_add(1, s);
-            self.mov_imm(2, 5);
-            self.b(write_str);
-            self.code.place(nan);
-            let s = self.pool.blob(&mut self.code, b"NaN\n");
-            self.adrp_add(1, s);
-            self.mov_imm(2, 4);
-            self.b(write_str);
-
-            self.code.place(finite);
-            self.mov_imm(3, 0);
-            self.tst_reg(0, 0);
-            let sign_done = self.code.label();
-            self.bcond(PL, sign_done);
-            self.mov_imm(3, 1);
-            self.code.place(sign_done);
-            self.str_off(3, SP, 8);
-            self.mov_imm(2, 0x7fff_ffff_ffff_ffff);
-            self.and_reg(3, 0, 2);
-            self.fmov_d_x(0, 3); // d0 = |x|
-            let nonzero = self.code.label();
-            self.cbnz(3, nonzero);
-            self.ldr_off(3, SP, 8);
-            let neg_zero = self.code.label();
-            self.cbnz(3, neg_zero);
-            let s = self.pool.blob(&mut self.code, b"0\n");
-            self.adrp_add(1, s);
-            self.mov_imm(2, 2);
-            self.b(write_str);
-            self.code.place(neg_zero);
-            let s = self.pool.blob(&mut self.code, b"-0\n");
-            self.adrp_add(1, s);
-            self.mov_imm(2, 3);
-            self.b(write_str);
-
-            self.code.place(nonzero);
-            // Integer fast path: |x| < 2^63 and trunc(|x|) == |x|
-            let not_int = self.code.label();
-            self.f64_const(1, 9223372036854775808.0);
-            self.fcmp(0, 1);
-            self.bcond(HS, not_int); // |x| >= 2^63 (C=1)
-            self.frintz(2, 0);
-            self.fcmp(0, 2);
-            self.bcond(NE, not_int);
-            self.fcvtzs(0, 0);
-            self.ldr_off(3, SP, 8);
-            let pos_int = self.code.label();
-            self.cbz(3, pos_int);
-            self.neg_reg(0, 0);
-            self.code.place(pos_int);
-            self.add_imm(SP, SP, 1024);
-            self.ldr_post(30, SP, 16);
-            self.b(self.print_i);
-
-            self.code.place(not_int);
-            self.store_imm_sp(16, 0); // exponent = 0
-            let big16 = self.code.label();
-            let big10 = self.code.label();
-            let small = self.code.label();
-            let digits = self.code.label();
-            self.code.place(big16);
-            self.f64_const(1, 1e16);
-            self.fcmp(0, 1);
-            self.bcond(LO, big10); // m < 1e16 (C=0)
-            self.fdiv(0, 0, 1);
-            self.ldr_off(0, SP, 16);
-            self.add_imm(0, 0, 16);
-            self.str_off(0, SP, 16);
-            self.b(big16);
-            self.code.place(big10);
-            self.f64_const(1, 10.0);
-            self.fcmp(0, 1);
-            self.bcond(LO, small);
-            self.fdiv(0, 0, 1);
-            self.ldr_off(0, SP, 16);
-            self.add_imm(0, 0, 1);
-            self.str_off(0, SP, 16);
-            self.b(big10);
-            self.code.place(small);
-            self.f64_const(1, 1.0);
-            self.fcmp(0, 1);
-            self.bcond(HS, digits); // m >= 1
-            self.f64_const(1, 1e-15);
-            self.fcmp(0, 1);
-            let small10 = self.code.label();
-            self.bcond(HS, small10);
-            self.f64_const(1, 1e16);
-            self.fmul(0, 0, 1);
-            self.ldr_off(0, SP, 16);
-            self.sub_imm(0, 0, 16);
-            self.str_off(0, SP, 16);
-            self.b(small);
-            self.code.place(small10);
-            self.f64_const(1, 10.0);
-            self.fmul(0, 0, 1);
-            self.ldr_off(0, SP, 16);
-            self.sub_imm(0, 0, 1);
-            self.str_off(0, SP, 16);
-            self.b(small);
-
-            // Generate 18 digits (16 kept + 2 for rounding).
-            self.code.place(digits);
-            self.mov_imm(9, 0);
-            let digit_loop = self.code.label();
-            let round = self.code.label();
-            self.code.place(digit_loop);
-            self.cmp_imm(9, 18);
-            self.bcond(HS, round);
-            self.fcvtzs(0, 0);
-            self.add_imm(16, SP, 32);
-            self.add_reg(16, 16, 9);
-            self.strb_off(0, 16, 0);
-            self.scvtf(1, 0);
-            self.fsub(0, 0, 1);
-            self.f64_const(1, 10.0);
-            self.fmul(0, 0, 1);
-            self.add_imm(9, 9, 1);
-            self.b(digit_loop);
-
-            // Round to 16 significant digits (half-to-even on digit 17).
-            self.code.place(round);
-            let trim = self.code.label();
-            let round_up = self.code.label();
-            self.ldrb_off(0, SP, 48);
-            self.cmp_imm(0, 5);
-            self.bcond(LO, trim);
-            self.bcond(HI, round_up);
-            self.ldrb_off(0, SP, 49);
-            self.cbnz(0, round_up);
-            self.ldrb_off(0, SP, 47);
-            self.mov_imm(2, 1);
-            self.and_reg(0, 0, 2);
-            self.cbz(0, trim);
-            self.code.place(round_up);
-            self.mov_imm(9, 15);
-            let ru_loop = self.code.label();
-            let ru_store = self.code.label();
-            self.code.place(ru_loop);
-            self.add_imm(16, SP, 32);
-            self.add_reg(16, 16, 9);
-            self.ldrb_off(0, 16, 0);
-            self.add_imm(0, 0, 1);
-            self.cmp_imm(0, 10);
-            self.bcond(LO, ru_store);
-            self.strb_off(XZR, 16, 0);
-            self.sub_imm(9, 9, 1);
-            self.cmp_imm(9, 0);
-            self.bcond(GE, ru_loop);
-            self.mov_imm(0, 1);
-            self.strb_off(0, SP, 32); // digits[0] = 1
-            self.ldr_off(0, SP, 16);
-            self.add_imm(0, 0, 1);
-            self.str_off(0, SP, 16);
-            self.b(trim);
-            self.code.place(ru_store);
-            self.strb_off(0, 16, 0);
-
-            // Trim trailing zeros.
-            self.code.place(trim);
-            self.store_imm_sp(24, 16);
-            let trim_loop = self.code.label();
-            let render = self.code.label();
-            self.code.place(trim_loop);
-            self.ldr_off(0, SP, 24);
-            self.cmp_imm(0, 1);
-            self.bcond(LE, render);
-            self.sub_imm(9, 0, 1);
-            self.add_imm(16, SP, 32);
-            self.add_reg(16, 16, 9);
-            self.ldrb_off(0, 16, 0);
-            self.cbnz(0, render);
-            self.ldr_off(0, SP, 24);
-            self.sub_imm(0, 0, 1);
-            self.str_off(0, SP, 24);
-            self.b(trim_loop);
-
-            // Render plain decimal notation.
-            self.code.place(render);
-            self.add_imm(11, SP, 64); // cursor
-            self.ldr_off(0, SP, 8);
-            let no_sign = self.code.label();
-            self.cbz(0, no_sign);
-            self.out_byte(b'-');
-            self.code.place(no_sign);
-            self.ldr_off(10, SP, 16); // exponent
-            self.ldr_off(12, SP, 24); // ndigits (kept in x12 for big path)
-            self.cmp_imm(10, 0);
-            let render_small = self.code.label();
-            let finish = self.code.label();
-            self.bcond(LT, render_small);
-            self.add_imm(13, 10, 1); // x13 = int_digits
-            self.mov_imm(9, 0);
-            let copy_loop = self.code.label();
-            let copy_done = self.code.label();
-            self.code.place(copy_loop);
-            self.cmp_reg(9, 12);
-            self.bcond(HS, copy_done);
-            self.cmp_reg(9, 13);
-            let no_dot = self.code.label();
-            self.bcond(NE, no_dot);
-            self.out_byte(b'.');
-            self.code.place(no_dot);
-            self.add_imm(16, SP, 32);
-            self.add_reg(16, 16, 9);
-            self.ldrb_off(0, 16, 0);
-            self.add_imm(0, 0, b'0' as i64);
-            self.strb_off(0, 11, 0);
-            self.add_imm(11, 11, 1);
-            self.add_imm(9, 9, 1);
-            self.b(copy_loop);
-            self.code.place(copy_done);
-            let zero_loop = self.code.label();
-            self.code.place(zero_loop);
-            self.cmp_reg(12, 13);
-            self.bcond(HS, finish);
-            self.out_byte(b'0');
-            self.add_imm(12, 12, 1);
-            self.b(zero_loop);
-            // exponent < 0: 0.000ddd
-            self.code.place(render_small);
-            self.out_byte(b'0');
-            self.out_byte(b'.');
-            self.mov_imm(13, u64::MAX); // -1
-            self.sub_reg(13, 13, 10); // zeros = -1 - exponent
-            let sz_loop = self.code.label();
-            let sz_done = self.code.label();
-            self.code.place(sz_loop);
-            self.cmp_imm(13, 0);
-            self.bcond(LE, sz_done);
-            self.out_byte(b'0');
-            self.sub_imm(13, 13, 1);
-            self.b(sz_loop);
-            self.code.place(sz_done);
-            self.mov_imm(9, 0);
-            let sd_loop = self.code.label();
-            self.code.place(sd_loop);
-            self.cmp_reg(9, 12);
-            self.bcond(HS, finish);
-            self.add_imm(16, SP, 32);
-            self.add_reg(16, 16, 9);
-            self.ldrb_off(0, 16, 0);
-            self.add_imm(0, 0, b'0' as i64);
-            self.strb_off(0, 11, 0);
-            self.add_imm(11, 11, 1);
-            self.add_imm(9, 9, 1);
-            self.b(sd_loop);
-
-            self.code.place(finish);
-            self.out_byte(b'\n');
-            self.add_imm(1, SP, 64);
-            self.sub_reg(2, 11, 1); // len
-            self.mov_imm(0, 1);
-            self.bl(self.write_all);
-            self.add_imm(SP, SP, 1024);
-            self.ldr_post(30, SP, 16);
-            self.ret();
-
-            // Tail for fixed strings: x1/x2 already set.
-            self.code.place(write_str);
-            self.add_imm(SP, SP, 1024);
-            self.ldr_post(30, SP, 16);
-            self.mov_imm(0, 1);
-            self.b(self.write_all);
         }
     }
 
@@ -3242,7 +2852,7 @@ mod arm {
             self.sub_imm(SP, SP, frame_size);
             self.add_imm(19, SP, 0); // mov x19,sp
             self.str_off(0, 19, 0); // argument list pointer
-            // Zero the validity bytes.
+                                    // Zero the validity bytes.
             let valid_base = 16 + (self.seg(seg).len() * 16) as i64;
             self.add_imm(0, 19, valid_base);
             self.mov_imm(1, self.seg(seg).len() as u64);
@@ -3260,7 +2870,10 @@ mod arm {
             }
             self.code.place(self.seg_end_labels[seg]);
             if let Some(fi) = self.seg(seg).func {
-                let name = self.prog.function_name(&self.prog.functions[fi]).to_string();
+                let name = self
+                    .prog
+                    .function_name(&self.prog.functions[fi])
+                    .to_string();
                 let stub = self.fail(format!(
                     "pmd runtime error: function {name} ended without a return\n"
                 ));
@@ -3535,12 +3148,7 @@ mod arm {
                         self.vec_assert_finite(seg, pc);
                     }
                 }
-                Op::PrintF => {
-                    self.check_valid(seg, pc, f.a);
-                    self.load_d_off(0, self.seg(seg).slot_off(f.a as usize));
-                    self.bl(self.print_f);
-                    self.copy_operand(seg, pc, f.a);
-                }
+                Op::PrintF => self.emit_rt_call(seg, pc),
                 Op::PrintI => {
                     self.load_operand(0, seg, pc, f.a);
                     self.bl(self.print_i);
@@ -3660,8 +3268,72 @@ mod arm {
                     }
                     self.store_result(seg, pc, 0);
                 }
-                _ => unreachable!("build_plan rejected unsupported opcodes"),
+                op if aot_rt_op(op) => self.emit_rt_call(seg, pc),
+                _ => unreachable!("every opcode is inline or runtime"),
             }
+        }
+
+        /// Host-operation frame: fill the runtime context in the
+        /// data page and call the embedded native runtime (pmd_rt).
+        /// Context layout is documented in runtime/pmd_rt.rs; the
+        /// heap cursor/end sync through ctx[1]/ctx[0] because the
+        /// runtime allocates from the same bump heap (x24/x25 here).
+        /// The runtime is AAPCS64 compiled code: it preserves
+        /// x19-x28, which hold all AOT state, and segment frames
+        /// keep sp 16-byte aligned as it expects.
+        fn emit_rt_call(&mut self, seg: usize, pc: usize) {
+            let f = self.prog.frames[pc];
+            let (use_a, use_b, use_c) = rt_operand_fields(f.op);
+            if use_a {
+                self.check_valid(seg, pc, f.a);
+            }
+            if use_b {
+                self.check_valid(seg, pc, f.b);
+            }
+            if use_c {
+                self.check_valid(seg, pc, f.imm);
+            }
+            // x9 = ctx (data page); ctx[0] = heap end, ctx[1] = cursor
+            self.adrp_add(9, self.data_label);
+            self.str_off(25, 9, 0);
+            self.str_off(24, 9, 8);
+            // ctx[3] = opcode byte, ctx[4] = frame index
+            self.mov_imm(10, rt_op_code(f.op));
+            self.str_off(10, 9, 24);
+            self.mov_imm(10, pc as u64);
+            self.str_off(10, 9, 32);
+            // ctx[5] = destination slot address
+            self.add_imm(10, 19, self.seg(seg).slot_off(pc) as i64);
+            self.str_off(10, 9, 40);
+            // ctx[6..9] = operand slot addresses (or null)
+            for (field, used, operand) in [(48, use_a, f.a), (56, use_b, f.b), (64, use_c, f.imm)] {
+                if used {
+                    self.add_imm(10, 19, self.seg(seg).slot_off(operand as usize) as i64);
+                } else {
+                    self.mov_imm(10, 0);
+                }
+                self.str_off(10, 9, field);
+            }
+            // ctx[9..11] = constant pool pointer/length (const_str /
+            // const_bytes only)
+            if matches!(f.op, Op::ConstStr | Op::ConstBytes) {
+                let bytes = self.prog.strings[f.imm as usize].clone();
+                let label = self.pool.blob(&mut self.code, &bytes);
+                self.adrp_add(10, label);
+                self.str_off(10, 9, 72);
+                self.mov_imm(10, bytes.len() as u64);
+                self.str_off(10, 9, 80);
+            } else {
+                self.mov_imm(10, 0);
+                self.str_off(10, 9, 72);
+                self.str_off(10, 9, 80);
+            }
+            // pmd_rt(ctx); reload the heap cursor afterwards.
+            self.mov_reg(0, 9);
+            self.bl(self.rt);
+            self.adrp_add(9, self.data_label);
+            self.ldr_off(24, 9, 8);
+            self.set_valid(seg, pc);
         }
     }
 

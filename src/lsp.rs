@@ -28,12 +28,7 @@ use crate::formatter::format_source;
 use crate::{assemble, parse_json, stringify_json, JsonValue};
 
 fn obj(pairs: Vec<(&str, JsonValue)>) -> JsonValue {
-    JsonValue::Obj(
-        pairs
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect(),
-    )
+    JsonValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
 fn text(s: impl Into<String>) -> JsonValue {
@@ -72,10 +67,7 @@ pub fn diagnostics_for(source: &str) -> Vec<JsonValue> {
                         ),
                         (
                             "end",
-                            obj(vec![
-                                ("line", num(line)),
-                                ("character", num(line_len)),
-                            ]),
+                            obj(vec![("line", num(line)), ("character", num(line_len))]),
                         ),
                     ]),
                 ),
@@ -95,10 +87,7 @@ fn publish_diagnostics(uri: &str, source: &str) -> JsonValue {
             "params",
             obj(vec![
                 ("uri", text(uri)),
-                (
-                    "diagnostics",
-                    JsonValue::Arr(diagnostics_for(source)),
-                ),
+                ("diagnostics", JsonValue::Arr(diagnostics_for(source))),
             ]),
         ),
     ])
@@ -153,10 +142,7 @@ impl LspServer {
                                 obj(vec![
                                     // 1 = Full sync.
                                     ("textDocumentSync", num(1)),
-                                    (
-                                        "documentFormattingProvider",
-                                        JsonValue::Bool(true),
-                                    ),
+                                    ("documentFormattingProvider", JsonValue::Bool(true)),
                                 ]),
                             ),
                             (
@@ -183,11 +169,11 @@ impl LspServer {
             }
             "textDocument/didOpen" => {
                 if let Some(doc) = params.get("textDocument") {
-                    if let (Some(uri), Some(source)) =
-                        (doc.get("uri").and_then(|v| v.as_str()), doc.get("text").and_then(|v| v.as_str()))
-                    {
-                        self.documents
-                            .insert(uri.to_string(), source.to_string());
+                    if let (Some(uri), Some(source)) = (
+                        doc.get("uri").and_then(|v| v.as_str()),
+                        doc.get("text").and_then(|v| v.as_str()),
+                    ) {
+                        self.documents.insert(uri.to_string(), source.to_string());
                         out.push(publish_diagnostics(uri, source));
                     }
                 }
@@ -245,10 +231,8 @@ impl LspServer {
                             Ok(formatted) if formatted != *source => {
                                 let lines: Vec<&str> = source.lines().collect();
                                 let last_line = lines.len().saturating_sub(1);
-                                let last_char = lines
-                                    .last()
-                                    .map(|l| l.chars().count())
-                                    .unwrap_or(0);
+                                let last_char =
+                                    lines.last().map(|l| l.chars().count()).unwrap_or(0);
                                 // A trailing newline means the document
                                 // ends at the start of a new line.
                                 let (end_line, end_char) = if source.ends_with('\n') {
@@ -262,10 +246,7 @@ impl LspServer {
                                         obj(vec![
                                             (
                                                 "start",
-                                                obj(vec![
-                                                    ("line", num(0)),
-                                                    ("character", num(0)),
-                                                ]),
+                                                obj(vec![("line", num(0)), ("character", num(0))]),
                                             ),
                                             (
                                                 "end",
@@ -295,10 +276,7 @@ impl LspServer {
                             "error",
                             obj(vec![
                                 ("code", JsonValue::Num(-32601.0)),
-                                (
-                                    "message",
-                                    text(format!("method not found: {method}")),
-                                ),
+                                ("message", text(format!("method not found: {method}"))),
                             ]),
                         ),
                     ]));
@@ -338,8 +316,7 @@ fn read_message<R: BufRead>(reader: &mut R) -> Result<Option<JsonValue>, String>
     reader
         .read_exact(&mut buf)
         .map_err(|e| format!("lsp: cannot read message body: {e}"))?;
-    let text =
-        String::from_utf8(buf).map_err(|_| "lsp: message is not valid UTF-8".to_string())?;
+    let text = String::from_utf8(buf).map_err(|_| "lsp: message is not valid UTF-8".to_string())?;
     Ok(Some(parse_json(&text).map_err(|e| {
         format!("lsp: message is not valid JSON: {e}")
     })?))

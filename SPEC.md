@@ -1,4 +1,4 @@
-# Pmd Clean-Room Specification — Phase 5
+# Pmd Clean-Room Specification — Phase 6
 
 This is an original design created for the Pmd clean-room rewrite.
 The binary layout, opcode numbering, assembler syntax, and implementation
@@ -249,7 +249,7 @@ per function/main. String literals support `\n \r \t \\ \" \0 \xNN
 line imports a local-path dependency (§12); it is expanded before
 assembly and is not part of the binary format.
 
-## 9. AOT native compilation (Phase 3)
+## 9. AOT native compilation (Phase 3 core, Phase 6 full coverage)
 
 `pmd build` gains a target flag; the default stays `.pd` bytecode:
 
@@ -263,58 +263,127 @@ pmd build examples/hello.pds --target aarch64 -o hello_arm
 
 Input may be `.pds` source or a compiled `.pd` file. Native output is a
 static ELF64 Linux executable emitted directly by the compiler: no
-dynamic linker, no libc, only the `write` / `mmap` / `exit` syscalls.
-It has two `PT_LOAD` segments (R+X code, R+W data) and no `PT_INTERP`.
-Aliases `amd64` / `arm64` are accepted for the target names. Without
-`-o`, the native output name is the input file stem.
+dynamic linker, no libc, only Linux syscalls (`write`, `mmap`, `exit`
+from generated code; the embedded runtime also uses `read`, `close`,
+`openat`, `newfstatat`, `clock_gettime`). It has two `PT_LOAD`
+segments (R+X code, R+W data) and no `PT_INTERP`. Aliases `amd64` /
+`arm64` are accepted for the target names. Without `-o`, the native
+output name is the input file stem.
 
-### Supported subset (48 of 98 opcodes)
+### Full coverage (98 of 98 opcodes, both targets)
 
-Constants (`const_f64`, `const_i64`, `const_bool`), `load_arena`,
-functions (`param`, `arg`, `arg_push`, `call`, `return`), f64/i64
-arithmetic (`add/sub/mul/div_f`, `neg_f`, checked `add/sub/mul/div_i`),
-comparisons (`cmp_gt/lt/eq_f`, `cmp_gt/lt/eq_i`), `select`,
-`select_zero`, `reduce_sum`, `reduce_count`, `assert_finite`,
-`print_f`, `print_i`, `print_bool`, `jump_if_false`, counted loops
-(`loop_start`, `loop_end`, `loop_index`), bounded arrays
-(`array_i64/f64_new`, `array_len`, `array_i64/f64_get`,
-`array_i64/f64_set`, copy-on-write), and conversions/logic
-(`i64_to_f64`, `f64_to_i64`, `not_bool`, `and_bool`, `or_bool`).
-Scalar, `vec<f64>`, `vec<bool>`, `arr_i64`, and `arr_f64` lanes are
-supported, including scalar broadcast in vector arithmetic.
+Phase 6 completes the compiler: every opcode compiles on both
+x86_64 and AArch64, in every lane, including function signatures
+with `str`/`bytes`/`json` parameters and returns. Two code paths:
 
-Everything else — strings/bytes, `print_str`, JSON, the Phase 4
-routing helpers, HTTP serving, and the file/time/random stdlib, plus
-any function signature using those lanes — is rejected at compile time with an error naming the frame
-and opcode. AOT never silently emits a wrong binary; such programs
-still run with the interpreter (`pmd run`).
+- **Inline code generation (48 opcodes)**: constants
+  (`const_f64`, `const_i64`, `const_bool`), `load_arena`, functions
+  (`param`, `arg`, `arg_push`, `call`, `return`), f64/i64 arithmetic
+  (`add/sub/mul/div_f`, `neg_f`, checked `add/sub/mul/div_i`),
+  comparisons (`cmp_gt/lt/eq_f`, `cmp_gt/lt/eq_i`), `select`,
+  `select_zero`, `reduce_sum`, `reduce_count`, `assert_finite`,
+  `print_i`, `print_bool`, `jump_if_false`, counted loops
+  (`loop_start`, `loop_end`, `loop_index`), bounded arrays
+  (`array_i64/f64_new`, `array_len`, `array_i64/f64_get`,
+  `array_i64/f64_set`, copy-on-write), and conversions/logic
+  (`i64_to_f64`, `f64_to_i64`, `not_bool`, `and_bool`, `or_bool`).
+  Scalar, `vec<f64>`, `vec<bool>`, `arr_i64`, and `arr_f64` lanes,
+  including scalar broadcast in vector arithmetic. `select` copies
+  the full 16-byte slot, so it also selects `str`/`bytes`/`json`
+  values.
+- **Embedded native runtime (50 opcodes)**: `const_str`,
+  `const_bytes`, all string/bytes operations (`str_len`,
+  `bytes_len`, `str_concat`, `bytes_concat`, `str_eq`, `str_cmp`,
+  `bytes_eq`, `str_to_bytes`, `bytes_to_str`, `i64_to_str`,
+  `f64_to_str`, `str_to_i64`, `str_to_f64`, `print_str`,
+  `str_slice`, `bytes_slice`, `bytes_get`, `str_contains`), all JSON
+  operations (`json_parse`, `json_stringify`, `json_type`,
+  `json_get`, `json_at`, `json_len`, `json_as_i64`, `json_as_f64`,
+  `json_as_str`, `json_as_bool`, `json_null`, `json_from_i64`,
+  `json_from_f64`, `json_from_str`, `json_from_bool`, `json_push`,
+  `json_set`, `json_valid`), the stdlib (`time_now_ms`,
+  `random_seed`, `random_next_i64`, `random_range`, `random_f64`,
+  `file_read_str`, `file_write_str`, `file_append_str`,
+  `file_exists`), and the Phase 4 routing helpers
+  (`str_starts_with`, `str_ends_with`, `str_index_of`). `print_f`
+  also goes through the runtime (internal code, not a language
+  opcode) for exact f64 formatting.
+
+The runtime is a native library in the usual compiler sense
+(like libgcc/compiler-rt): source in `runtime/pmd_rt.rs`
+(`no_std`, no writable static state, direct syscalls), compiled
+position-independent for each target by `runtime/build_runtime.py`
+and embedded from `src/rt_x86_64.bin` / `src/rt_aarch64.bin` only
+when a program uses a host-operation opcode or `print_f` (~88 KiB;
+pure numeric binaries without `print_f` stay a few KiB and embed
+nothing). The build script verifies the only dynamic relocations
+are RELATIVE ones; the AOT compiler applies them for the load
+address it chooses, page-aligning the image (AArch64 ADRP pairs
+require it). The runtime implements primitive operations; it does
+not interpret Pmd frames. Generated code fills a context block in
+the data page (heap cursor/end, RNG state, opcode, frame index,
+destination/operand slot addresses, constant-pool pointer) and
+calls the runtime entry point; capabilities were already checked by
+the verifier at compile time.
+
+JSON values in native code are immutable 32-byte heap nodes
+(tag + payload; arrays/objects hold pointer/entry arrays);
+`json_push`/`json_set` copy the container, matching the
+interpreter's copy-on-write semantics. Strings/bytes are
+pointer+length slots; `const_str`/`const_bytes` point into the
+constant pool in the code segment, slices point into their input.
 
 ### Native runtime semantics
 
-Semantics match the interpreter for the supported subset: each SSA
-frame has a 16-byte slot plus a validity byte, so reading a value
-skipped by a jump is a deterministic runtime error; call depth, call
-budget, and the 100M step limit are enforced; checked i64 arithmetic,
-division by zero, array bounds, vector length mismatch, loop-count
-range, `f64_to_i64` range, and `assert_finite` all fail with a
-message on stderr and exit code 1. Heap values (vectors, arrays,
-argument lists) come from a bump allocator over a 1 GiB anonymous
-`mmap` and are never freed, so very allocation-heavy programs can
-exhaust it where the interpreter would not. Frame slots live on the
-native stack.
+Semantics match the interpreter for all 98 opcodes: each SSA frame
+has a 16-byte slot plus a validity byte, so reading a value skipped
+by a jump is a deterministic runtime error; call depth, call budget,
+and the 100M step limit are enforced; checked i64 arithmetic,
+division by zero, array/bytes/JSON bounds, vector length mismatch,
+loop-count range, `f64_to_i64` range, `assert_finite`, string slice
+char boundaries, JSON parse errors (same messages and byte
+positions), file errors, and size limits all fail with a message on
+stderr and exit code 1. Seeded random is bit-identical to the
+interpreter (SplitMix64, default seed 0). Heap values (vectors,
+arrays, argument lists, strings, JSON nodes) come from a bump
+allocator over a 1 GiB anonymous `mmap` and are never freed, so very
+allocation-heavy programs can exhaust it where the interpreter would
+not. Frame slots live on the native stack.
 
-`print_f` prints plain decimal notation (no exponent, like the
-interpreter) with up to 16 significant digits; integer-valued results
-in i64 range, `inf`, `-inf`, `NaN`, and `-0` print exactly. For some
-values the last printed digit can differ from the interpreter's
-shortest-round-trip formatting.
+`print_f`, `f64_to_str`, and JSON number formatting use exact
+shortest-round-trip f64 formatting (plain decimal, no exponent),
+matching the interpreter digit for digit.
 
-The x86_64 backend is verified by executing the generated binaries
-and comparing output with the interpreter in the test suite. The
-AArch64 backend emits the same subset with the same runtime model;
-its ELF structure is validated in tests and its instruction stream
-was checked with a disassembler during development, but it has not
-yet been executed on ARM hardware or an emulator in this environment.
+Verification: `tests/phase6.rs` runs group programs that
+collectively exercise all 98 opcodes (asserted against `Op::ALL`)
+plus every example, compiled for both targets, executed natively —
+x86_64 directly, AArch64 under qemu-aarch64 when available
+(`PMD_QEMU_AARCH64` overrides the binary) — with stdout compared
+byte-for-byte against the interpreter, and runtime-error cases
+compared by exit code and message. AArch64 binaries have not yet
+run on physical ARM hardware in this environment. Phase 6 also
+fixed three pre-existing backend bugs found by executing AArch64
+code for the first time and by the new coverage programs: AArch64
+FP arithmetic/comparison encodings had a baked-in register field,
+x86_64 `cmp_eq_f` tested parity backwards (always wrong), and
+x86_64 vector `cmp_eq_f` clobbered its input pointer.
+
+### Measured performance (2026-12-12)
+
+Best of 5 runs including process start, release build, AMD EPYC
+9D25 (4 vCPU) in this environment; `benchmarks/bench.py`
+reproduces it. Outputs verified identical.
+
+| program | interpreter | AOT native (x86_64) | speedup |
+| --- | ---: | ---: | ---: |
+| vector (arena 1M, 10 passes) | 150.0 ms | 208.6 ms | 0.7x |
+| fib(27) recursion | 385.1 ms | 56.0 ms | 6.9x |
+| JSON parse/get/stringify x200k | 501.7 ms | 281.3 ms | 1.8x |
+| string concat/slice x200k | 105.9 ms | 12.1 ms | 8.8x |
+
+Vector dataflow is currently slower native: element loops are
+scalar (no SIMD codegen yet) while the Rust interpreter
+autovectorizes. Everything else measured is faster native.
 
 ## 10. HTTP server and Pmd Web (Phase 4)
 
@@ -400,8 +469,9 @@ Not in this phase: TLS, keep-alive, HTTP/2, WebSockets, chunked
 request or response bodies, range requests, compression, directory
 listings, binary request/response bodies for the handler, custom
 response headers from the handler, and AOT-compiled web serving —
-**the web server runs on the interpreter/host runtime**; AOT still
-rejects string/JSON/HTTP programs with a clear error.
+**the web server runs on the interpreter/host runtime** (handler
+programs themselves compile natively since Phase 6, like any other
+program; socket serving is host code, not Pmd frames).
 
 ### CLI and project layout
 
@@ -585,30 +655,37 @@ it has not been deployed to real AWS in this environment.
 
 ## 15. Overall status and roadmap
 
-Phase 5 completes the planned ecosystem: language core (format v1.1,
+Phase 6 completes the native compiler: language core (format v1.1,
 98 opcodes, verifier, assembler, interpreter), functions/recursion,
 strings/bytes/arrays, JSON/time/random/file stdlib, AOT native
-codegen for the numeric core subset on x86_64/AArch64, Pmd Web
-(HTTP/1.1, handler routing in Pmd), MCP server, local-path package
-manager with checksum lockfile, formatter + minimal LSP, and a Lambda
-custom runtime. Toolchain version 0.5.0; no external dependencies.
+codegen for **all 98 opcodes on x86_64 and AArch64** (48 inline +
+50 via an embedded native runtime), Pmd Web (HTTP/1.1, handler
+routing in Pmd), MCP server, local-path package manager with
+checksum lockfile, formatter + minimal LSP, and a Lambda custom
+runtime. Toolchain version 0.6.0; no external dependencies (the
+embedded runtime blobs are built from `runtime/pmd_rt.rs` with
+rustc and committed; building Pmd itself needs only cargo).
 
-Honest limits, unchanged or new: AOT covers 48 of 98 opcodes
-(strings/bytes/JSON/file/time/random/HTTP/MCP/packages/Lambda run on
-the interpreter/host runtime and fail AOT compilation with a clear
-error); the AArch64 backend is ELF-validated in tests but not yet
-executed on ARM hardware here; HTTP has no TLS/keep-alive/HTTP/2/
-chunked bodies and the handler cannot set custom response headers;
-packages are local-path only with exact version pins and one shared
-function namespace; MCP is stdio-only with tools (no
-resources/prompts); LSP is diagnostics + formatting only; Lambda is
-JSON-text, 6 MiB, mock-verified only. There is still no FFI, no
-closures/globals, no mutable aliasing (arrays/JSON are
-copy-on-write), and file access is capability-gated but not
-sandboxed to a directory. Pmd is a working language + toolchain core
-to build on, not yet a full replacement for a mature toolchain.
+Honest limits, unchanged or new: AOT vector codegen is scalar (no
+SIMD; measured slower than the interpreter on vector dataflow) and
+the AOT heap is a never-freeing 1 GiB bump allocator; AArch64 is
+verified under qemu-aarch64, not yet on physical ARM hardware here;
+web serving, MCP, packages, and Lambda run on the
+interpreter/host runtime (their Pmd programs compile natively, the
+host loops are not AOT-compiled); HTTP has no
+TLS/keep-alive/HTTP/2/chunked bodies and the handler cannot set
+custom response headers; packages are local-path only with exact
+version pins and one shared function namespace; MCP is stdio-only
+with tools (no resources/prompts); LSP is diagnostics + formatting
+only; Lambda is JSON-text, 6 MiB, mock-verified only. There is
+still no FFI, no closures/globals, no mutable aliasing
+(arrays/JSON are copy-on-write), and file access is
+capability-gated but not sandboxed to a directory. Pmd is a working
+language + toolchain core to build on, not yet a full replacement
+for a mature toolchain.
 
-Roadmap beyond Phase 5: AOT coverage for strings/JSON, a package
-registry with version ranges, LSP completion/hover/definition, MCP
-resources/prompts and HTTP transport, Lambda streaming/binary
-payloads and real-AWS verification, HTTP TLS/keep-alive.
+Roadmap beyond Phase 6: SIMD vector codegen and a freeing allocator
+for AOT, AOT-compiled web serving, a package registry with version
+ranges, LSP completion/hover/definition, MCP resources/prompts and
+HTTP transport, Lambda streaming/binary payloads and real-AWS
+verification, HTTP TLS/keep-alive.
