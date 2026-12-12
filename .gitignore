@@ -1,3 +1,4 @@
 /target
 *.pd
 .pmd/
+/dist/

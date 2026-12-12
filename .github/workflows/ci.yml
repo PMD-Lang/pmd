@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+# One Linux job on purpose: fmt/clippy/test must be green locally
+# before push; extra platforms multiply failure mail without adding
+# signal for a std-only crate. AArch64 codegen is compile-checked
+# here (target added below) and executed under qemu in tests when a
+# qemu binary is present on the runner.
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: aarch64-unknown-linux-musl
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Clippy (all targets, warnings are errors)
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Test
+        run: cargo test
+      - name: AArch64 toolchain build check
+        run: cargo build --release --target aarch64-unknown-linux-musl
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld

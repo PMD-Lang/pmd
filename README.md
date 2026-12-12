@@ -1,4 +1,8 @@
-# Pmd — Clean-Room Core (Phase 8)
+# Pmd — Clean-Room Core (Phase 9, v0.9.0)
+
+![Pmd](assets/pmd-mark.svg)
+
+[en](README.md) · [vi](README.vi.md) · [zh](README.zh.md) · [ja](README.ja.md) · [ko](README.ko.md) · [ru](README.ru.md) · [de](README.de.md) · [fr](README.fr.md) · [es](README.es.md) · [pt](README.pt.md) · [it](README.it.md) · [nl](README.nl.md) — summaries in `docs/i18n/` (machine-translated except en/vi, no native review yet)
 
 A fixed-frame binary programming language for AI agents, designed and
 implemented from scratch.
@@ -66,7 +70,7 @@ from the local registry), `registry/` (a Phase 8 registry directory:
 `index.toml` + published payloads), and `lambda/` (bootstrap +
 handler for the AWS Lambda custom runtime).
 
-## Status — Phase 8
+## Status — Phase 9 (v0.9.0)
 
 Working today: original `.pd` binary format v1.2 (v1.0/v1.1 files
 still decode and run), 112 opcodes, verifier, assembler, interpreter,
@@ -107,15 +111,28 @@ vector dataflow, and CLI (`new`, `check`, `build`, `run`, `inspect`,
 
   | program | interpreter | AOT native | speedup |
   | --- | ---: | ---: | ---: |
-  | vector (arena 1M, 10 passes) | 150.0 ms | 208.6 ms | 0.7x |
-  | fib(27) recursion | 385.1 ms | 56.0 ms | 6.9x |
-  | JSON parse/get/stringify x200k | 501.7 ms | 281.3 ms | 1.8x |
-  | string concat/slice x200k | 105.9 ms | 12.1 ms | 8.8x |
+  | vector (arena 1M, 10 passes) | 146.5 ms | 46.4 ms | 3.2x |
+  | fib(27) recursion | 435.6 ms | 15.0 ms | 29.0x |
+  | JSON parse/get/stringify x200k | 501.6 ms | 180.4 ms | 2.8x |
+  | string concat/slice x200k | 105.1 ms | 9.8 ms | 10.7x |
 
-  Honest read: scalar/recursion/string code is several times
-  faster native; JSON is modestly faster; vector dataflow is
-  currently *slower* native (scalar element loops, no SIMD yet,
-  where the Rust interpreter autovectorizes).
+  Phase 9 fixed the vector gap two ways: **SIMD vector codegen**
+  (SSE2 2-wide f64 on x86_64 — baseline, no CPUID dispatch needed;
+  NEON 2-wide on AArch64) for vector binops, comparisons, select /
+  select_zero, neg, `assert_finite`, `reduce_sum`, and wide
+  `reduce_count` (psadbw / uaddlp), each with a scalar tail; and a
+  **huge-page heap** (`madvise(MADV_HUGEPAGE)` on the 1 GiB bump
+  heap, best-effort) — the old native slowdown was mostly virgin
+  page faults on every allocation, not the element loops, which is
+  why every benchmark improved. Across repeated runs native vector time varied 46-87 ms
+  (huge-page allocation variance), always faster than the
+  interpreter. Caveats: on kernels with THP fully
+  disabled the page-fault cost returns; packed `reduce_sum`
+  reassociates the sum, so last bits can differ from the
+  interpreter for non-exact inputs (exact for integer-valued data).
+  AArch64 NEON encodings were verified by disassembly
+  (llvm-objdump) in this environment, where qemu-aarch64 was not
+  available; tests execute them under qemu when present.
 - **Pmd Web**: `pmd new --web` scaffolds a project, `pmd serve` /
   `pmd dev` runs an HTTP/1.1 server (std-only, thread-per-connection,
   127.0.0.1:8080 by default) whose routing and handler logic are a
@@ -182,7 +199,7 @@ Not yet: generic closure/result signatures (closures are
 `fn(i64) -> i64`, result is `result_i64` only), FFI floats/structs/
 callbacks, AOT-compiled web *serving* (handler programs compile
 natively like any program, but `pmd serve`, MCP, packages, and
-Lambda run on the interpreter/host runtime), SIMD vector codegen,
+Lambda run on the interpreter/host runtime),
 built-in TLS (reverse-proxy samples provided), HTTP/2/WebSockets,
 binary handler bodies, package version ranges or a hosted registry
 service (registries are directories; exact pins only, one shared
@@ -192,21 +209,33 @@ restart or reverse execution), Lambda binary/streaming payloads. AArch64 binarie
 executed under qemu-aarch64 in tests when available (FFI ones also
 need an AArch64 dynamic linker); they have not yet run on physical
 ARM hardware in this environment. File access is capability-gated
-but not sandboxed to a directory. See `SPEC.md`. Phase 8 is a
-complete language + toolchain core to build on, not yet a full
-replacement for a mature toolchain.
+but not sandboxed to a directory. See `SPEC.md`. Phase 9 (v0.9.0 — not 1.0.0 yet: no built-in TLS,
+no generic closure/result signatures, no hosted registry, AArch64
+not yet run on physical hardware in this environment) is a complete
+language + toolchain core to build on, not yet a full replacement
+for a mature toolchain.
+
+- **Release packaging (Phase 9)**: `scripts/package-release.sh`
+  builds `dist/pmd-<version>-linux-x86_64.tar.gz`,
+  `dist/pmd-<version>-linux-aarch64.tar.gz` (musl, static),
+  `dist/pmd_<version>_amd64.deb`, and `dist/SHA256SUMS`;
+  `./install.sh` installs from an unpacked tarball, a local tarball
+  (`PMD_TARBALL=...`), or GitHub Releases (`PMD_DOWNLOAD=1`,
+  PMD-Lang/pmd). CI (`.github/workflows/ci.yml`) runs
+  `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+  and `cargo test` on Ubuntu, plus an AArch64 build check.
 
 ## Roadmap
 
-Beyond Phase 8: generic closure/result signatures, SIMD vector
-codegen and a freeing allocator for AOT, package version ranges and
-a hosted registry, LSP rename/references, MCP HTTP transport,
-Lambda streaming/binary payloads and real-AWS verification,
-HTTP/2 and WebSockets.
+Beyond Phase 9: generic closure/result signatures, a freeing
+allocator for AOT, AVX2 dispatch where available, package version
+ranges and a hosted registry, LSP rename/references, MCP HTTP
+transport, Lambda streaming/binary payloads and real-AWS
+verification, HTTP/2 and WebSockets, built-in TLS.
 
 ---
 
-# Pmd — Lõi Clean-Room (Giai đoạn 8)
+# Pmd — Lõi Clean-Room (Giai đoạn 9, v0.9.0)
 
 Ngôn ngữ lập trình nhị phân frame cố định cho AI agent, được thiết kế và
 viết mới hoàn toàn từ đầu.
@@ -271,7 +300,7 @@ registry local), `registry/` (thư mục registry giai đoạn 8:
 `index.toml` + payload đã publish), và `lambda/` (bootstrap +
 handler cho AWS Lambda custom runtime).
 
-## Trạng thái — Giai đoạn 8
+## Trạng thái — Giai đoạn 9 (v0.9.0)
 
 Đã chạy được: format nhị phân `.pd` v1.2 tự thiết kế (file v1.0/v1.1
 vẫn đọc và chạy được), 112 opcode, verifier, assembler, interpreter,
@@ -305,10 +334,16 @@ vector, và CLI đầy đủ lệnh cơ bản (decompile ra mã assemble lại �
   Số đo ngày 12/12/2026 trên máy này (AMD EPYC 9D25, 4 vCPU, bản
   release, tốt nhất trong 5 lần chạy gồm khởi động process;
   `benchmarks/bench.py`): vector arena 1M x10 vòng — interpreter
-  150,0 ms, native 208,6 ms (0,7x, native chậm hơn vì vòng lặp scalar
-  chưa có SIMD); fib(27) đệ quy — 385,1 ms so với 56,0 ms (6,9x);
-  JSON parse/get/stringify x200k — 501,7 ms so với 281,3 ms (1,8x);
-  chuỗi concat/slice x200k — 105,9 ms so với 12,1 ms (8,8x).
+  146,5 ms, native 46,4 ms (3,2x); fib(27) đệ quy — 435,6 ms so với
+  15,0 ms (29,0x); JSON parse/get/stringify x200k — 501,6 ms so với
+  180,4 ms (2,8x); chuỗi concat/slice x200k — 105,1 ms so với 9,8 ms
+  (10,7x). Giai đoạn 9 sửa điểm yếu vector bằng codegen SIMD (SSE2
+  x86_64, NEON AArch64) và heap huge-page (`MADV_HUGEPAGE`, best
+  effort — kernel tắt THP hoàn toàn thì chi phí page fault quay
+  lại); `reduce_sum` đóng gói có tái kết hợp tổng nên bit cuối có
+  thể khác interpreter với dữ liệu không nguyên. Encoding NEON đã
+  kiểm chứng bằng disassembly trong môi trường này (không có
+  qemu-aarch64); test sẽ chạy dưới qemu khi có sẵn.
 - **Pmd Web**: `pmd new --web` tạo project mẫu, `pmd serve` / `pmd dev`
   chạy HTTP server HTTP/1.1 (chỉ dùng std, thread-per-connection, mặc
   định 127.0.0.1:8080) với routing và handler là hàm
@@ -376,7 +411,7 @@ Chưa có: chữ ký closure/result tổng quát (closure là
 `fn(i64) -> i64`, result chỉ có `result_i64`), FFI float/struct/
 callback, phục vụ web bằng bản AOT (chương trình handler vẫn biên dịch
 native như mọi chương trình, nhưng `pmd serve`, MCP, package và Lambda
-chạy bằng interpreter/host runtime), codegen vector SIMD, TLS tích
+chạy bằng interpreter/host runtime), TLS tích
 hợp (có mẫu reverse proxy), HTTP/2/WebSocket, body nhị phân cho
 handler, version range cho package hay dịch vụ registry hosted
 (registry là thư mục; chỉ pin chính xác, dùng chung một namespace
@@ -386,13 +421,20 @@ ngược), payload nhị phân/streaming cho Lambda. Binary AArch64 chạy dư�
 test khi có sẵn (bản FFI còn cần dynamic linker AArch64); chưa chạy
 trên phần cứng ARM vật lý trong môi trường này. Truy cập file được
 kiểm soát bằng capability nhưng chưa sandbox theo thư mục. Xem
-`SPEC.md`. Giai đoạn 8 là lõi ngôn ngữ + toolchain hoàn chỉnh để phát
-triển tiếp, chưa thay thế hoàn toàn một toolchain trưởng thành.
+`SPEC.md`. Giai đoạn 9 (v0.9.0 — chưa phải 1.0.0: chưa TLS tích hợp,
+chưa chữ ký closure/result tổng quát, chưa registry hosted, AArch64
+chưa chạy trên phần cứng thật trong môi trường này) là lõi ngôn ngữ
++ toolchain hoàn chỉnh để phát triển tiếp, chưa thay thế hoàn toàn
+một toolchain trưởng thành. Đóng gói phát hành:
+`scripts/package-release.sh` tạo tarball linux-x86_64/aarch64 (musl
+tĩnh), gói .deb amd64 và SHA256SUMS trong `dist/`; `./install.sh`
+cài từ tarball local hoặc GitHub Releases (PMD-Lang/pmd); CI chạy
+fmt/clippy/test trên Ubuntu.
 
 ## Lộ trình
 
-Sau giai đoạn 8: chữ ký closure/result tổng quát, codegen vector SIMD
-và allocator có giải phóng cho AOT, version range cho package và
+Sau giai đoạn 9: chữ ký closure/result tổng quát, allocator có giải
+phóng cho AOT, dispatch AVX2 khi có, version range cho package và
 registry hosted, LSP rename/references, MCP HTTP transport, payload
-streaming/nhị phân cho Lambda và kiểm chứng trên AWS thật, HTTP/2 và
-WebSocket.
+streaming/nhị phân cho Lambda và kiểm chứng trên AWS thật, HTTP/2,
+WebSocket và TLS tích hợp.

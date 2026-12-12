@@ -418,7 +418,7 @@ fn mcp_protocol_and_tools() {
     assert_eq!(get(get(result, "serverInfo"), "name").as_str(), Some("pmd"));
     assert_eq!(
         get(get(result, "serverInfo"), "version").as_str(),
-        Some("0.8.0")
+        Some(env!("CARGO_PKG_VERSION"))
     );
 
     // Notifications get no response.
@@ -953,5 +953,6 @@ fn cli_version_is_phase8() {
         .arg("--version")
         .output()
         .unwrap();
-    assert!(String::from_utf8_lossy(&out.stdout).contains("pmd 0.8.0"));
+    assert!(String::from_utf8_lossy(&out.stdout)
+        .contains(&format!("pmd {}", env!("CARGO_PKG_VERSION"))));
 }

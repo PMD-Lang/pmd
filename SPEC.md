@@ -1,4 +1,4 @@
-# Pmd Clean-Room Specification — Phase 8
+# Pmd Clean-Room Specification — Phase 9
 
 This is an original design created for the Pmd clean-room rewrite.
 The binary layout, opcode numbering, assembler syntax, and implementation
@@ -461,14 +461,19 @@ reproduces it. Outputs verified identical.
 
 | program | interpreter | AOT native (x86_64) | speedup |
 | --- | ---: | ---: | ---: |
-| vector (arena 1M, 10 passes) | 150.0 ms | 208.6 ms | 0.7x |
-| fib(27) recursion | 385.1 ms | 56.0 ms | 6.9x |
-| JSON parse/get/stringify x200k | 501.7 ms | 281.3 ms | 1.8x |
-| string concat/slice x200k | 105.9 ms | 12.1 ms | 8.8x |
+| vector (arena 1M, 10 passes) | 146.5 ms | 46.4 ms | 3.2x |
+| fib(27) recursion | 435.6 ms | 15.0 ms | 29.0x |
+| JSON parse/get/stringify x200k | 501.6 ms | 180.4 ms | 2.8x |
+| string concat/slice x200k | 105.1 ms | 9.8 ms | 10.7x |
 
-Vector dataflow is currently slower native: element loops are
-scalar (no SIMD codegen yet) while the Rust interpreter
-autovectorizes. Everything else measured is faster native.
+Phase 9: vector element loops are SIMD (SSE2 2-wide f64 on x86_64,
+NEON 2-wide on AArch64, scalar tails) and the AOT bump heap is
+mapped with best-effort MADV_HUGEPAGE. The previous native vector
+slowdown (0.7x) was mostly virgin-page faults on each allocation,
+not the loops. Packed reduce_sum reassociates the sum; last bits
+may differ from the interpreter for non-exact inputs. Native
+vector time varied 46-87 ms across repeated runs (huge-page
+allocation variance), always faster than the interpreter.
 
 ## 10. HTTP server and Pmd Web (Phase 4, completed Phase 7)
 
@@ -900,7 +905,9 @@ only an `Option` check per frame.
 
 ## 16. Overall status and roadmap
 
-Phase 8 completes the ecosystem around the Phase 7 language core:
+Phase 9 adds SIMD vector codegen, a huge-page AOT heap, release
+packaging, CI, and 12-language summary docs on top of the Phase 8
+ecosystem around the Phase 7 language core:
 format v1.2, 112 opcodes (no new opcodes in Phase 8, so AOT coverage
 stays **all 112 opcodes on x86_64 and AArch64** — 60 inline + 52 via
 an embedded native runtime; static ELFs, dynamic only for FFI
@@ -912,7 +919,7 @@ resources + prompts, a package manager with path/registry/git
 dependencies and a checksum lockfile, formatter + LSP with
 diagnostics/formatting/completion/hover/definition, a frame
 debugger/tracer, and a Lambda custom runtime. Toolchain version
-0.8.0; no external crates (git dependencies use the system git CLI;
+0.9.0; no external crates (git dependencies use the system git CLI;
 the embedded runtime blobs are built from `runtime/pmd_rt.rs` with
 rustc and committed; building Pmd itself needs only cargo).
 
@@ -926,9 +933,15 @@ trust boundary behind `cap ffi`, and makes AOT output dynamic
 verified only where an AArch64 dynamic linker is available — in
 this environment AArch64 FFI binaries are compile-checked, and
 non-FFI AArch64 binaries run under qemu-aarch64 when present, not
-yet on physical ARM hardware). AOT vector codegen is scalar (no
-SIMD; measured slower than the interpreter on vector dataflow) and
-the AOT heap is a never-freeing 1 GiB bump allocator. Web serving,
+yet on physical ARM hardware). AOT vector codegen is SIMD
+(SSE2 2-wide f64 on x86_64, NEON 2-wide on AArch64, scalar tails;
+packed reduce_sum reassociates, so last bits may differ from the
+interpreter for non-exact inputs) and the AOT heap is a
+never-freeing 1 GiB bump allocator over a best-effort huge-page
+(MADV_HUGEPAGE) mapping. Release artifacts (musl tarballs for
+x86_64/AArch64, amd64 .deb, SHA256SUMS) are built by
+scripts/package-release.sh; install.sh installs from a tarball or
+GitHub Releases (PMD-Lang/pmd). Web serving,
 MCP, packages, the debugger, and Lambda run on the interpreter/host
 runtime (their Pmd programs compile natively, the host loops are not
 AOT-compiled). HTTP has no built-in TLS (reverse-proxy samples
@@ -944,8 +957,8 @@ capability-gated but not sandboxed to a directory. Pmd is a working
 language + toolchain core to build on, not yet a full replacement
 for a mature toolchain.
 
-Roadmap beyond Phase 8: generic closure/result signatures, SIMD
-vector codegen and a freeing allocator for AOT, AOT-compiled web
+Roadmap beyond Phase 9: generic closure/result signatures, a
+freeing allocator and AVX2 dispatch for AOT, AOT-compiled web
 serving, package version ranges and a hosted registry, LSP
 rename/references, MCP HTTP transport, Lambda streaming/binary
 payloads and real-AWS verification, HTTP/2 and WebSockets.

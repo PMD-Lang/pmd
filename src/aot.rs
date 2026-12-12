@@ -1255,6 +1255,98 @@ mod x86 {
             let label = self.pool.blob(&mut self.code, &val.to_bits().to_le_bytes());
             self.movsd_load_label(xmm, label);
         }
+
+        // ----- SSE2 packed (Phase 9): 2-wide f64, baseline x86_64 -----
+        /// movupd xmm, [base + index*8]
+        fn movupd_load_indexed(&mut self, xmm: u8, base: u8, index: u8) {
+            self.code.emit(&[0x66]);
+            if index >= 8 || base >= 8 {
+                self.rex(false, false, index >= 8, base >= 8);
+            }
+            self.code.emit(&[0x0f, 0x10]);
+            self.modrm(0, xmm, RSP);
+            self.code
+                .emit(&[(3 << 6) | ((index & 7) << 3) | (base & 7)]);
+        }
+        /// movupd [base + index*8], xmm
+        fn movupd_store_indexed(&mut self, xmm: u8, base: u8, index: u8) {
+            self.code.emit(&[0x66]);
+            if index >= 8 || base >= 8 {
+                self.rex(false, false, index >= 8, base >= 8);
+            }
+            self.code.emit(&[0x0f, 0x11]);
+            self.modrm(0, xmm, RSP);
+            self.code
+                .emit(&[(3 << 6) | ((index & 7) << 3) | (base & 7)]);
+        }
+        /// Packed SSE2 op dst, src: addpd 0x58 subpd 0x5c mulpd 0x59
+        /// divpd 0x5e andpd 0x54 andnpd 0x55 orpd 0x56 xorpd 0x57.
+        fn packed_op(&mut self, opcode: u8, dst: u8, src: u8) {
+            self.code.emit(&[0x66, 0x0f, opcode]);
+            self.modrm(3, dst, src);
+        }
+        /// Broadcast scalar slot [rbx+disp] into both lanes of xmm.
+        fn broadcast_off(&mut self, xmm: u8, disp: i32) {
+            self.movsd_load_off(xmm, disp);
+            self.code.emit(&[0x66, 0x0f, 0xc6]); // shufpd xmm,xmm,0
+            self.modrm(3, xmm, xmm);
+            self.code.emit(&[0]);
+        }
+        /// cmppd dst, src, pred (0 eq, 1 lt; NaN compares false)
+        fn cmppd(&mut self, dst: u8, src: u8, pred: u8) {
+            self.code.emit(&[0x66, 0x0f, 0xc2]);
+            self.modrm(3, dst, src);
+            self.code.emit(&[pred]);
+        }
+        /// movmskpd reg32, xmm
+        fn movmskpd(&mut self, reg: u8, xmm: u8) {
+            self.code.emit(&[0x66, 0x0f, 0x50]);
+            self.modrm(3, reg, xmm);
+        }
+        /// movmskps reg32, xmm
+        fn movmskps(&mut self, reg: u8, xmm: u8) {
+            self.code.emit(&[0x0f, 0x50]);
+            self.modrm(3, reg, xmm);
+        }
+        /// movzx reg, word [base + index]
+        fn load_word_indexed(&mut self, reg: u8, base: u8, index: u8) {
+            if reg >= 8 || index >= 8 || base >= 8 {
+                self.rex(false, reg >= 8, index >= 8, base >= 8);
+            }
+            self.code.emit(&[0x0f, 0xb7]);
+            self.modrm(0, reg, RSP);
+            self.code.emit(&[((index & 7) << 3) | (base & 7)]);
+        }
+        /// mov word [base + index], ax (reg8 field = 0)
+        fn store_word_indexed(&mut self, base: u8, index: u8) {
+            self.code.emit(&[0x66]);
+            if index >= 8 || base >= 8 {
+                self.rex(false, false, index >= 8, base >= 8);
+            }
+            self.code.emit(&[0x89]);
+            self.modrm(0, 0, RSP);
+            self.code.emit(&[((index & 7) << 3) | (base & 7)]);
+        }
+        /// Expand two mask bytes (in low 16 bits of `reg`) into xmm:
+        /// lane = all-ones where mask byte == 0, else zero. Clobbers
+        /// xmm+1 as zero register. (punpcklbw/lwd + pcmpeqd + punpckldq)
+        fn mask_zero_expand(&mut self, xmm: u8, reg: u8) {
+            self.code.emit(&[0x66, 0x0f, 0x6e]); // movd xmm, reg32
+            self.modrm(3, xmm, reg);
+            self.packed_op(0xef, xmm + 1, xmm + 1); // pxor zero,zero
+            self.packed_op(0x60, xmm, xmm + 1); // punpcklbw
+            self.packed_op(0x61, xmm, xmm + 1); // punpcklwd
+            self.packed_op(0x76, xmm, xmm + 1); // pcmpeqd vs zero
+            self.packed_op(0x62, xmm, xmm); // punpckldq self
+        }
+        /// Pair-loop guard: jump to `tail` unless i+2 <= len.
+        /// r8 = i, r9 = len, scratch = free register.
+        fn pair_guard(&mut self, scratch: u8, tail: u32) {
+            self.mov_rr(scratch, 8);
+            self.add_imm(scratch, 2);
+            self.cmp_rr(scratch, 9);
+            self.jcc(CC_A, tail);
+        }
     }
 
     impl<'a> Cx<'a> {
@@ -1283,6 +1375,16 @@ mod x86 {
             self.cmp_imm(RAX, -4096);
             self.jcc(CC_A, fail); // -4095..=-1 are errno returns
             self.mov_rr(15, RAX); // heap bump pointer
+                                  // madvise(heap, HEAP_SIZE, MADV_HUGEPAGE): the bump heap
+                                  // touches virgin pages on every allocation; 2 MiB pages
+                                  // cut page-fault cost ~512x on vector workloads. Best
+                                  // effort: result ignored (THP may be disabled).
+            self.mov_rr(RDI, 15);
+            self.mov_imm64(RSI, HEAP_SIZE);
+            self.mov_imm64(RDX, 14);
+            self.mov_imm64(RAX, 28); // madvise
+            self.code.emit(&[0x0f, 0x05]); // syscall (clobbers rcx,r11)
+            self.mov_rr(RAX, 15); // restore heap base
                                   // heap_end = base + HEAP_SIZE, stored in the data page
             self.rex(true, false, false, false);
             self.code.emit(&[0x8d]);
@@ -2368,6 +2470,26 @@ mod x86 {
                 self.load_off(RDX, off);
             }
             self.xor_rr(8, 8);
+            // SSE2 pair loop (2 f64/iter), scalar tail below.
+            let pair_l = self.code.label();
+            let tail_l = self.code.label();
+            self.code.place(pair_l);
+            self.pair_guard(RSI, tail_l);
+            if a_vec {
+                self.movupd_load_indexed(0, RCX, 8);
+            } else {
+                self.broadcast_off(0, self.seg(seg).slot_off(f.a as usize));
+            }
+            if b_vec {
+                self.movupd_load_indexed(1, RDX, 8);
+            } else {
+                self.broadcast_off(1, self.seg(seg).slot_off(f.b as usize));
+            }
+            self.packed_op(opcode, 0, 1);
+            self.movupd_store_indexed(0, RAX, 8);
+            self.add_imm(8, 2);
+            self.jmp(pair_l);
+            self.code.place(tail_l);
             let loop_l = self.code.label();
             let done_l = self.code.label();
             self.code.place(loop_l);
@@ -2414,6 +2536,46 @@ mod x86 {
                 self.load_off(RDX, off);
             }
             self.xor_rr(8, 8);
+            // SSE2 pair loop: cmppd + movmskpd, expand bits to bytes.
+            let pair_l = self.code.label();
+            let tail_l = self.code.label();
+            self.code.place(pair_l);
+            self.pair_guard(RSI, tail_l);
+            if a_vec {
+                self.movupd_load_indexed(0, 11, 8);
+            } else {
+                self.broadcast_off(0, self.seg(seg).slot_off(f.a as usize));
+            }
+            if b_vec {
+                self.movupd_load_indexed(1, RDX, 8);
+            } else {
+                self.broadcast_off(1, self.seg(seg).slot_off(f.b as usize));
+            }
+            // gt swaps operands (lt predicate); NaN compares false.
+            let res_xmm = match op {
+                Op::CmpGtF => {
+                    self.cmppd(1, 0, 1);
+                    1
+                }
+                Op::CmpLtF => {
+                    self.cmppd(0, 1, 1);
+                    0
+                }
+                _ => {
+                    self.cmppd(0, 1, 0);
+                    0
+                }
+            };
+            self.movmskpd(RAX, res_xmm);
+            self.mov_rr(RSI, RAX);
+            self.and_imm(RAX, 1);
+            self.and_imm(RSI, 2);
+            self.shl_imm(RSI, 7);
+            self.or_rr(RAX, RSI);
+            self.store_word_indexed(10, 8);
+            self.add_imm(8, 2);
+            self.jmp(pair_l);
+            self.code.place(tail_l);
             let loop_l = self.code.label();
             let done_l = self.code.label();
             self.code.place(loop_l);
@@ -2452,6 +2614,22 @@ mod x86 {
             let eoff = self.seg(seg).slot_off(f.imm as usize);
             self.load_off(RSI, eoff); // else ptr
             self.xor_rr(8, 8);
+            // SSE2 pair loop: expand mask bytes, blend then/else.
+            let pair_l = self.code.label();
+            let tail_l = self.code.label();
+            self.code.place(pair_l);
+            self.pair_guard(RDI, tail_l);
+            self.load_word_indexed(RDI, RCX, 8);
+            self.mask_zero_expand(2, RDI); // xmm2 = all-ones where mask==0
+            self.movupd_load_indexed(0, RDX, 8); // then
+            self.movupd_load_indexed(1, RSI, 8); // else
+            self.packed_op(0x54, 1, 2); // andpd else, zeromask
+            self.packed_op(0x55, 2, 0); // andnpd zeromask, then
+            self.packed_op(0x56, 2, 1); // orpd
+            self.movupd_store_indexed(2, RAX, 8);
+            self.add_imm(8, 2);
+            self.jmp(pair_l);
+            self.code.place(tail_l);
             let loop_l = self.code.label();
             let done_l = self.code.label();
             self.code.place(loop_l);
@@ -2483,6 +2661,19 @@ mod x86 {
             let voff = self.seg(seg).slot_off(f.b as usize);
             self.load_off(RDX, voff);
             self.xor_rr(8, 8);
+            // SSE2 pair loop: andnpd zero-mask with values.
+            let pair_l = self.code.label();
+            let tail_l = self.code.label();
+            self.code.place(pair_l);
+            self.pair_guard(RDI, tail_l);
+            self.load_word_indexed(RDI, RCX, 8);
+            self.mask_zero_expand(2, RDI);
+            self.movupd_load_indexed(0, RDX, 8);
+            self.packed_op(0x55, 2, 0); // andnpd: keep where mask!=0
+            self.movupd_store_indexed(2, RAX, 8);
+            self.add_imm(8, 2);
+            self.jmp(pair_l);
+            self.code.place(tail_l);
             let loop_l = self.code.label();
             let done_l = self.code.label();
             self.code.place(loop_l);
@@ -2509,7 +2700,20 @@ mod x86 {
             let aoff = self.seg(seg).slot_off(f.a as usize);
             self.load_off(RSI, aoff);
             self.mov_imm64(RDX, 0x8000_0000_0000_0000);
+            // xmm1 = sign-bit mask in both lanes.
+            self.code.emit(&[0x66, 0x48, 0x0f, 0x6e, 0xca]); // movq xmm1,rdx
+            self.code.emit(&[0x66, 0x0f, 0xc6, 0xc9, 0x00]); // shufpd xmm1,xmm1,0
             self.xor_rr(8, 8);
+            let pair_l = self.code.label();
+            let tail_l = self.code.label();
+            self.code.place(pair_l);
+            self.pair_guard(RDI, tail_l);
+            self.movupd_load_indexed(0, RSI, 8);
+            self.packed_op(0x57, 0, 1); // xorpd sign bits
+            self.movupd_store_indexed(0, RAX, 8);
+            self.add_imm(8, 2);
+            self.jmp(pair_l);
+            self.code.place(tail_l);
             let loop_l = self.code.label();
             let done_l = self.code.label();
             self.code.place(loop_l);
@@ -2530,7 +2734,28 @@ mod x86 {
             let aoff = self.seg(seg).slot_off(f.a as usize);
             self.load_off(RSI, aoff);
             self.mov_imm64(RDX, 0x7ff0_0000_0000_0000);
+            // xmm1 = 0x7ff in both qword lanes (exponent after shift).
+            self.mov_imm64(RDI, 0x7ff);
+            self.code.emit(&[0x66, 0x48, 0x0f, 0x6e, 0xcf]); // movq xmm1,rdi
+            self.code.emit(&[0x66, 0x0f, 0xc6, 0xc9, 0x00]); // shufpd xmm1,xmm1,0
             self.xor_rr(8, 8);
+            // SSE2 pair loop: psrlq 52, pcmpeqd vs 0x7ff, movmskps
+            // bits 0/2 mark a non-finite lane.
+            let pair_l = self.code.label();
+            let tail_l = self.code.label();
+            self.code.place(pair_l);
+            self.pair_guard(RDI, tail_l);
+            self.movupd_load_indexed(0, RSI, 8);
+            self.code.emit(&[0x66, 0x0f, 0x73, 0xd0, 52]); // psrlq xmm0,52
+            self.packed_op(0x76, 0, 1); // pcmpeqd xmm0,xmm1
+            self.movmskps(RDI, 0);
+            self.and_imm(RDI, 5);
+            self.test_rr(RDI, RDI);
+            let stub = self.frame_fail(pc, "assert_finite contract violated");
+            self.jcc(CC_NE, stub);
+            self.add_imm(8, 2);
+            self.jmp(pair_l);
+            self.code.place(tail_l);
             let loop_l = self.code.label();
             let done_l = self.code.label();
             self.code.place(loop_l);
@@ -2553,8 +2778,26 @@ mod x86 {
             self.load_operand_len(9, seg, f.a);
             let aoff = self.seg(seg).slot_off(f.a as usize);
             self.load_off(RCX, aoff);
-            self.xorps(0, 0);
+            // Packed accumulator starts at -0.0 in both lanes,
+            // matching the interpreter's f64 Sum identity (empty and
+            // all-(-0.0) sums print as -0).
+            self.mov_imm64(RSI, 0x8000_0000_0000_0000);
+            self.code.emit(&[0x66, 0x48, 0x0f, 0x6e, 0xc6]); // movq xmm0,rsi
+            self.code.emit(&[0x66, 0x0f, 0xc6, 0xc0, 0x00]); // shufpd xmm0,xmm0,0
             self.xor_rr(8, 8);
+            // SSE2 pair loop. NOTE: packed accumulation reassociates
+            // the sum vs the interpreter's sequential order, so the
+            // last bits can differ for non-exact inputs (documented).
+            let pair_l = self.code.label();
+            let tail_l = self.code.label();
+            self.code.place(pair_l);
+            self.pair_guard(RSI, tail_l);
+            self.movupd_load_indexed(1, RCX, 8);
+            self.packed_op(0x58, 0, 1); // addpd
+            self.add_imm(8, 2);
+            self.jmp(pair_l);
+            self.code.place(tail_l);
+            self.code.emit(&[0x66, 0x0f, 0x7c, 0xc0]); // haddpd xmm0,xmm0
             let loop_l = self.code.label();
             let done_l = self.code.label();
             self.code.place(loop_l);
@@ -2578,8 +2821,24 @@ mod x86 {
             self.load_operand_len(9, seg, f.a);
             let aoff = self.seg(seg).slot_off(f.a as usize);
             self.load_off(RCX, aoff);
-            self.xor_rr(RAX, RAX);
+            self.xor_rr(RAX, RAX); // total
             self.xor_rr(8, 8);
+            self.packed_op(0xef, 1, 1); // pxor xmm1,xmm1 (zero)
+                                        // SSE2 8-wide loop: psadbw sums 8 mask bytes at once.
+            let wide_l = self.code.label();
+            let tail_l = self.code.label();
+            self.code.place(wide_l);
+            self.mov_rr(RSI, 8);
+            self.add_imm(RSI, 8);
+            self.cmp_rr(RSI, 9);
+            self.jcc(CC_A, tail_l);
+            self.code.emit(&[0x66, 0x4a, 0x0f, 0x6e, 0x14, 0x01]); // movq xmm2,[rcx+r8]
+            self.packed_op(0xf6, 2, 1); // psadbw xmm2,xmm1
+            self.code.emit(&[0x66, 0x0f, 0x7e, 0xd2]); // movd edx,xmm2
+            self.add_rr(RAX, RDX);
+            self.add_imm(8, 8);
+            self.jmp(wide_l);
+            self.code.place(tail_l);
             let loop_l = self.code.label();
             let done_l = self.code.label();
             self.code.place(loop_l);
@@ -3059,6 +3318,58 @@ mod arm {
             self.adrp_add(16, label);
             self.ldr_d_off(dreg, 16, 0);
         }
+        // ----- NEON packed (Phase 9): 2-wide f64. Encodings verified
+        // against clang --target=aarch64-linux-gnu output. -----
+        fn ldr_q(&mut self, v: u32, base: u32) {
+            self.insn(0x3dc0_0000 | (base << 5) | v); // ldr q{v},[x{base}]
+        }
+        fn str_q(&mut self, v: u32, base: u32) {
+            self.insn(0x3d80_0000 | (base << 5) | v); // str q{v},[x{base}]
+        }
+        /// Packed f64 binop v{dst}.2d = v{a} OP v{b}.
+        fn neon_binop(&mut self, op: Op, dst: u32, a: u32, b: u32) {
+            let base = match op {
+                Op::AddF => 0x4e60_d400, // fadd.2d
+                Op::SubF => 0x4ee0_d400, // fsub.2d
+                Op::MulF => 0x6e60_dc00, // fmul.2d
+                _ => 0x6e60_fc00,        // fdiv.2d
+            };
+            self.insn(base | (b << 16) | (a << 5) | dst);
+        }
+        fn neon_dup_d0(&mut self, v: u32) {
+            self.insn(0x4e08_0400 | (v << 5) | v); // dup v{v}.2d,v{v}.d[0]
+        }
+        fn neon_dup_x(&mut self, v: u32, reg: u32) {
+            self.insn(0x4e08_0c00 | (reg << 5) | v); // dup v{v}.2d,x{reg}
+        }
+        /// Expand two mask bytes at [x12 + x9] into v2: lane all-ones
+        /// where mask byte == 0, else zero. Clobbers x2, x16.
+        fn neon_mask_zero_expand(&mut self) {
+            self.add_reg(16, 12, 9);
+            self.insn(0x7940_0000 | (16 << 5) | 2); // ldrh w2,[x16]
+            self.insn(0x6f00_e402); // movi v2.2d,#0
+            self.insn(0x4e01_1c42); // ins v2.b[0],w2
+            self.insn(0x2f08_a442); // ushll v2.8h,v2.8b,#0
+            self.insn(0x2f10_a442); // ushll v2.4s,v2.4h,#0
+            self.insn(0x4ec0_3842 | (2 << 16)); // zip1 v2.2d,v2.2d,v2.2d
+            self.insn(0x4ee0_9842); // cmeq v2.2d,v2.2d,#0
+        }
+        /// Pair-loop guard: branch to tail unless x9+2 <= x10.
+        fn pair_guard(&mut self, tail: u32) {
+            self.add_imm(2, 9, 2);
+            self.cmp_reg(2, 10);
+            self.bcond(HI, tail);
+        }
+        /// v{v} = pair at element x9 of vector x{ptr} (clobbers x16).
+        fn load_pair_q(&mut self, v: u32, ptr: u32) {
+            self.add_reg_lsl(16, ptr, 9, 3);
+            self.ldr_q(v, 16);
+        }
+        /// Pair at element x9 of result x11 = v{v} (clobbers x16).
+        fn store_pair_q(&mut self, v: u32) {
+            self.add_reg_lsl(16, 11, 9, 3);
+            self.str_q(v, 16);
+        }
     }
 
     impl<'a> Cx<'a> {
@@ -3085,6 +3396,12 @@ mod arm {
             self.mov_reg(24, 0); // heap bump pointer
             self.mov_imm(25, HEAP_SIZE);
             self.add_reg(25, 25, 0); // heap end
+                                     // madvise(heap, HEAP_SIZE, MADV_HUGEPAGE), best effort.
+            self.mov_reg(0, 24);
+            self.mov_imm(1, HEAP_SIZE);
+            self.mov_imm(2, 14);
+            self.mov_imm(8, 233); // madvise
+            self.svc();
             self.emit_globals_init();
             self.mov_imm(0, 0); // no argument list for main
             self.mov_imm(1, 0); // no captures for main
@@ -4133,6 +4450,28 @@ mod arm {
                 self.load_off(13, off);
             }
             self.mov_imm(9, 0);
+            // NEON pair loop (2 f64/iter), scalar tail below.
+            let pair_l = self.code.label();
+            let tail_l = self.code.label();
+            self.code.place(pair_l);
+            self.pair_guard(tail_l);
+            if a_vec {
+                self.load_pair_q(0, 12);
+            } else {
+                self.load_d_off(0, self.seg(seg).slot_off(f.a as usize));
+                self.neon_dup_d0(0);
+            }
+            if b_vec {
+                self.load_pair_q(1, 13);
+            } else {
+                self.load_d_off(1, self.seg(seg).slot_off(f.b as usize));
+                self.neon_dup_d0(1);
+            }
+            self.neon_binop(op, 0, 0, 1);
+            self.store_pair_q(0);
+            self.add_imm(9, 9, 2);
+            self.b(pair_l);
+            self.code.place(tail_l);
             let loop_l = self.code.label();
             let done_l = self.code.label();
             self.code.place(loop_l);
@@ -4181,6 +4520,39 @@ mod arm {
                 self.load_off(13, off);
             }
             self.mov_imm(9, 0);
+            // NEON pair loop: fcmgt/fcmeq.2d, extract lane bytes.
+            let pair_l = self.code.label();
+            let tail_l = self.code.label();
+            self.code.place(pair_l);
+            self.pair_guard(tail_l);
+            if a_vec {
+                self.load_pair_q(0, 12);
+            } else {
+                self.load_d_off(0, self.seg(seg).slot_off(f.a as usize));
+                self.neon_dup_d0(0);
+            }
+            if b_vec {
+                self.load_pair_q(1, 13);
+            } else {
+                self.load_d_off(1, self.seg(seg).slot_off(f.b as usize));
+                self.neon_dup_d0(1);
+            }
+            match op {
+                Op::CmpGtF => self.insn(0x6ee0_e402 | (1 << 16)), // fcmgt v2,v0,v1
+                Op::CmpLtF => self.insn(0x6ee0_e402 | (1 << 5)),  // fcmgt v2,v1,v0 (rm=0)
+                _ => self.insn(0x4e60_e402 | (1 << 16)),          // fcmeq v2,v0,v1
+            }
+            self.insn(0x0e01_3c42); // umov w2,v2.b[0]
+            self.insn(0x0e11_3c43); // umov w3,v2.b[8]
+            self.mov_imm(15, 1);
+            self.and_reg(2, 2, 15);
+            self.and_reg(3, 3, 15);
+            self.add_reg_lsl(2, 2, 3, 8);
+            self.add_reg(16, 11, 9);
+            self.insn(0x7900_0000 | (16 << 5) | 2); // strh w2,[x16]
+            self.add_imm(9, 9, 2);
+            self.b(pair_l);
+            self.code.place(tail_l);
             let loop_l = self.code.label();
             let done_l = self.code.label();
             self.code.place(loop_l);
@@ -4226,6 +4598,21 @@ mod arm {
             let eoff = self.seg(seg).slot_off(f.imm as usize);
             self.load_off(14, eoff);
             self.mov_imm(9, 0);
+            // NEON pair loop: expand mask, blend then/else.
+            let pair_l = self.code.label();
+            let tail_l = self.code.label();
+            self.code.place(pair_l);
+            self.pair_guard(tail_l);
+            self.neon_mask_zero_expand(); // v2 = all-ones where mask==0
+            self.load_pair_q(0, 13); // then
+            self.load_pair_q(1, 14); // else
+            self.insn(0x4e20_1c21 | (2 << 16)); // and v1.16b,v1,v2
+            self.insn(0x4e60_1c02 | (2 << 16)); // bic v2.16b,v0,v2
+            self.insn(0x4ea0_1c42 | (1 << 16)); // orr v2.16b,v2,v1
+            self.store_pair_q(2);
+            self.add_imm(9, 9, 2);
+            self.b(pair_l);
+            self.code.place(tail_l);
             let loop_l = self.code.label();
             let done_l = self.code.label();
             self.code.place(loop_l);
@@ -4256,6 +4643,18 @@ mod arm {
             self.load_off(13, voff);
             self.fmov_d_x(1, XZR);
             self.mov_imm(9, 0);
+            // NEON pair loop: bic values with zero-mask.
+            let pair_l = self.code.label();
+            let tail_l = self.code.label();
+            self.code.place(pair_l);
+            self.pair_guard(tail_l);
+            self.neon_mask_zero_expand();
+            self.load_pair_q(0, 13);
+            self.insn(0x4e60_1c02 | (2 << 16)); // bic v2.16b,v0,v2
+            self.store_pair_q(2);
+            self.add_imm(9, 9, 2);
+            self.b(pair_l);
+            self.code.place(tail_l);
             let loop_l = self.code.label();
             let done_l = self.code.label();
             self.code.place(loop_l);
@@ -4280,6 +4679,17 @@ mod arm {
             let aoff = self.seg(seg).slot_off(f.a as usize);
             self.load_off(12, aoff);
             self.mov_imm(9, 0);
+            // NEON pair loop: fneg.2d.
+            let pair_l = self.code.label();
+            let tail_l = self.code.label();
+            self.code.place(pair_l);
+            self.pair_guard(tail_l);
+            self.load_pair_q(0, 12);
+            self.insn(0x6ee0_f800); // fneg v0.2d,v0.2d
+            self.store_pair_q(0);
+            self.add_imm(9, 9, 2);
+            self.b(pair_l);
+            self.code.place(tail_l);
             let loop_l = self.code.label();
             let done_l = self.code.label();
             self.code.place(loop_l);
@@ -4299,8 +4709,26 @@ mod arm {
             self.load_operand_len(10, seg, f.a);
             let aoff = self.seg(seg).slot_off(f.a as usize);
             self.load_off(12, aoff);
-            self.mov_imm(15, 0x7ff0_0000_0000_0000);
+            self.mov_imm(15, 0x7ff);
+            self.neon_dup_x(1, 15); // v1 = 0x7ff lanes
             self.mov_imm(9, 0);
+            // NEON pair loop: ushr 52, cmeq vs 0x7ff.
+            let pair_l = self.code.label();
+            let tail_l = self.code.label();
+            self.code.place(pair_l);
+            self.pair_guard(tail_l);
+            self.load_pair_q(0, 12);
+            self.insn(0x6f4c_0400); // ushr v0.2d,v0.2d,#52
+            self.insn(0x6ee0_8c00 | (1 << 16)); // cmeq v0.2d,v0,v1
+            self.insn(0x4e08_3c02); // mov x2,v0.d[0]
+            self.insn(0x4e18_3c03); // mov x3,v0.d[1]
+            self.orr_reg(2, 2, 3);
+            let stub = self.frame_fail(pc, "assert_finite contract violated");
+            self.cbnz(2, stub);
+            self.add_imm(9, 9, 2);
+            self.b(pair_l);
+            self.code.place(tail_l);
+            self.mov_imm(15, 0x7ff0_0000_0000_0000);
             let loop_l = self.code.label();
             let done_l = self.code.label();
             self.code.place(loop_l);
@@ -4324,8 +4752,22 @@ mod arm {
             self.load_operand_len(10, seg, f.a);
             let aoff = self.seg(seg).slot_off(f.a as usize);
             self.load_off(12, aoff);
-            self.fmov_d_x(0, XZR);
+            // Packed accumulator = -0.0 lanes (f64 Sum identity).
+            self.mov_imm(15, 0x8000_0000_0000_0000);
+            self.neon_dup_x(0, 15);
             self.mov_imm(9, 0);
+            // NEON pair loop; reassociates vs sequential interpreter
+            // order (documented, last bits may differ).
+            let pair_l = self.code.label();
+            let tail_l = self.code.label();
+            self.code.place(pair_l);
+            self.pair_guard(tail_l);
+            self.load_pair_q(1, 12);
+            self.neon_binop(Op::AddF, 0, 0, 1);
+            self.add_imm(9, 9, 2);
+            self.b(pair_l);
+            self.code.place(tail_l);
+            self.insn(0x7e70_d800); // faddp d0,v0.2d
             let loop_l = self.code.label();
             let done_l = self.code.label();
             self.code.place(loop_l);
@@ -4345,8 +4787,27 @@ mod arm {
             self.load_operand_len(10, seg, f.a);
             let aoff = self.seg(seg).slot_off(f.a as usize);
             self.load_off(12, aoff);
-            self.mov_imm(0, 0);
+            self.mov_imm(0, 0); // total
             self.mov_imm(9, 0);
+            // NEON 16-wide loop: uaddlp chain sums 16 mask bytes.
+            let wide_l = self.code.label();
+            let tail_l = self.code.label();
+            self.code.place(wide_l);
+            self.add_imm(2, 9, 16);
+            self.cmp_reg(2, 10);
+            self.bcond(HI, tail_l);
+            self.add_reg(16, 12, 9);
+            self.ldr_q(2, 16);
+            self.insn(0x6e20_2842); // uaddlp v2.8h,v2.16b
+            self.insn(0x6e60_2842); // uaddlp v2.4s,v2.8h
+            self.insn(0x6ea0_2842); // uaddlp v2.2d,v2.4s
+            self.insn(0x4e08_3c43); // mov x3,v2.d[0]
+            self.insn(0x4e18_3c44); // mov x4,v2.d[1]
+            self.add_reg(0, 0, 3);
+            self.add_reg(0, 0, 4);
+            self.add_imm(9, 9, 16);
+            self.b(wide_l);
+            self.code.place(tail_l);
             let loop_l = self.code.label();
             let done_l = self.code.label();
             self.code.place(loop_l);

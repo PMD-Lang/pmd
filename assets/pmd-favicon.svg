@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <!-- Pmd (.pd) logo -->
+  <g transform="scale(0.125)">
+  <rect x="0" y="0" width="512" height="512" fill="#040812"/>
+  <g fill="#31BEF7">
+    <rect x="115" y="96" width="69" height="320"/>
+    <rect x="115" y="96" width="282" height="63"/>
+    <rect x="328" y="96" width="69" height="201"/>
+    <rect x="115" y="235" width="282" height="62"/>
+    <rect x="328" y="348" width="69" height="68"/>
+  </g>
+  </g>
+</svg>
