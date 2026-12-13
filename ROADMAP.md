@@ -1,6 +1,6 @@
 # Pmd Roadmap
 
-This roadmap describes where Pmd Language is today (version 1.0.20,
+This roadmap describes where Pmd Language is today (version 1.0.21,
 released 2026-12-13) and what is planned next. It follows section 18 of
 [`SPEC.md`](SPEC.md), which remains the normative description of the
 format, opcodes, and verifier rules. Items below are intentions, not
@@ -8,7 +8,7 @@ release commitments; ordering may change as the design settles.
 
 ## Where Pmd is now
 
-Pmd 1.0.20 is a working language and toolchain core:
+Pmd 1.0.21 is a working language and toolchain core:
 
 - **Format and language.** The `.pd` binary format (version 1.2) with
   fixed 16-byte instruction frames, a symbolic `.pds` assembler form, and
@@ -88,7 +88,7 @@ replacement for a mature toolchain.
 
 ## Planned next
 
-- **Compiler evidence and tuning (proposal audit):** hardware
+- **Compiler evidence and tuning:** hardware
   schedule hints and automatic hardware tuning shipped in 1.0.17
   (advice-only hints, verified autotune candidates), and
   versioned memory ownership shipped in 1.0.18 (owned `vec<f64>`
@@ -99,14 +99,15 @@ replacement for a mature toolchain.
   cmp/select_zero filter ending in reduce_sum or a vector
   result, bare filter-reduce, map-reduce, standalone AVX2
   cmp/select/select_zero), and linear-scan register allocation
-  shipped in 1.0.20 (native x86_64 scalar values in r8..r11,
+  shipped in 1.0.21 (native x86_64 scalar values in r8..r11,
   frame slot as spill home, PMD_REGALLOC=off fallback; adopted
   after same-session measurement, see benchmarks/RESULTS.md).
-  Next, in order, each gated by `pmd difftest` and same-session
-  benchmarks: ZoneMap block skipping and columnar
-  execution kernels after that, and formal soundness work on a
-  small opcode subset with an explicit trusted computing base.
-  None of those exist today.
+  ZoneMap block skipping shipped in 1.0.21 (interpreter
+  min/max metadata over arena/owned buffers, generation-keyed
+  cache, full-scan fallback). Next, in order, each gated by
+  `pmd difftest` and same-session benchmarks: columnar execution
+  kernels, then formal soundness work on a small opcode subset
+  with an explicit trusted computing base. Neither exists today.
 
 - **Richer types:** generic closure signatures and generic result types,
   beyond today's fixed `fn(i64) -> i64` closures and `result_i64`.

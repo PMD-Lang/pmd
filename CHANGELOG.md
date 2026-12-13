@@ -7,11 +7,77 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 for the toolchain. The `.pd` binary format is versioned separately; see
 `SPEC.md`.
 
+## [1.0.21] - 2026-12-13
+
+ZoneMap block skipping, packaging fix, and a native-compiler panic
+fix. Binary format 1.2 and the 116-opcode set are unchanged: there
+is no new opcode. MCP stays at 20 tools.
+
+### Added
+
+- **ZoneMap block skipping** in the interpreter: per-block
+  min/max/count/NaN-count metadata (1024-element blocks) over arena
+  and owned `vec<f64>` buffers, cached per buffer and ownership
+  generation (mutation installs a new generation; stale metadata
+  is never reused). The consecutive `cmp_*_f` + `select_zero` +
+  `reduce_sum` and `cmp_*_f` + `reduce_count` patterns skip blocks
+  whose min/max prove the predicate cannot match; everything else
+  falls back to the ordinary full scan, and native AOT is
+  unchanged. Results are bit-identical to the unfused frames,
+  including NaN (never matches gt/lt/eq), infinities, and the
+  -0.0 empty/all-(-0.0) sum. `PMD_ZONEMAP=off` disables skipping.
+  `pmd zonemap <file> [--json]` reports buffer block metadata and
+  prunable pattern sites without executing the program;
+  `examples/zonemap.pds` is runnable.
+- **glibc dynamic Linux build**: `pmd-1.0.21-linux-x86_64-glibc.tar.gz`
+  joins the musl static tarballs, and the `.deb` now ships the
+  glibc binary with `Depends: libc6 (>= 2.34), libsqlite3-0`. The
+  musl static-pie build has no dynamic loader, so interpreter
+  SQLite, FFI, and TLS fail there with "Dynamic loading not
+  supported"; that limitation is now documented in the install
+  guides, and `scripts/smoke-release.sh` verifies packaged
+  binaries against `examples/sqlite.pds` and `examples/ffi.pds`
+  (glibc passes, musl fails with the documented message). No
+  aarch64 glibc tarball yet (no cross sysroot in the release
+  environment); aarch64 remains musl-only with the same documented
+  limitation. `install.sh` downloads the glibc build by default on
+  x86_64 (`PMD_LIBC=musl` overrides).
+
+### Fixed
+
+- **Native compiler panic on an empty main segment**: a
+  function-only program (for example an HTTP handler with no main
+  code) made `pmd build --target x86_64` panic in the register
+  allocator, which indexed its barrier table at
+  `segment.start == frames.len()`. Empty segments have no frames
+  and need no barrier; such programs now build and run (empty main
+  exits 0) on x86_64 and AArch64.
+
+### Measured
+
+- Same-session, shared AMD EPYC VM, interpreter, median of 9
+  including startup, outputs identical zonemap on/off: sorted 1M
+  arena, threshold at 99% selectivity, 200 filter-reduce passes:
+  12.6 ms vs 510.3 ms off; 50% selectivity: 149.4 vs 504.1 ms;
+  no-skip repeating data (every block spans the threshold):
+  295.0 vs 512.5 ms — that gain is the single fused pass, not
+  skipping, and is published as such. Host-kernel measurement:
+  metadata build about 1.1-2.1 ms per 1M elements; unsorted random
+  data skips 0 blocks and the kernel measured about 0.82x a plain
+  single-pass scan in one session. Full tables and the focused
+  regression gate against 1.0.20 are in `benchmarks/RESULTS.md`;
+  no workload regressed beyond shared-host noise.
+- Release verification: `pmd difftest --seed 20261213 --count
+  10000 --native 200` passes 10,000/10,000 with 200 native x86_64
+  executions in 842 ms; 258 tests (251 previous + 7 new in
+  `tests/review121.rs`: equivalence across distributions,
+  predicates, thresholds and block sizes, NaN/Inf/-0.0 edges,
+  generation invalidation, owned-mutation freshness, loop reuse,
+  empty-main AOT regression).
+
 ## [1.0.20] - 2026-12-13
 
-Linear-scan register allocation release (next proposal-audit item
-after expanded SIMD fusion, reimplemented clean-room; no code
-copied, Pmd's identity unchanged). Binary format 1.2 and the
+Linear-scan register allocation release. Binary format 1.2 and the
 116-opcode set are unchanged: there is no new opcode. MCP stays
 at 20 tools.
 
@@ -60,9 +126,7 @@ at 20 tools.
 
 ## [1.0.19] - 2026-12-13
 
-Expanded SIMD operator fusion release (next proposal-audit item
-after versioned memory ownership, reimplemented clean-room; no
-code copied). Binary format 1.2 and the 116-opcode set are
+Expanded SIMD operator fusion release. Binary format 1.2 and the 116-opcode set are
 unchanged: there is no new opcode. MCP stays at 20 tools.
 
 ### Added
@@ -135,9 +199,7 @@ unchanged: there is no new opcode. MCP stays at 20 tools.
 
 ## [1.0.18] - 2026-12-13
 
-Versioned memory ownership release (next proposal-audit item after
-schedule hints/autotuning, reimplemented clean-room; no code
-copied). Binary format 1.2 and the 116-opcode set are unchanged:
+Versioned memory ownership release. Binary format 1.2 and the 116-opcode set are unchanged:
 there is no new opcode. Owned buffers ride in the existing arena
 descriptor with kind=1 (older verifiers reject kind != 0, so an
 ownership program fails closed on a pre-1.0.18 verifier instead of
@@ -201,8 +263,7 @@ unchanged. MCP grows from 19 to 20 tools (`ownership`).
 
 ## [1.0.17] - 2026-12-13
 
-Hardware schedule hints and automatic hardware tuning release
-(proposal items 2 and 3, reimplemented clean-room; no code copied).
+Hardware schedule hints and automatic hardware tuning release.
 Binary format 1.2 and 116 opcodes are unchanged: the schedule hint
 rides in a previously reserved `.pd` header word that older
 decoders ignore, and pre-1.0.17 files decode with no hint. MCP
@@ -250,10 +311,7 @@ hint never grants a capability.
 
 ## [1.0.16] - 2026-12-12
 
-Differential-testing, bounds-evidence, and telemetry release,
-following the proposal review in
-`PMD-Rul-inspired-improvements.md` (techniques reimplemented
-clean-room for Pmd; no code copied). Binary format 1.2 and 116
+Differential testing, bounds evidence and telemetry release. Binary format 1.2 and 116
 opcodes are unchanged; MCP grows from 16 to 18 tools (`difftest`,
 `telemetry`). **Behaviour change:** the verifier's bounds analysis
 now also rejects statically proven out-of-bounds `bytes_get`,
@@ -318,10 +376,9 @@ branch. No cross-language claim is made from this round.
 
 Schedule hints, autotuning, versioned memory ownership, expanded
 SIMD fusion, linear-scan register allocation, ZoneMap, columnar
-execution, and formal soundness verification from the same
-proposal are **not** in this release; their audited status and
-implementation order are recorded in `docs/LIMITATIONS.md` and
-`ROADMAP.md`. Token savings for AI agents remain unproven.
+execution, and formal soundness verification are **not** in this
+release; their status and implementation order are recorded in
+`docs/LIMITATIONS.md` and `ROADMAP.md`. Token savings for AI agents remain unproven.
 
 ## [1.0.15] - 2026-12-12
 

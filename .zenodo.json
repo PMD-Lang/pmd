@@ -5,7 +5,7 @@
             "name": "Pham Van Thuong"
         }
     ],
-    "description": "Pmd is a binary programming language designed for AI agents to write, verify, and run. Programs are graphs of fixed 16-byte instruction frames in the .pd format, checked by a static verifier before execution. The single pmd binary provides an interpreter, a native AOT compiler for Linux x86_64 and AArch64 covering all 116 opcodes, Pmd Web, a package manager, and agent tooling including an MCP server (pmd mcp) and an LSP server. Version 1.0.20, released 2026-12-13. Website: https://pmdlang.com. Repository: https://github.com/PMD-Lang/pmd. Dual-licensed under MIT OR Apache-2.0; see LICENSE-MIT and LICENSE-APACHE.",
+    "description": "Pmd is a binary programming language designed for AI agents to write, verify, and run. Programs are graphs of fixed 16-byte instruction frames in the .pd format, checked by a static verifier before execution. The single pmd binary provides an interpreter, a native AOT compiler for Linux x86_64 and AArch64 covering all 116 opcodes, Pmd Web, a package manager, and agent tooling including an MCP server (pmd mcp) and an LSP server. Version 1.0.21, released 2026-12-13. Website: https://pmdlang.com. Repository: https://github.com/PMD-Lang/pmd. Dual-licensed under MIT OR Apache-2.0; see LICENSE-MIT and LICENSE-APACHE.",
     "keywords": [
         "programming language",
         "AI agents",
@@ -34,5 +34,5 @@
     ],
     "title": "Pmd Language",
     "upload_type": "software",
-    "version": "1.0.20"
+    "version": "1.0.21"
 }

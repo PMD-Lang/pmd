@@ -97,7 +97,7 @@ Security problems do **not** belong in a public issue — see
 Open an issue describing the problem you want to solve before building a
 large feature. For anything that touches the format, the opcode set, or
 the verifier, include how existing `.pd` programs are affected and how
-the change would be specified in `SPEC.md`. Small, focused proposals get
+the change would be specified in `SPEC.md`. Small, focused changes get
 reviewed fastest.
 
 ## Pull requests

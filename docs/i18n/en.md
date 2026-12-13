@@ -56,7 +56,7 @@ cargo build --release
 
 ## Status
 
-Version 1.0.20 (Phase 9). The full specification is SPEC.md (English); this page is a summary.
+Version 1.0.21 (Phase 9). The full specification is SPEC.md (English); this page is a summary.
 
 ## Known limits
 
@@ -99,3 +99,4 @@ Native x86_64 fused vector chains now cover up to three chained f64 binops with 
 ## Linear-scan register allocation (1.0.20)
 
 Native x86_64 AOT allocates scalar i64/bool/f64 values to r8..r11 by linear scan over SSA live intervals; the frame slot stays the spill home, intervals end at calls/merges/loop boundaries, and `PMD_REGALLOC=off` restores pure frame-slot emission. AArch64 and the interpreter are unchanged. No new opcodes (116), binary format 1.2 unchanged, MCP still 20 tools, 251 tests.
+ZoneMap block skipping (1.0.21): the interpreter caches per-block min/max metadata over arena/owned vec<f64> buffers (keyed by ownership generation) and skips blocks that provably cannot match cmp+select_zero+reduce_sum or cmp+reduce_count patterns; results are bit-identical, PMD_ZONEMAP=off disables it, `pmd zonemap` reports metadata. A glibc dynamic Linux build ships next to the musl static one (musl cannot dlopen, so interpreter SQLite/FFI/TLS need the glibc build or .deb), and an empty-main native-compiler panic is fixed. No new opcodes (116), binary format 1.2 unchanged, MCP still 20 tools, 258 tests.

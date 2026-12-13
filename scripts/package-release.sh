@@ -1,14 +1,22 @@
 #!/bin/sh
 # Build Pmd release artifacts into dist/:
-#   pmd-<version>-linux-x86_64.tar.gz
-#   pmd-<version>-linux-aarch64.tar.gz   (if the rustc target is usable)
-#   pmd_<version>_amd64.deb
+#   pmd-<version>-linux-x86_64.tar.gz         musl static-pie
+#   pmd-<version>-linux-x86_64-glibc.tar.gz   glibc dynamic
+#   pmd-<version>-linux-aarch64.tar.gz        musl static
+#   pmd-<version>-linux-aarch64-glibc.tar.gz  glibc dynamic, only
+#       when an aarch64 glibc cross toolchain is available
+#   pmd_<version>_amd64.deb                   glibc binary,
+#       Depends: libc6 (>= 2.34), libsqlite3-0
 #   SHA256SUMS
-# The x86_64 binary is built for x86_64-unknown-linux-musl when that
-# target is installed (static, no glibc floor), else the host gnu
-# target. The aarch64 binary uses aarch64-unknown-linux-musl with
-# rust-lld (self-contained); if that target is missing the script
-# says so and still produces the x86_64 artifacts.
+#
+# Why two libc flavours (1.0.21): the musl static-pie binary has no
+# dynamic loader, so interpreter features that dlopen system
+# libraries — SQLite (libsqlite3), FFI, and TLS (system OpenSSL) —
+# fail with "Dynamic loading not supported" in that build. The
+# glibc dynamic build dlopens normally and is the one to use for
+# SQLite/FFI/TLS from the interpreter; the musl build remains for
+# environments without a suitable glibc and for native AOT output
+# (compiled programs do not depend on the toolchain's libc).
 set -eu
 cd "$(dirname "$0")/.."
 VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
@@ -32,18 +40,21 @@ stage() {
     echo "built $DIST/$name.tar.gz"
 }
 
-# --- linux x86_64 ---
+# --- linux x86_64, musl static ---
 if rustup target list --installed 2>/dev/null | grep -qx 'x86_64-unknown-linux-musl'; then
     cargo build --release --target x86_64-unknown-linux-musl
-    X86_BIN=target/x86_64-unknown-linux-musl/release/pmd
+    X86_MUSL_BIN=target/x86_64-unknown-linux-musl/release/pmd
+    stage "pmd-$VERSION-linux-x86_64" "$X86_MUSL_BIN"
 else
-    echo "note: x86_64-unknown-linux-musl not installed; using host gnu target"
-    cargo build --release
-    X86_BIN=target/release/pmd
+    echo "WARNING: x86_64-unknown-linux-musl not installed; skipping musl x86_64 tarball" >&2
 fi
-stage "pmd-$VERSION-linux-x86_64" "$X86_BIN"
 
-# --- linux aarch64 ---
+# --- linux x86_64, glibc dynamic ---
+cargo build --release --target x86_64-unknown-linux-gnu
+X86_GLIBC_BIN=target/x86_64-unknown-linux-gnu/release/pmd
+stage "pmd-$VERSION-linux-x86_64-glibc" "$X86_GLIBC_BIN"
+
+# --- linux aarch64, musl static ---
 if rustup target list --installed 2>/dev/null | grep -qx 'aarch64-unknown-linux-musl'; then
     # rust-lld is self-contained for musl targets; no cross gcc needed.
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
@@ -56,13 +67,27 @@ else
     echo "  rustup target add aarch64-unknown-linux-musl" >&2
 fi
 
-# --- .deb amd64 ---
+# --- linux aarch64, glibc dynamic (needs a cross sysroot) ---
+if command -v aarch64-linux-gnu-gcc >/dev/null 2>&1 && \
+   rustup target list --installed 2>/dev/null | grep -qx 'aarch64-unknown-linux-gnu'; then
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+        cargo build --release --target aarch64-unknown-linux-gnu
+    stage "pmd-$VERSION-linux-aarch64-glibc" \
+        target/aarch64-unknown-linux-gnu/release/pmd
+else
+    echo "note: no aarch64 glibc cross toolchain (aarch64-linux-gnu-gcc" >&2
+    echo "+ aarch64-unknown-linux-gnu target); skipping aarch64-glibc" >&2
+    echo "tarball. The aarch64 musl build has the dlopen limitation" >&2
+    echo "documented in INSTALL_UBUNTU.md." >&2
+fi
+
+# --- .deb amd64 (glibc binary: dlopen works) ---
 if command -v dpkg-deb >/dev/null 2>&1; then
     DEBROOT="$DIST/debroot"
     rm -rf "$DEBROOT"
     mkdir -p "$DEBROOT/DEBIAN" "$DEBROOT/usr/bin" \
         "$DEBROOT/usr/share/doc/pmd" "$DEBROOT/usr/share/pmd/examples"
-    cp "$X86_BIN" "$DEBROOT/usr/bin/pmd"
+    cp "$X86_GLIBC_BIN" "$DEBROOT/usr/bin/pmd"
     chmod 755 "$DEBROOT/usr/bin/pmd"
     cp README.md SPEC.md CHANGELOG.md LICENSE-MIT NOTICE llms.txt llms-full.txt AGENTS.md "$DEBROOT/usr/share/doc/pmd/"
     cp -r examples/. "$DEBROOT/usr/share/pmd/examples/"
@@ -72,12 +97,15 @@ Version: $VERSION
 Section: devel
 Priority: optional
 Architecture: amd64
+Depends: libc6 (>= 2.34), libsqlite3-0
 Maintainer: Pham Van Thuong <thuong@pmdlang.com>
 Homepage: https://pmdlang.com
 Description: Pmd fixed-frame binary language for AI agents
  Verifier, assembler, interpreter, AOT native compiler
  (x86_64/AArch64), Pmd Web HTTP server, package manager,
  MCP/LSP servers and a frame debugger. No external crates.
+ This package ships the glibc dynamic build, so interpreter
+ SQLite, FFI, and TLS can dlopen system libraries.
 CONTROL
     chmod 755 "$DEBROOT" "$DEBROOT/DEBIAN" "$DEBROOT/usr" "$DEBROOT/usr/bin" \
         "$DEBROOT/usr/share" "$DEBROOT/usr/share/doc" "$DEBROOT/usr/share/doc/pmd" \

@@ -36,8 +36,8 @@ body:
     id: version
     attributes:
       label: Pmd version
-      description: Output of `pmd --version` (for example `pmd 1.0.20`).
-      placeholder: "pmd 1.0.20"
+      description: Output of `pmd --version` (for example `pmd 1.0.21`).
+      placeholder: "pmd 1.0.21"
     validations:
       required: true
   - type: dropdown

@@ -51,6 +51,7 @@ pub mod pkg;
 pub mod proof;
 pub mod scaffold;
 pub mod schedule;
+pub mod zonemap;
 
 /// Toolchain version (the crate version), reported by `pmd --version`,
 /// the MCP server, and the LSP server.
@@ -59,6 +60,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub use aot::{aot_supported_op, compile_aot, regalloc_stats, AotTarget, RegAllocStats};
 pub use ownership::{ownership_report, OwnedVec, OwnershipReport, OwnershipToken};
 pub use schedule::{EffectiveSchedule, Fusion, Locality, ScheduleHint};
+pub use zonemap::{zonemap_report, Predicate, ScanStats, ZoneBlock, ZoneMap, ZoneMapReport};
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -5239,6 +5241,19 @@ struct Executor<'a, const TELEMETRY: bool> {
     /// Token generation issued by each ownership frame executed
     /// in this run: frame index -> (arena index, generation).
     owned_tokens: HashMap<usize, (usize, u64)>,
+    /// ZoneMap metadata cache (1.0.21): arena index -> metadata for
+    /// the buffer generation it was built from. A mutation installs
+    /// a new generation, so stale metadata is never reused (the
+    /// generation is checked before every use).
+    zonemaps: HashMap<usize, zonemap::ZoneMap>,
+    /// ZoneMap block skipping enabled (`PMD_ZONEMAP=off` disables;
+    /// results are identical either way).
+    zonemap_enabled: bool,
+    /// Cumulative zone-map scan statistics for this run.
+    zonemap_stats: zonemap::ScanStats,
+    /// Cache of prunable pattern sites by frame (pattern shape is
+    /// static; only the threshold/data vary per execution).
+    zonemap_sites: HashMap<usize, Option<zonemap::SiteEvidence>>,
 }
 
 impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
@@ -5274,6 +5289,12 @@ impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
             schedule: host_schedule(&prog.schedule),
             owned_store: HashMap::new(),
             owned_tokens: HashMap::new(),
+            zonemaps: HashMap::new(),
+            zonemap_enabled: std::env::var("PMD_ZONEMAP")
+                .map(|v| v != "off")
+                .unwrap_or(true),
+            zonemap_stats: zonemap::ScanStats::default(),
+            zonemap_sites: HashMap::new(),
         }
     }
 }
@@ -5586,6 +5607,90 @@ impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
                 self.debug_hook = Some(hook);
                 if action == DebugAction::Quit {
                     return Err(DEBUG_QUIT.to_string());
+                }
+            }
+
+            // ZoneMap block skipping (1.0.21): a consecutive
+            // cmp + select_zero + reduce_sum (or cmp +
+            // reduce_count) over an arena/owned buffer may skip
+            // blocks whose min/max prove the predicate cannot
+            // match. Results are bit-identical to the unfused
+            // frames; anything outside the pattern shape, and
+            // telemetry/debug runs, execute frame by frame.
+            if self.zonemap_enabled
+                && !TELEMETRY
+                && self.debug_hook.is_none()
+                && matches!(f.op, Op::CmpGtF | Op::CmpLtF | Op::CmpEqF)
+            {
+                let site = *self
+                    .zonemap_sites
+                    .entry(pc)
+                    .or_insert_with(|| zonemap::pattern_at(prog, pc));
+                if let Some(site) = site {
+                    let vec_frame = if prog.frames[f.a as usize].op == Op::LoadArena {
+                        f.a
+                    } else {
+                        f.b
+                    };
+                    let thr_frame = if vec_frame == f.a { f.b } else { f.a };
+                    let def = prog.frames[vec_frame as usize];
+                    let generation = if def.flags == ownership::OWN_SNAPSHOT
+                        || def.flags == ownership::OWN_MUTATE
+                    {
+                        self.owned_tokens
+                            .get(&(vec_frame as usize))
+                            .map(|&(_, g)| g)
+                    } else {
+                        Some(0)
+                    };
+                    let operands = match (
+                        generation,
+                        peek_slot(slots, start, vec_frame, pc),
+                        peek_slot(slots, start, thr_frame, pc),
+                    ) {
+                        (Some(g), Ok(Value::VecF64(xs)), Ok(Value::F64(t))) => Some((g, xs, *t)),
+                        _ => None,
+                    };
+                    if let Some((generation, xs, threshold)) = operands {
+                        let current = self
+                            .zonemaps
+                            .get(&site.arena)
+                            .is_some_and(|m| m.is_current(generation, xs.len()));
+                        if !current {
+                            // First use, mutation (new generation),
+                            // or a stale snapshot: metadata never
+                            // crosses generations; rebuild from
+                            // this data.
+                            let built = zonemap::ZoneMap::build(
+                                xs,
+                                zonemap::DEFAULT_BLOCK_SIZE,
+                                generation,
+                            );
+                            self.zonemaps.insert(site.arena, built);
+                        }
+                        let map = &self.zonemaps[&site.arena];
+                        let (value, stats, last) = if site.kind == "filter_count" {
+                            let (n, st) = map.filter_count(xs, site.predicate, threshold);
+                            (Value::I64(n), st, pc + 1)
+                        } else {
+                            let (sum, st) = map.filter_reduce_sum(xs, site.predicate, threshold);
+                            (Value::F64(sum), st, pc + 2)
+                        };
+                        self.zonemap_stats.blocks_total += stats.blocks_total;
+                        self.zonemap_stats.blocks_skipped += stats.blocks_skipped;
+                        self.zonemap_stats.elements_scanned += stats.elements_scanned;
+                        self.zonemap_stats.elements_matched += stats.elements_matched;
+                        for _ in pc..last {
+                            self.steps = self.steps.wrapping_sub(1);
+                            if self.steps == u64::MAX {
+                                return Err("step limit exceeded".into());
+                            }
+                        }
+                        self.last_deferred = Some((segment_id, last));
+                        slots[last - start] = Some(value);
+                        pc = last + 1;
+                        continue;
+                    }
                 }
             }
             let mut next = pc + 1;

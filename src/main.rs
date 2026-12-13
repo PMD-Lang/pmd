@@ -89,6 +89,11 @@ fn usage() -> ! {
                              owned buffers, snapshot/mutation
                              sites, live-token verdict (static
                              analysis only, does not run)
+  pmd zonemap <file> [--json]
+                             zone-map evidence: per-block min/max
+                             metadata for arena/owned buffers and
+                             prunable filter/reduce sites (static
+                             analysis only, does not run)
   pmd telemetry <file> [--json]
                              run with opt-in per-instruction
                              telemetry: exact execution counts per
@@ -361,6 +366,7 @@ fn main() {
             "telemetry" => cmd_telemetry(&args[1..]),
             "autotune" => cmd_autotune(&args[1..]),
             "ownership" => cmd_ownership(&args[1..]),
+            "zonemap" => cmd_zonemap(&args[1..]),
             "debug" => cmd_debug(&args[1..], false),
             "trace" => cmd_debug(&args[1..], true),
             "mcp" => {
@@ -583,6 +589,39 @@ fn cmd_ownership(args: &[String]) -> Result<(), String> {
                 ),
             }
         }
+    }
+    Ok(())
+}
+
+/// `pmd zonemap <file> [--json]`: static zone-map evidence
+/// (1.0.21, see `pmd::zonemap`). Does not execute the program.
+fn cmd_zonemap(args: &[String]) -> Result<(), String> {
+    let mut json = false;
+    let mut input: Option<PathBuf> = None;
+    for a in args {
+        if a == "--json" {
+            json = true;
+        } else if a == "--text" {
+            json = false;
+        } else if a.starts_with('-') {
+            return Err(format!("unknown zonemap option {a}"));
+        } else if input.is_none() {
+            input = Some(PathBuf::from(a));
+        } else {
+            return Err(format!("unexpected argument {a}"));
+        }
+    }
+    let path = input.ok_or("usage: pmd zonemap <file> [--json|--text]")?;
+    let prog = load(&path)?;
+    let report = pmd::zonemap_report(&prog)?;
+    if json {
+        let document = pmd::JsonValue::Obj(vec![
+            ("ok".to_string(), pmd::JsonValue::Bool(true)),
+            ("zonemap".to_string(), report.to_json()),
+        ]);
+        println!("{}", pmd::stringify_json(&document)?);
+    } else {
+        print!("{}", report.to_text());
     }
     Ok(())
 }

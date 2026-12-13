@@ -1,0 +1,8 @@
+cap stdio
+arena a f64 65536 gen seq
+%v = load_arena a
+%t = const_f64 65000
+%m = cmp_gt_f %v %t
+%s = select_zero %m %v
+%r = reduce_sum %s
+%p = print_f %r

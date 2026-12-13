@@ -575,3 +575,48 @@ Focused regression gate vs 1.0.19 (best/median of 15, ms):
 No workload regressed beyond shared-host noise. Verification:
 difftest seed 20261213, 10,000/10,000 + 400 native, 995 ms;
 251 tests.
+
+## 1.0.21 ZoneMap block skipping (2026-12-13)
+
+Same-session, shared AMD EPYC VM, outputs identical in every row.
+Interpreter end-to-end (median/best of 9 including startup, arena
+buffer loaded once, filter-reduce pattern repeated in a loop;
+`PMD_ZONEMAP=off` is the unfused cmp/select_zero/reduce_sum path):
+
+| Workload | ZoneMap on | Off | Ratio |
+|---|---:|---:|---:|
+| sorted 1M, thr 990000 (1% match) x200 | 12.6 (12.3) | 510.3 (497.3) | 40.6x |
+| sorted 1M, thr 500000 (50% match) x200 | 149.4 (147.0) | 504.1 (490.5) | 3.4x |
+| sorted 1M, thr -1 (100% match) x200 | 291.9 (285.4) | 508.3 (487.9) | 1.7x |
+| seq_mod 100 1M, thr 90 (no block skippable) x200 | 295.0 (288.5) | 512.5 (499.3) | 1.7x |
+| sorted 65536, thr 65000 x2000 | 6.0 (5.8) | 299.0 (294.5) | 49.9x |
+| sorted 1M, thr 990000 x1 (includes metadata build) | 9.4 (9.0) | 15.9 (15.4) | 1.7x |
+
+Attribution, stated plainly: the no-skip rows still gain because
+the pattern executes as one fused pass instead of three passes
+with two intermediate vector allocations. Skipping itself is what
+the 1%-selectivity rows measure. Host-kernel measurement (1M
+elements, median of 15): metadata build 1.1-2.1 ms; sorted 1%
+selectivity skips 966/977 blocks; unsorted random data skips 0/977
+blocks at any threshold and the kernel measured 1.41 ms vs 1.16 ms
+for a plain single-pass scan (about 0.82x) in one session — on
+random data the metadata does not pay, it only costs the build
+plus per-block checks. The interpreter pattern still wins
+end-to-end there because of the fused pass, not the metadata.
+
+Focused regression gate vs 1.0.20 (baseline built from source on
+the same machine/toolchain, interleaved, best/median of 15, ms):
+
+| Workload | Interp 1.0.20 | Interp 1.0.21 | Native 1.0.20 | Native 1.0.21 |
+|---|---:|---:|---:|---:|
+| fib(27) recursion | 194.8 (197.8) | 197.1 (201.6) | 2.9 (2.9) | 2.6 (2.7) |
+| strings slice/concat/len/index x200k | 36.7 (37.4) | 37.3 (37.8) | 6.1 (6.3) | 5.9 (6.2) |
+| json parse/get/stringify x200k | 210.1 (216.2) | 208.9 (211.2) | 75.9 (91.2) | 75.8 (80.6) |
+| vector arena 1M f64, 10 passes | 78.3 (84.7) | 77.9 (83.7) | 7.1 (7.4) | 6.7 (7.1) |
+| arrays create/set/get x200k (size 16) | 50.8 (52.6) | 47.3 (47.9) | 1.8 (2.0) | 1.7 (1.8) |
+| arrays scan get x100k (size 100k) | 10.3 (10.7) | 10.3 (10.5) | 0.7 (0.9) | 0.6 (0.7) |
+| startup (print hello) | 1.6 (1.7) | 1.7 (1.8) | 0.3 (0.4) | 0.3 (0.3) |
+
+No workload regressed beyond shared-host noise. Verification:
+difftest seed 20261213, 10,000/10,000 + 200 native, 842 ms;
+258 tests.

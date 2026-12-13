@@ -731,7 +731,13 @@ fn linear_scan_regalloc(
         }
     }
     for (seg, segment) in segments.iter().enumerate() {
-        barrier[segment.start] = true;
+        // An empty segment (e.g. a function-only program whose main
+        // segment starts at frames.len()) has no frames and needs
+        // no barrier; barrier is indexed by frame, so only mark
+        // the first frame of a non-empty segment.
+        if segment.start < segment.end {
+            barrier[segment.start] = true;
+        }
         for &(_, target) in &jumps[seg] {
             if target < barrier.len() {
                 barrier[target] = true;

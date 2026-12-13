@@ -1,7 +1,7 @@
 # Pmd — known limitations and honest scope (1.0.20)
 
 This page states what Pmd does **not** do, or has not proven, as of
-1.0.20. It exists so nobody has to infer guarantees from marketing
+1.0.21. It exists so nobody has to infer guarantees from marketing
 copy. Items are keyed to the v1.0.13 technical review IDs
 (PMD-001..013) where applicable. The normative specification is
 `SPEC.md`; measured performance is in `benchmarks/RESULTS.md`.
@@ -144,63 +144,66 @@ CPU/RAM/I/O quotas beyond call depth/budget and loop bounds.
 Run untrusted Pmd the way you would run untrusted native code:
 in an OS-level sandbox you control.
 
-## Proposal audit: techniques not yet implemented (1.0.20)
+## Compiler techniques: shipped scope and remaining work (1.0.21)
 
-A 2026-12-12 proposal review (`PMD-Rul-inspired-improvements.md`,
-techniques reimplemented clean-room where adopted) was audited
-against the source. Only the listed techniques are adopted, as
-Pmd-native implementations: no Rul code, design, semantics, or
-identity is copied, and Pmd's nature does not change — a 128-bit
-binary `.pd` language for AI agents with capability security,
-proof certificates, MCP tooling, and native AOT. Where a listed
-technique would conflict with that nature, its scope is adjusted
-and documented instead of changing Pmd into something else. Shipped in 1.0.16: differential testing
-engine, static bounds evidence, per-instruction telemetry.
-Shipped in 1.0.17: hardware schedule hints and automatic hardware
-tuning. Shipped in 1.0.18: versioned memory ownership. Shipped
-in 1.0.19: expanded SIMD operator fusion. Shipped
-in 1.0.20: linear-scan register allocation (native x86_64 scalar
-values in r8..r11, frame slot as spill home, intervals truncated
-at calls/merges/loop boundaries, PMD_REGALLOC=off fallback;
-AArch64 keeps frame-slot emission). Honest scope of
-fusion: native x86_64 only — fused chains of up to three binops
-with an optional cmp/select_zero filter ending in reduce_sum or
-a vector result, bare filter-reduce, map-reduce, and standalone
-AVX2 cmp/select/select_zero with SSE2/scalar fallback. AArch64
-NEON emission and the interpreter did not change in 1.0.19;
-packed reduce_sum still reassociates (last bits may differ from
-the sequential interpreter sum for non-exact inputs), and
+Shipped in 1.0.16: differential testing engine, static bounds
+evidence, per-instruction telemetry. Shipped in 1.0.17: hardware
+schedule hints and automatic hardware tuning. Shipped in 1.0.18:
+versioned memory ownership. Shipped in 1.0.19: expanded SIMD
+operator fusion. Shipped in 1.0.20: linear-scan register
+allocation (native x86_64 scalar values in r8..r11, frame slot as
+spill home, intervals truncated at calls/merges/loop boundaries,
+PMD_REGALLOC=off fallback; AArch64 keeps frame-slot emission).
+Shipped in 1.0.21: ZoneMap block skipping (below).
+Honest scope of fusion: native x86_64 only — fused chains of up to
+three binops with an optional cmp/select_zero filter ending in
+reduce_sum or a vector result, bare filter-reduce, map-reduce, and
+standalone AVX2 cmp/select/select_zero with SSE2/scalar fallback.
+AArch64 NEON emission and the interpreter did not change in
+1.0.19; packed reduce_sum still reassociates (last bits may differ
+from the sequential interpreter sum for non-exact inputs), and
 fusion=off disables chain fusion with identical results while
-standalone AVX2 is width dispatch. Honest
-scope of ownership: owned `vec<f64>` buffers in main code only
+standalone AVX2 is width dispatch. Honest scope of ownership:
+owned `vec<f64>` buffers in main code only
 (`own`/`own_snapshot`/`own_mutate`, generation tokens tracked by
 the verifier, runtime generation check never disabled) — it does
 not cover the whole heap, other element types, or functions;
 mutation inside a counted loop or under a condition followed by
-further mutation is rejected rather than supported, and a
-snapshot after a mutation must come from the `own_mutate` result.
+further mutation is rejected rather than supported, and a snapshot
+after a mutation must come from the `own_mutate` result.
 Interpreter mutation clones the operand vector (measured about
 2.1x a plain add chain for x2,000 mutations of a 1000-element
 buffer; native mutation aliases the installed slot and ties).
-Honest scope of the 1.0.17 pair: hints advise the
-interpreter vector kernels (chunk/workers/locality; parallel above
-65,536 elements) and native fusion/width-cap only — worker
-parallelism does not apply to native code, `reduce_sum` remains
-sequential for bit-identical results, and `align` rounds chunk
-sizes but does not guarantee allocation alignment. The autotuner
-tunes one fused vector workload shape; its winner is a measured
-schedule for that shape and size on that CPU, not a guarantee for
-other programs.
-Already present in part before 1.0.16: SIMD operator fusion for
-the binop/binop/cmp/select_zero/reduce_sum vector chain (AVX2/
-SSE2/NEON; expanded in 1.0.19 as above), static bounds analysis
-(extended in 1.0.16), arena descriptors with generation kinds,
-copy-on-write arrays/JSON.
-Not implemented, in planned order: ZoneMap block skipping
-and columnar execution (no columnar kernel exists), and formal
-soundness verification (no machine-checked proof of verifier or
-codegen soundness exists; certificates state their scope and
-trusted computing base instead). No claim is made that Pmd is
-faster than Rul, C, or Rust on any workload without a
-same-algorithm, same-thread-count measurement; see
-`benchmarks/RESULTS.md`.
+Honest scope of the 1.0.17 pair: hints advise the interpreter
+vector kernels (chunk/workers/locality; parallel above 65,536
+elements) and native fusion/width-cap only — worker parallelism
+does not apply to native code, `reduce_sum` remains sequential for
+bit-identical results, and `align` rounds chunk sizes but does not
+guarantee allocation alignment. The autotuner tunes one fused
+vector workload shape; its winner is a measured schedule for that
+shape and size on that CPU, not a guarantee for other programs.
+Honest scope of ZoneMap (1.0.21): per-block min/max/count/NaN-count
+metadata (1024-element blocks) over arena and owned `vec<f64>`
+buffers in the interpreter, applied only to the consecutive
+cmp + select_zero + reduce_sum and cmp + reduce_count patterns
+whose vector comes directly from such a buffer. Metadata is cached
+per buffer and ownership generation; mutation installs a new
+generation and stale metadata is never reused. Everything else
+falls back to the ordinary full scan, and native AOT is unchanged.
+Unsorted data whose blocks all span the predicate threshold cannot
+be skipped and gains nothing from the metadata (measured and
+published in `benchmarks/RESULTS.md`); `PMD_ZONEMAP=off` disables
+skipping with identical results. Already present in part before
+1.0.16: SIMD operator fusion for the
+binop/binop/cmp/select_zero/reduce_sum vector chain
+(AVX2/SSE2/NEON; expanded in 1.0.19 as above), static bounds
+analysis (extended in 1.0.16), arena descriptors with generation
+kinds, copy-on-write arrays/JSON.
+Not implemented, in planned order: columnar execution (no columnar
+kernel exists) and formal soundness verification (no
+machine-checked proof of verifier or codegen soundness exists;
+certificates state their scope and trusted computing base
+instead). No claim is made that Pmd is faster than C or Rust on
+any workload without a same-algorithm, same-thread-count
+measurement; see `benchmarks/RESULTS.md`.
+

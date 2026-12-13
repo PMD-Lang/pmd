@@ -1,6 +1,6 @@
 # Pmd — full reference for AI agents
 
-> Pmd (`.pd`) 1.0.20: a general-purpose programming language designed
+> Pmd (`.pd`) 1.0.21: a general-purpose programming language designed
 > for AI agents to write software in. Fixed 16-byte (128-bit) binary
 > instruction frames in SSA form, 116 opcodes, typed lanes, declared
 > capabilities, bounded recursion, single-pass static verification,
@@ -897,3 +897,4 @@ Native x86_64 fused vector chains now cover up to three chained f64 binops with 
 ## Linear-scan register allocation (1.0.20)
 
 Native x86_64 AOT allocates scalar i64/bool/f64 values to r8..r11 by linear scan over SSA live intervals; the frame slot remains the spill home and is always stored unless every use is inside the interval. Intervals end at calls, control-flow merges, loop boundaries, and any frame that may clobber the pool, so uses past an interval reload the slot exactly as before. PMD_REGALLOC=off restores pure frame-slot emission. AArch64 and the interpreter are unchanged. No new opcodes (116), binary format 1.2 unchanged, MCP still 20 tools, 251 tests. See SPEC.md section 23 and benchmarks/RESULTS.md for measured numbers, including compile-latency cost.
+ZoneMap block skipping (1.0.21): the interpreter caches per-block min/max metadata over arena/owned vec<f64> buffers (keyed by ownership generation) and skips blocks that provably cannot match cmp+select_zero+reduce_sum or cmp+reduce_count patterns; results are bit-identical, PMD_ZONEMAP=off disables it, `pmd zonemap` reports metadata. A glibc dynamic Linux build ships next to the musl static one (musl cannot dlopen, so interpreter SQLite/FFI/TLS need the glibc build or .deb), and an empty-main native-compiler panic is fixed. No new opcodes (116), binary format 1.2 unchanged, MCP still 20 tools, 258 tests.

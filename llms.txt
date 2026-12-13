@@ -1,6 +1,6 @@
 # Pmd
 
-> Pmd (`.pd`) 1.0.20 is a general-purpose programming language designed
+> Pmd (`.pd`) 1.0.21 is a general-purpose programming language designed
 > for AI agents to write software in. Programs are fixed 16-byte
 > (128-bit) binary instruction frames in SSA form — 116 opcodes, typed
 > lanes, declared capabilities, bounded recursion — verified in a
@@ -14,7 +14,7 @@
 - Source: https://github.com/PMD-Lang/pmd
 - Contact: thuong@pmdlang.com
 - License: MIT OR Apache-2.0
-- Current release: Pmd 1.0.20
+- Current release: Pmd 1.0.21
 
 ## Performance (1.0.6 benchmarks)
 
@@ -115,7 +115,15 @@ Pmd `/api/hello` 4964 req/s vs Go `net/http` 4893 (`/health`
   linear-scan register allocation in native x86_64 AOT (scalar
   values in r8..r11, frame slot as spill home, PMD_REGALLOC=off
   fallback; AArch64 frame-slot unchanged). MCP still 20 tools,
-  251 tests.
+  251 tests. The 1.0.21 addition: ZoneMap block skipping in the
+  interpreter (per-block min/max metadata over arena/owned
+  buffers, generation-keyed cache, cmp+select_zero+reduce_sum and
+  cmp+reduce_count patterns, bit-identical results,
+  PMD_ZONEMAP=off, `pmd zonemap` evidence), a glibc dynamic Linux
+  build alongside the musl static one (musl cannot dlopen, so
+  interpreter SQLite/FFI/TLS need the glibc build or .deb), and a
+  native-compiler empty-main panic fix. MCP still 20 tools,
+  258 tests.
   Resources: `pmd://spec`, `pmd://opcodes`, `pmd://llms`,
   `pmd://llms-full`, `pmd://agents`, `pmd://examples/*`.
   Prompts: `write-program`, `review-program`, `explain-program`,

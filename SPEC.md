@@ -1639,3 +1639,29 @@ emission and the interpreter are unchanged in 1.0.20; no opcode is
 added (116) and binary format 1.2 is unchanged. Measured
 same-session numbers, including compile-latency cost, are recorded
 in `benchmarks/RESULTS.md`.
+
+## 24. ZoneMap block skipping (1.0.21)
+
+The interpreter maintains per-block zone-map metadata — minimum,
+maximum, element count, and NaN count over 1024-element blocks —
+for arena and owned `vec<f64>` buffers, cached per buffer and
+ownership generation (§21). A mutation installs a new generation,
+so metadata from an older generation is never reused. When the
+consecutive frames `cmp_gt_f`/`cmp_lt_f`/`cmp_eq_f` (vector from
+such a buffer, scalar threshold) + `select_zero` + `reduce_sum`,
+or the comparison + `reduce_count`, execute with intermediates
+used only inside the pattern, blocks whose min/max prove the
+predicate cannot match are skipped and the remaining blocks are
+scanned in original order. Every other shape falls back to the
+ordinary frame-by-frame execution; native AOT emission is
+unchanged. Results are bit-identical to the unfused frames: NaN
+elements never match gt/lt/eq and are excluded from min/max, a
+NaN threshold matches nothing, infinities participate in min/max,
+`-0.0 == 0.0`, and the filter-reduce sum reproduces the unfused
+`-0.0` result for empty and all-(-0.0) buffers.
+`PMD_ZONEMAP=off` disables skipping with identical results.
+`pmd zonemap <file> [--json]` reports buffer metadata and
+prunable sites without executing the program. No opcode is added
+(116), binary format 1.2 is unchanged, and MCP stays at 20 tools.
+Measured numbers, including the unsorted-data case where no block
+can be skipped, are in `benchmarks/RESULTS.md`.

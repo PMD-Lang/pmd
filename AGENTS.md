@@ -1,6 +1,6 @@
 # AGENTS.md — writing Pmd as an AI agent
 
-Pmd 1.0.20 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
+Pmd 1.0.21 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
 language designed for AI agents to write software in. This file is the short
 operating manual for writing correct `.pds` programs. The full
 reference is `llms-full.txt`; the specification is `SPEC.md`; runnable
@@ -217,6 +217,26 @@ CLI subcommands with `--json`, and MCP tools of the same names:
   boundaries, and `PMD_REGALLOC=off` restores pure frame-slot
   emission. AArch64 and the interpreter are unchanged. No new
   opcodes (116), binary format 1.2 unchanged, MCP still 20 tools.
+
+
+## ZoneMap block skipping (1.0.21)
+
+- The interpreter caches per-block min/max metadata (1024-element
+  blocks) for arena and owned `vec<f64>` buffers, keyed by buffer
+  and ownership generation. The consecutive pattern
+  `cmp_*_f` (buffer vs scalar) + `select_zero` + `reduce_sum`, or
+  `cmp_*_f` + `reduce_count`, skips blocks that provably cannot
+  match; write the pattern as consecutive SSA frames with the
+  vector taken directly from `load_arena`/`own_snapshot`/
+  `own_mutate` to get skipping. Results are bit-identical on/off;
+  `PMD_ZONEMAP=off` disables it. Unsorted data may skip nothing.
+- `pmd zonemap <file> [--json]` shows buffer block metadata and
+  prunable sites without running the program. Example:
+  `examples/zonemap.pds`. Native AOT is unchanged; no new opcodes
+  (116), binary format 1.2, MCP still 20 tools.
+- Packaging: the musl static tarball cannot dlopen, so interpreter
+  SQLite/FFI/TLS fail there with "Dynamic loading not supported".
+  Use the `-glibc` tarball or the `.deb` for those features.
 
 ## Performance (1.0.6)
 

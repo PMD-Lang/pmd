@@ -9,12 +9,16 @@
 #   PMD_DOWNLOAD=1 ./install.sh        download from GitHub Releases
 #                                      (PMD-Lang/pmd; set PMD_VERSION to
 #                                      pin a version, default: latest
-#                                      known release placeholder below)
+#                                      known release placeholder below;
+#                                      PMD_LIBC=glibc|musl picks the
+#                                      build, default glibc on x86_64
+#                                      so interpreter SQLite/FFI/TLS
+#                                      can dlopen, musl elsewhere)
 #
 # Default prefix: $HOME/.local (binary lands in $prefix/bin/pmd).
 set -eu
 PREFIX=${1:-"$HOME/.local"}
-VERSION=${PMD_VERSION:-1.0.20}
+VERSION=${PMD_VERSION:-1.0.21}
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 case "$(uname -m)" in
@@ -36,8 +40,19 @@ if [ -n "${PMD_TARBALL:-}" ]; then
     BIN=$(find "$TMP" -maxdepth 2 -name pmd -type f | head -n 1)
 elif [ -n "${PMD_DOWNLOAD:-}" ]; then
     # Release assets are published at github.com/PMD-Lang/pmd releases
-    # as pmd-<version>-linux-<arch>.tar.gz (see scripts/package-release.sh).
-    URL="https://github.com/PMD-Lang/pmd/releases/download/v$VERSION/pmd-$VERSION-linux-$ARCH.tar.gz"
+    # as pmd-<version>-linux-<arch>[-glibc].tar.gz (see
+    # scripts/package-release.sh). The plain name is the musl static
+    # build, which cannot dlopen (no interpreter SQLite/FFI/TLS).
+    LIBC=${PMD_LIBC:-}
+    if [ -z "$LIBC" ]; then
+        if [ "$ARCH" = x86_64 ]; then LIBC=glibc; else LIBC=musl; fi
+    fi
+    case "$LIBC" in
+        glibc) SUFFIX="-glibc" ;;
+        musl) SUFFIX="" ;;
+        *) echo "PMD_LIBC must be glibc or musl" >&2; exit 1 ;;
+    esac
+    URL="https://github.com/PMD-Lang/pmd/releases/download/v$VERSION/pmd-$VERSION-linux-$ARCH$SUFFIX.tar.gz"
     TMP=$(mktemp -d)
     echo "downloading $URL"
     if command -v curl >/dev/null 2>&1; then

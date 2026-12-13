@@ -13,7 +13,7 @@
 **Pmd est un langage de programmation binaire conçu pour que les agents IA écrivent des logiciels avec, les vérifient et les exécutent.** Les programmes sont des graphes de trames d'instructions fixes de 16 octets. Un vérificateur statique contrôle la structure, les bornes, les types, les limites d'appel et les autorisations avant toute exécution, et la forme assembleur symbolique (`.pds`) garde les programmes lisibles pour les humains comme pour les agents.
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.20](https://img.shields.io/badge/Version-1.0.20-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.21](https://img.shields.io/badge/Version-1.0.21-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -27,6 +27,7 @@
 - Aucune crate externe ; Cargo suffit pour compiler
 - **Fusion d'opérateurs SIMD étendue (1.0.19)** — les chaînes vectorielles fusionnées natives x86_64 couvrent désormais jusqu'à trois binops f64 enchaînés avec un filtre cmp/select_zero optionnel, se terminant par reduce_sum ou un vecteur stocké, plus le filter-reduce nu et le map-reduce à un binop ; les vec cmp/select/select_zero autonomes émettent de l'AVX2 (repli SSE2/scalaire inchangé, le width cap force toujours SSE2, fusion=off désactive la fusion de chaînes avec des résultats identiques). Aucun nouvel opcode (116), format binaire 1.2 inchangé, MCP toujours 20 outils, 246 tests. L'émission AArch64 NEON et l'interpréteur sont inchangés ; le reduce_sum packé réassocie toujours comme avant.
 - **Allocation de registres par balayage linéaire (1.0.20)** — l'AOT natif x86_64 alloue les valeurs scalaires i64/bool/f64 dans r8..r11 par balayage linéaire des intervalles de vie SSA ; l'emplacement de frame reste le spill home, les intervalles se terminent aux appels/fusions/boucles, `PMD_REGALLOC=off` restaure l'émission frame-slot pure. AArch64 et interpréteur inchangés. Aucun nouvel opcode (116), format binaire 1.2 inchangé, MCP toujours 20 outils, 251 tests.
+- **Saut de blocs ZoneMap (1.0.21)** — l'interpréteur met en cache les métadonnées min/max par bloc pour les buffers arena/owned `vec<f64>` (par génération de propriété) et saute les blocs qui ne peuvent pas correspondre au motif cmp+select_zero+reduce_sum ou cmp+reduce_count ; résultats bit-identiques, `PMD_ZONEMAP=off` désactive, `pmd zonemap` rapporte les métadonnées. Aussi un build Linux glibc dynamique à côté du musl statique (musl ne peut pas dlopen, SQLite/FFI/TLS de l'interpréteur exige glibc/.deb) et correction d'un panic du compilateur natif avec main vide. Aucun nouvel opcode (116), format binaire 1.2 inchangé, MCP toujours 20 outils, 258 tests.
 
 **Benchmarks et support IA (1.0.6) :** les mêmes charges mesurées dans 11 langages (Pmd interpréteur/natif, Rust, Go, C, C++, Java, Zig, Node, Deno, Bun, Python ; meilleur de 5 démarrage inclus, ligne de démarrage meilleur de 20, sorties vérifiées égales ; méthode, tableaux et limites complets dans `benchmarks/RESULTS.md`, reproductible avec `python3 benchmarks/bench.py`). Cette mesure a tourné sur un hôte partagé différent et plus chargé (AMD EPYC 9D64) que l'enregistrement 1.0.6, donc les chiffres absolus ne sont pas directement comparables entre versions ; `benchmarks/RESULTS.md` contient aussi des mesures avant/après de la même session. Les écarts sous ~20 % sont des égalités. Pmd natif est le plus rapide en vector (7.5 ms), au démarrage (0.6 ms) et au balayage de tableau (1.3 ms), et à égalité avec Zig en écriture+lecture de fichier (93.6 contre 94.0 ms) ; fib (8.0 ms) perd contre C/C++/Zig/Rust/Go et bat Bun/Java/Node/Deno/Python ; les chaînes (18.8 ms) perdent contre Go/C/Zig/Bun et battent Rust/C++/Java/Node/Deno/Python ; JSON (201.5 ms) bat Go/Zig/Java/Node/Deno/Python et perd contre Bun et les parseurs Rust/C/C++ écrits à la main (non comparable — voir RESULTS.md) ; arrays (7.1 ms) perdent contre Rust/Go/C/Zig. HTTP sur une seule connexion keep-alive : Pmd `/api/hello` 4964 req/s contre Go `net/http` 4893 (`/health` 5790 contre 4996, `/` 3713 contre 4649). Le vérifieur a contrôlé un programme de 100k frames en 171.4 ms. Le serveur MCP expose **20 outils** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`, `difftest`, `telemetry`, `autotune`, `ownership`) avec diagnostics structurés (code d'erreur stable, position frame/ligne, conseil de correction), plus `llms.txt`, `llms-full.txt`, `AGENTS.md` et des programmes `examples/agent/` exécutables pour les agents IA.
 
@@ -45,6 +46,7 @@
 
 | Version | Points forts |
 |---|---|
+| 1.0.21 | ZoneMap block skipping (interpreter min/max metadata, generation-keyed, bit-identical, PMD_ZONEMAP=off); glibc dynamic Linux build + .deb Depends (musl dlopen limitation documented); empty-main AOT panic fix; no new opcodes, binary format 1.2 unchanged, MCP 20 tools, 258 tests. |
 | 1.0.20 | Linear-scan register allocation (native x86_64 scalar values in r8..r11, frame slot spill home, PMD_REGALLOC=off fallback); MCP 20, 251. |
 | 1.0.19 | Fusion d'opérateurs SIMD étendue : chaînes fusionnées natives x86_64 jusqu'à trois binops avec filtre cmp/select_zero optionnel se terminant par reduce_sum ou un résultat vectoriel, filter-reduce nu, map-reduce, cmp/select/select_zero autonomes en AVX2 ; correction du -0.0 en fin de chaîne fusionnée ; aucun nouvel opcode, format binaire 1.2 inchangé, MCP 20 outils, 246 tests. |
 | 1.0.18 | Propriété mémoire versionnée pour les tampons `vec<f64>` possédés (`own`/`own_snapshot`/`own_mutate`, jetons de génération vérifiés statiquement, contrôle de génération à l’exécution toujours actif ; code principal uniquement, aucun nouvel opcode, format binaire 1.2 inchangé, `pmd ownership`) ; MCP passe à 20 outils. |
@@ -68,7 +70,7 @@ Détails complets de chaque version : [CHANGELOG.md](./CHANGELOG.md).
 
 ## Installation
 
-Téléchargez Pmd 1.0.20 depuis les [GitHub Releases](https://github.com/PMD-Lang/pmd/releases) : archives pour Linux x86_64 et AArch64 ou paquet Debian, vérifiables avec `SHA256SUMS`.
+Téléchargez Pmd 1.0.21 depuis les [GitHub Releases](https://github.com/PMD-Lang/pmd/releases) : archives pour Linux x86_64 et AArch64 ou paquet Debian, vérifiables avec `SHA256SUMS`.
 
 ```sh
 ./install.sh
@@ -78,6 +80,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-La version stable actuelle est 1.0.20. La spécification complète se trouve dans [SPEC.md](SPEC.md) (en anglais) ; cette page est un résumé.
+La version stable actuelle est 1.0.21. La spécification complète se trouve dans [SPEC.md](SPEC.md) (en anglais) ; cette page est un résumé.
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com
