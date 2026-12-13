@@ -160,7 +160,9 @@ fn effective_schedule_clamps_to_cpu() {
 }
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("pmd117-{}-{}", name, std::process::id()));
+    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("pmd117-{}-{}-{}", name, std::process::id(), n));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -188,7 +190,19 @@ fn native_fusion_off_and_width_cap_execute_identically() {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let out = Command::new(&exe).output().unwrap();
+        // Executing a just-written binary can transiently fail
+        // with ETXTBSY under parallel test load; retry spawn.
+        let mut out = None;
+        for _ in 0..20 {
+            match Command::new(&exe).output() {
+                Ok(o) => {
+                    out = Some(o);
+                    break;
+                }
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            }
+        }
+        let out = out.expect("native binary should spawn");
         assert!(out.status.success(), "spec {spec}: {:?}", out.status);
         let lines: Vec<String> = String::from_utf8(out.stdout)
             .unwrap()
