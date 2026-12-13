@@ -1,6 +1,6 @@
 # AGENTS.md — writing Pmd as an AI agent
 
-Pmd 1.0.16 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
+Pmd 1.0.17 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
 language designed for AI agents to write software in. This file is the short
 operating manual for writing correct `.pds` programs. The full
 reference is `llms-full.txt`; the specification is `SPEC.md`; runnable
@@ -144,6 +144,27 @@ CLI subcommands with `--json`, and MCP tools of the same names:
 - **`telemetry`** (`pmd telemetry <file>`, MCP `telemetry`): opt-in
   exact per-opcode/per-frame execution counts. Counts only, no
   operand values. Default off; keep it off in standard benchmarks.
+
+## Schedule hints and autotuning (1.0.17)
+
+- **Schedule hints** are advice only: optional top-level
+  `schedule width 4 chunk 8192 workers 2 align 32 locality stream
+  fusion on` directive, `pmd run/build --schedule SPEC`,
+  `pmd run --no-schedule`, `PMD_SCHEDULE` host override. Results
+  are bit-identical for every schedule; width/workers clamp to the
+  CPU; hints never grant capabilities. Interpreter vector kernels
+  honor chunk/workers/locality (parallel above 65,536 elements);
+  native honors `fusion off` and a width cap; `reduce_sum` stays
+  sequential; `align` rounds chunk sizes, it is not an allocation
+  guarantee. The hint rides in a reserved `.pd` header word —
+  binary format stays 1.2 and old programs run unchanged.
+- **`autotune`** (`pmd autotune [--budget-ms N] [--sizes a,b,c]
+  [--deterministic] [--off] [--json]`, MCP `autotune`): measures
+  schedule candidates on this CPU within a budget, verifies each
+  against a scalar oracle before accepting it, caches the winner
+  per CPU + compiler version + size. Report median/spread,
+  speedup, tuning cost, and break-even honestly, including sizes
+  where tuning does not help.
 
 ## Performance (1.0.6)
 

@@ -29,7 +29,7 @@ cargo build --release
 ./target/release/pmd new --lambda myfn  # AWS Lambda custom runtime scaffold
 ```
 
-**Benchmark và hỗ trợ AI (1.0.6):** cùng các workload đo trên 11 ngôn ngữ (Pmd interpreter/native, Rust, Go, C, C++, Java, Zig, Node, Deno, Bun, Python; best of 5 gồm startup, dòng startup best of 20, output đã đối chiếu bằng nhau; phương pháp, bảng và giới hạn đầy đủ trong `benchmarks/RESULTS.md`, chạy lại bằng `python3 benchmarks/bench.py`). Đợt đo này chạy trên host chia sẻ khác và bận hơn (AMD EPYC 9D64) so với bản ghi 1.0.6, nên số tuyệt đối không so trực tiếp giữa hai bản; `benchmarks/RESULTS.md` có thêm số đo trước/sau trong cùng một phiên. Chênh lệch dưới ~20% coi như hòa. Pmd native nhanh nhất ở vector (7.5 ms), startup (0.6 ms) và array scan (1.3 ms), hòa Zig ở file write+read (93.6 so với 94.0 ms); fib (8.0 ms) thua C/C++/Zig/Rust/Go và thắng Bun/Java/Node/Deno/Python; strings (18.8 ms) thua Go/C/Zig/Bun và thắng Rust/C++/Java/Node/Deno/Python; JSON (201.5 ms) thắng Go/Zig/Java/Node/Deno/Python và thua Bun cùng các parser Rust/C/C++ viết tay (không cùng điều kiện — xem RESULTS.md); arrays (7.1 ms) thua Rust/Go/C/Zig. HTTP một kết nối keep-alive: Pmd `/api/hello` 4964 req/s so với Go `net/http` 4893 (`/health` 5790 so với 4996, `/` 3713 so với 4649). Verifier kiểm tra chương trình 100k frame trong 171.4 ms. MCP server có **18 tools** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`, `difftest`, `telemetry`) với chẩn đoán có cấu trúc (mã lỗi ổn định, vị trí frame/dòng, gợi ý sửa), cùng `llms.txt`, `llms-full.txt`, `AGENTS.md` và chương trình `examples/agent/` chạy được cho AI agent.
+**Benchmark và hỗ trợ AI (1.0.6):** cùng các workload đo trên 11 ngôn ngữ (Pmd interpreter/native, Rust, Go, C, C++, Java, Zig, Node, Deno, Bun, Python; best of 5 gồm startup, dòng startup best of 20, output đã đối chiếu bằng nhau; phương pháp, bảng và giới hạn đầy đủ trong `benchmarks/RESULTS.md`, chạy lại bằng `python3 benchmarks/bench.py`). Đợt đo này chạy trên host chia sẻ khác và bận hơn (AMD EPYC 9D64) so với bản ghi 1.0.6, nên số tuyệt đối không so trực tiếp giữa hai bản; `benchmarks/RESULTS.md` có thêm số đo trước/sau trong cùng một phiên. Chênh lệch dưới ~20% coi như hòa. Pmd native nhanh nhất ở vector (7.5 ms), startup (0.6 ms) và array scan (1.3 ms), hòa Zig ở file write+read (93.6 so với 94.0 ms); fib (8.0 ms) thua C/C++/Zig/Rust/Go và thắng Bun/Java/Node/Deno/Python; strings (18.8 ms) thua Go/C/Zig/Bun và thắng Rust/C++/Java/Node/Deno/Python; JSON (201.5 ms) thắng Go/Zig/Java/Node/Deno/Python và thua Bun cùng các parser Rust/C/C++ viết tay (không cùng điều kiện — xem RESULTS.md); arrays (7.1 ms) thua Rust/Go/C/Zig. HTTP một kết nối keep-alive: Pmd `/api/hello` 4964 req/s so với Go `net/http` 4893 (`/health` 5790 so với 4996, `/` 3713 so với 4649). Verifier kiểm tra chương trình 100k frame trong 171.4 ms. MCP server có **19 tools** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`, `difftest`, `telemetry`, `autotune`) với chẩn đoán có cấu trúc (mã lỗi ổn định, vị trí frame/dòng, gợi ý sửa), cùng `llms.txt`, `llms-full.txt`, `AGENTS.md` và chương trình `examples/agent/` chạy được cho AI agent.
 
 | Workload | Pmd interp | Pmd native | Rust -O | Go | C -O2 | C++ -O2 | Java | Zig | Node | Deno | Bun | Python |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -56,7 +56,7 @@ cargo build --release
 
 ## Trạng thái
 
-Phiên bản 1.0.16 (Giai đoạn 9). Đặc tả đầy đủ ở SPEC.md (tiếng Anh); trang này là bản tóm tắt.
+Phiên bản 1.0.17 (Giai đoạn 9). Đặc tả đầy đủ ở SPEC.md (tiếng Anh); trang này là bản tóm tắt.
 
 ## Giới hạn đã biết
 
@@ -83,3 +83,7 @@ Repair không tự thêm capability theo mặc định: phê duyệt bằng `--a
 ## Kiểm thử differential, bằng chứng bounds, telemetry (1.0.16)
 
 Engine kiểm thử differential (`pmd difftest`, 10.000 chương trình có seed đối chiếu oracle + tập con native), bằng chứng bounds tĩnh trong proof certificate (phân tích hằng số + khoảng), telemetry theo từng instruction dạng opt-in (`pmd telemetry`); MCP tăng lên 18 tool.
+
+## Gợi ý lịch và tự động tinh chỉnh (1.0.17)
+
+Gợi ý lịch phần cứng (directive `schedule`, `pmd run/build --schedule`, `PMD_SCHEDULE`) gợi ý độ rộng vector, kích thước chunk, số worker, alignment, locality và fusion; kết quả giống hệt từng bit với mọi lịch và binary format 1.2 không đổi. `pmd autotune` đo các ứng viên trong ngân sách thời gian, kiểm chứng từng ứng viên với oracle vô hướng, và cache cấu hình thắng theo CPU + phiên bản compiler + kích thước workload; MCP tăng lên 19 tool.

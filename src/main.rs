@@ -6,7 +6,10 @@ use std::process::exit;
 use pmd::http::{parse_project_config, HttpServer, ServerConfig, DEFAULT_BIND, DEFAULT_PORT};
 use pmd::pkg::load_program_file;
 use pmd::scaffold::{scaffold_files, Template};
-use pmd::{compile_aot, decompile, inspect, run, verify_and_stamp, AotTarget, Program};
+use pmd::{
+    compile_aot, decompile, inspect, run, run_with_schedule, verify_and_stamp, AotTarget, Program,
+    ScheduleHint,
+};
 
 const VERSION: &str = concat!(
     "pmd ",
@@ -16,7 +19,7 @@ const VERSION: &str = concat!(
 
 fn usage() -> ! {
     eprintln!(
-        "{VERSION}\n\nUsage:\n  pmd new <dir>            create a new Pmd project\n  pmd new --web <dir>      create a Pmd Web project (handler + static site)\n  pmd serve [dir|.pds] [--port N] [--host IP] [--docroot DIR] [--no-gzip] [--chunked-response] [--tls-cert PEM --tls-key PEM]\n                             run the HTTP server (default: current dir,\n                             127.0.0.1:8080; --host 0.0.0.0 exposes it)\n  pmd dev [dir] [...]      alias for pmd serve\n  pmd check <file.pds|.pd> verify a program\n  pmd build <file.pds|.pd> [-o out]  [--target pd|x86_64|aarch64|windows-x86_64|macos-arm64]\n                             build .pd bytecode (default) or a native\n                             executable (Linux x86_64/aarch64 full;\n                             Windows/macOS core subset)\n  pmd run <file.pds|.pd>   verify and run\n  pmd inspect <file>       show header summary\n  pmd decompile <file.pd>  print symbolic listing\n  pmd install [dir] [--locked]\n                             resolve path/git/registry dependencies,\n                             fetch into .pmd/packages, write pmd.lock\n                             (--locked verifies checksums, no refresh)\n  pmd publish [dir] --registry <dir>\n                             publish this package version into a\n                             registry directory (immutable versions)\n  pmd fmt [file...] [--check]  format .pds source\n  pmd repair <file.pds> [--json] [--max-rounds N] [--write] [--out FILE]
+        "{VERSION}\n\nUsage:\n  pmd new <dir>            create a new Pmd project\n  pmd new --web <dir>      create a Pmd Web project (handler + static site)\n  pmd serve [dir|.pds] [--port N] [--host IP] [--docroot DIR] [--no-gzip] [--chunked-response] [--tls-cert PEM --tls-key PEM]\n                             run the HTTP server (default: current dir,\n                             127.0.0.1:8080; --host 0.0.0.0 exposes it)\n  pmd dev [dir] [...]      alias for pmd serve\n  pmd check <file.pds|.pd> verify a program\n  pmd build <file.pds|.pd> [-o out]  [--target pd|x86_64|aarch64|windows-x86_64|macos-arm64]\n                             build .pd bytecode (default) or a native\n                             executable (Linux x86_64/aarch64 full;\n                             Windows/macOS core subset)\n  pmd run <file.pds|.pd> [--schedule SPEC|--no-schedule]\n                             verify and run; SPEC is a hardware\n                             schedule hint override (advice only,\n                             e.g. width=4,chunk=8192,workers=2,\n                             align=32,locality=stream,fusion=on);\n                             --no-schedule runs baseline scheduling\n  pmd inspect <file>       show header summary\n  pmd decompile <file.pd>  print symbolic listing\n  pmd install [dir] [--locked]\n                             resolve path/git/registry dependencies,\n                             fetch into .pmd/packages, write pmd.lock\n                             (--locked verifies checksums, no refresh)\n  pmd publish [dir] --registry <dir>\n                             publish this package version into a\n                             registry directory (immutable versions)\n  pmd fmt [file...] [--check]  format .pds source\n  pmd repair <file.pds> [--json] [--max-rounds N] [--write] [--out FILE]
              [--allow-capability-escalation] [--allow a,b] [--deny a,b]
                              repair loop for agents: structured
                              diagnostic + machine-readable, verified
@@ -74,6 +77,13 @@ fn usage() -> ! {
                              an independent oracle; JSON diagnostic
                              with reproducing source on mismatch
                              (exit 1 on any mismatch)
+  pmd autotune [--budget-ms N] [--sizes a,b,c] [--deterministic]
+               [--off] [--no-cache] [--cache-dir DIR] [--json]
+                             automatic hardware tuning: measure
+                             schedule candidates on this CPU,
+                             verify each result against a scalar
+                             oracle, cache the winner per CPU +
+                             compiler version + workload size
   pmd telemetry <file> [--json]
                              run with opt-in per-instruction
                              telemetry: exact execution counts per
@@ -204,6 +214,7 @@ fn main() {
                 let mut input: Option<PathBuf> = None;
                 let mut out: Option<PathBuf> = None;
                 let mut target = "pd".to_string();
+                let mut schedule_over: Option<ScheduleHint> = None;
                 let mut i = 1;
                 while i < args.len() {
                     let a = &args[i];
@@ -218,6 +229,12 @@ fn main() {
                             .clone();
                     } else if let Some(v) = a.strip_prefix("--target=") {
                         target = v.to_string();
+                    } else if a == "--schedule" {
+                        i += 1;
+                        let v = args.get(i).ok_or("--schedule needs a value")?;
+                        schedule_over = Some(ScheduleHint::parse(v)?);
+                    } else if let Some(v) = a.strip_prefix("--schedule=") {
+                        schedule_over = Some(ScheduleHint::parse(v)?);
                     } else if a.starts_with('-') {
                         return Err(format!("unknown build option {a}"));
                     } else if input.is_none() {
@@ -231,6 +248,9 @@ fn main() {
                     "usage: pmd build <file.pds|.pd> [-o out]  [--target pd|x86_64|aarch64|windows-x86_64|macos-arm64]",
                 )?;
                 let mut prog = load(&path)?;
+                if let Some(over) = &schedule_over {
+                    prog.schedule = prog.schedule.overlay(over);
+                }
                 verify_and_stamp(&mut prog)?;
                 if target == "pd" || target == "bytecode" {
                     let out = out.unwrap_or_else(|| path.with_extension("pd"));
@@ -276,9 +296,34 @@ fn main() {
                 Ok(())
             }
             "run" => {
-                let path = Path::new(args.get(1).ok_or("usage: pmd run <file>")?);
-                let prog = load(path)?;
-                let output = run(&prog)?;
+                let mut input: Option<PathBuf> = None;
+                let mut schedule_over: Option<Option<ScheduleHint>> = None;
+                let mut i = 1;
+                while i < args.len() {
+                    let a = &args[i];
+                    if a == "--schedule" {
+                        i += 1;
+                        let v = args.get(i).ok_or("--schedule needs a value")?;
+                        schedule_over = Some(Some(ScheduleHint::parse(v)?));
+                    } else if let Some(v) = a.strip_prefix("--schedule=") {
+                        schedule_over = Some(Some(ScheduleHint::parse(v)?));
+                    } else if a == "--no-schedule" {
+                        schedule_over = Some(None);
+                    } else if a.starts_with('-') {
+                        return Err(format!("unknown run option {a}"));
+                    } else if input.is_none() {
+                        input = Some(PathBuf::from(a));
+                    } else {
+                        return Err(format!("unexpected argument {a}"));
+                    }
+                    i += 1;
+                }
+                let path = input.ok_or("usage: pmd run <file> [--schedule SPEC|--no-schedule]")?;
+                let prog = load(&path)?;
+                let output = match &schedule_over {
+                    None => run(&prog)?,
+                    Some(over) => run_with_schedule(&prog, over.as_ref())?,
+                };
                 for line in &output.lines {
                     println!("{line}");
                 }
@@ -309,6 +354,7 @@ fn main() {
             "publish" => cmd_publish(&args[1..]),
             "difftest" => cmd_difftest(&args[1..]),
             "telemetry" => cmd_telemetry(&args[1..]),
+            "autotune" => cmd_autotune(&args[1..]),
             "debug" => cmd_debug(&args[1..], false),
             "trace" => cmd_debug(&args[1..], true),
             "mcp" => {
@@ -383,6 +429,104 @@ fn cmd_difftest(args: &[String]) -> Result<(), String> {
     } else {
         exit(1);
     }
+}
+
+/// `pmd autotune`: automatic hardware tuning (1.0.17, see
+/// `pmd::schedule`). Measures schedule candidates on this CPU,
+/// verifies each against a scalar oracle, caches the winner.
+fn cmd_autotune(args: &[String]) -> Result<(), String> {
+    let mut json = false;
+    let mut config = pmd::schedule::AutotuneConfig::default();
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        let value = |i: &mut usize, flag: &str| -> Result<String, String> {
+            *i += 1;
+            args.get(*i)
+                .cloned()
+                .ok_or_else(|| format!("{flag} needs a value"))
+        };
+        if a == "--json" {
+            json = true;
+        } else if a == "--deterministic" {
+            config.deterministic = true;
+        } else if a == "--off" {
+            config.off = true;
+        } else if a == "--no-cache" {
+            config.cache_dir = None;
+        } else if a == "--budget-ms" {
+            let v = value(&mut i, a)?;
+            config.budget = std::time::Duration::from_millis(parse_u64_flag(&v, a)?);
+        } else if a == "--sizes" {
+            let v = value(&mut i, a)?;
+            config.sizes = v
+                .split(',')
+                .map(|p| {
+                    p.trim()
+                        .parse::<usize>()
+                        .map_err(|_| format!("bad --sizes entry `{p}`"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            if config.sizes.is_empty() || config.sizes.contains(&0) {
+                return Err("--sizes entries must be positive".into());
+            }
+        } else if a == "--cache-dir" {
+            config.cache_dir = Some(PathBuf::from(value(&mut i, a)?));
+        } else if let Some((flag, v)) = a.split_once('=') {
+            match flag {
+                "--budget-ms" => {
+                    config.budget = std::time::Duration::from_millis(parse_u64_flag(v, flag)?)
+                }
+                "--cache-dir" => config.cache_dir = Some(PathBuf::from(v)),
+                _ => return Err(format!("unknown autotune option {a}")),
+            }
+        } else {
+            return Err(format!("unknown autotune option {a}"));
+        }
+        i += 1;
+    }
+    let report = pmd::schedule::run_autotune(&config);
+    if json {
+        println!("{}", pmd::stringify_json(&report.to_json())?);
+    } else {
+        println!(
+            "autotune: cpu {} (width {}), pmd {}, budget {} ms, tuning took {:.1} ms{}",
+            report.cpu,
+            report.cpu_width,
+            report.version,
+            report.budget_ms,
+            report.tuning_ms,
+            if report.off {
+                " (off: baseline only)"
+            } else {
+                ""
+            }
+        );
+        for s in &report.sizes {
+            match &s.best {
+                Some(best) => println!(
+                    "  size {}: baseline {:.3} ms, best [{}] {:.3} ms (median, spread {:.3} ms, verified={}{}), speedup {:.2}x",
+                    s.size,
+                    s.baseline_median_ms,
+                    if best.hint.to_spec().is_empty() {
+                        "baseline".to_string()
+                    } else {
+                        best.hint.to_spec()
+                    },
+                    best.median_ms,
+                    best.spread_ms,
+                    best.verified,
+                    if s.from_cache { ", from cache" } else { "" },
+                    s.baseline_median_ms / best.median_ms
+                ),
+                None => println!(
+                    "  size {}: baseline {:.3} ms (no tuned candidate)",
+                    s.size, s.baseline_median_ms
+                ),
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `pmd telemetry <file> [--json]`: run with opt-in

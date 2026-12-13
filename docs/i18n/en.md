@@ -29,7 +29,7 @@ cargo build --release
 ./target/release/pmd new --lambda myfn  # AWS Lambda custom runtime scaffold
 ```
 
-**Benchmarks and AI support (1.0.6):** the same workloads measured across 11 languages (Pmd interpreter/native, Rust, Go, C, C++, Java, Zig, Node, Deno, Bun, Python; best of 5 including startup, startup row best of 20, outputs cross-checked equal; full method, tables and caveats in `benchmarks/RESULTS.md`, reproduce with `python3 benchmarks/bench.py`). This run was on a different, busier shared host (AMD EPYC 9D64) than the 1.0.5 record, so absolute numbers are not comparable across releases; `benchmarks/RESULTS.md` also records same-session before/after measurements. Differences under ~20% are ties. Pmd native is fastest at vector (7.5 ms), startup (0.6 ms) and array scan (1.3 ms), and ties Zig on file write+read (93.6 vs 94.0 ms); fib (8.0 ms) loses to C/C++/Zig/Rust/Go and beats Bun/Java/Node/Deno/Python; strings (18.8 ms) lose to Go/C/Zig/Bun and beat Rust/C++/Java/Node/Deno/Python; JSON (201.5 ms) beats Go/Zig/Java/Node/Deno/Python and loses to Bun and the hand-rolled Rust/C/C++ parsers (not like-for-like — see RESULTS.md); arrays (7.1 ms) lose to Rust/Go/C/Zig. HTTP on a single keep-alive connection: Pmd `/api/hello` 4964 req/s vs Go `net/http` 4893 (`/health` 5790 vs 4996, `/` 3713 vs 4649). The verifier checked a 100k-frame program in 171.4 ms. The MCP server exposes **18 tools** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`, `difftest`, `telemetry`) with structured diagnostics (stable error code, frame/line position, fix hint), plus `llms.txt`, `llms-full.txt`, `AGENTS.md` and runnable `examples/agent/` programs for AI agents.
+**Benchmarks and AI support (1.0.6):** the same workloads measured across 11 languages (Pmd interpreter/native, Rust, Go, C, C++, Java, Zig, Node, Deno, Bun, Python; best of 5 including startup, startup row best of 20, outputs cross-checked equal; full method, tables and caveats in `benchmarks/RESULTS.md`, reproduce with `python3 benchmarks/bench.py`). This run was on a different, busier shared host (AMD EPYC 9D64) than the 1.0.5 record, so absolute numbers are not comparable across releases; `benchmarks/RESULTS.md` also records same-session before/after measurements. Differences under ~20% are ties. Pmd native is fastest at vector (7.5 ms), startup (0.6 ms) and array scan (1.3 ms), and ties Zig on file write+read (93.6 vs 94.0 ms); fib (8.0 ms) loses to C/C++/Zig/Rust/Go and beats Bun/Java/Node/Deno/Python; strings (18.8 ms) lose to Go/C/Zig/Bun and beat Rust/C++/Java/Node/Deno/Python; JSON (201.5 ms) beats Go/Zig/Java/Node/Deno/Python and loses to Bun and the hand-rolled Rust/C/C++ parsers (not like-for-like — see RESULTS.md); arrays (7.1 ms) lose to Rust/Go/C/Zig. HTTP on a single keep-alive connection: Pmd `/api/hello` 4964 req/s vs Go `net/http` 4893 (`/health` 5790 vs 4996, `/` 3713 vs 4649). The verifier checked a 100k-frame program in 171.4 ms. The MCP server exposes **19 tools** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`, `difftest`, `telemetry`, `autotune`) with structured diagnostics (stable error code, frame/line position, fix hint), plus `llms.txt`, `llms-full.txt`, `AGENTS.md` and runnable `examples/agent/` programs for AI agents.
 
 | Workload | Pmd interp | Pmd native | Rust -O | Go | C -O2 | C++ -O2 | Java | Zig | Node | Deno | Bun | Python |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -56,7 +56,7 @@ cargo build --release
 
 ## Status
 
-Version 1.0.16 (Phase 9). The full specification is SPEC.md (English); this page is a summary.
+Version 1.0.17 (Phase 9). The full specification is SPEC.md (English); this page is a summary.
 
 ## Known limits
 
@@ -83,3 +83,7 @@ Repair never adds a capability by default: approve escalation with `--allow-capa
 ## Differential testing, bounds evidence, telemetry (1.0.16)
 
 Differential testing engine (`pmd difftest`, 10,000 seeded programs vs oracle + native subset), static bounds evidence in proof certificates (constant + interval analysis), opt-in per-instruction telemetry (`pmd telemetry`); MCP grows to 18 tools.
+
+## Schedule hints and automatic tuning (1.0.17)
+
+Hardware schedule hints (`schedule` directive, `pmd run/build --schedule`, `PMD_SCHEDULE`) advise vector width, chunk size, worker count, alignment, locality, and fusion; results are bit-identical for every schedule and binary format 1.2 is unchanged. `pmd autotune` measures candidates within a time budget, verifies each against a scalar oracle, and caches the winner per CPU + compiler version + workload size; MCP grows to 19 tools.

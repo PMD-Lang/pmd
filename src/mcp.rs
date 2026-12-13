@@ -556,6 +556,27 @@ fn tools_list() -> JsonValue {
                 ]),
             ),
             tool(
+                "autotune",
+                "Automatic hardware tuning (1.0.17): measure schedule-hint candidates (vector width, chunk size, worker count, locality, fusion strategy) on this CPU within a time budget, verify every candidate's result against a scalar oracle before accepting it, and return the winning schedule per workload size with median/spread timings, speedup vs baseline, break-even runs, and tuning cost. Winners are cached per CPU + compiler version + size unless deterministic mode is on. Hints are advice only and never change program semantics. Defaults: budgetMs 2000, sizes [4096, 65536, 1000000].",
+                obj(vec![
+                    ("type", text("object")),
+                    (
+                        "properties",
+                        obj(vec![
+                            ("budgetMs", prop("integer", "Hard tuning budget in milliseconds, 0..=60000. Default: 2000.")),
+                            ("sizes", obj(vec![
+                                ("type", text("array")),
+                                ("items", obj(vec![("type", text("integer"))])),
+                                ("description", text("Workload sizes in elements. Default: [4096, 65536, 1000000].")),
+                            ])),
+                            ("deterministic", prop("boolean", "Fixed candidate order and repetitions, no cache. Default: false.")),
+                            ("off", prop("boolean", "Report the baseline schedule only. Default: false.")),
+                        ]),
+                    ),
+                    ("additionalProperties", JsonValue::Bool(false)),
+                ]),
+            ),
+            tool(
                 "telemetry",
                 "Run a Pmd program with opt-in per-instruction telemetry: exact execution counts per opcode and per frame (measured, never estimated), plus printed lines and the program error if any. Counts only — no operand values, paths, or program data are recorded. Executes the program with its declared capabilities, exactly like `run`.",
                 source_or_path_schema(),
@@ -1546,6 +1567,80 @@ fn telemetry_tool(args: &JsonValue) -> JsonValue {
     tool_result(structured, human, run.error.is_some())
 }
 
+/// `autotune`: automatic hardware tuning (1.0.17, see
+/// `crate::schedule`). No program argument; candidates are
+/// verified against a scalar oracle before they can win.
+fn autotune_tool(args: &JsonValue) -> JsonValue {
+    let mut config = crate::schedule::AutotuneConfig::default();
+    match args.get("budgetMs") {
+        None => {}
+        Some(JsonValue::Num(n)) if *n >= 0.0 && *n <= 60_000.0 && n.fract() == 0.0 => {
+            config.budget = std::time::Duration::from_millis(*n as u64);
+        }
+        Some(_) => return tool_error("autotune `budgetMs` must be an integer in 0..=60000".into()),
+    }
+    match args.get("sizes") {
+        None => {}
+        Some(JsonValue::Arr(items)) => {
+            let mut sizes = Vec::new();
+            for item in items {
+                match item {
+                    JsonValue::Num(n) if *n >= 1.0 && *n <= 16_777_216.0 && n.fract() == 0.0 => {
+                        sizes.push(*n as usize)
+                    }
+                    _ => {
+                        return tool_error(
+                            "autotune `sizes` entries must be integers in 1..=16777216".into(),
+                        )
+                    }
+                }
+            }
+            if sizes.is_empty() {
+                return tool_error("autotune `sizes` must not be empty".into());
+            }
+            config.sizes = sizes;
+        }
+        Some(_) => return tool_error("autotune `sizes` must be an array of integers".into()),
+    }
+    for (key, slot) in [
+        ("deterministic", &mut config.deterministic),
+        ("off", &mut config.off),
+    ] {
+        match args.get(key) {
+            None => {}
+            Some(JsonValue::Bool(b)) => *slot = *b,
+            Some(_) => return tool_error(format!("autotune `{key}` must be a boolean")),
+        }
+    }
+    let report = crate::schedule::run_autotune(&config);
+    let human = format!(
+        "autotune: cpu {} (width {}), tuning took {:.1} ms; {}",
+        report.cpu,
+        report.cpu_width,
+        report.tuning_ms,
+        report
+            .sizes
+            .iter()
+            .map(|s| match &s.best {
+                Some(best) => format!(
+                    "size {} best [{}] {:.3} ms vs baseline {:.3} ms",
+                    s.size,
+                    if best.hint.to_spec().is_empty() {
+                        "baseline".to_string()
+                    } else {
+                        best.hint.to_spec()
+                    },
+                    best.median_ms,
+                    s.baseline_median_ms
+                ),
+                None => format!("size {} baseline {:.3} ms", s.size, s.baseline_median_ms),
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    );
+    tool_result(report.to_json(), human, false)
+}
+
 fn call_tool(name: &str, args: &JsonValue) -> Result<JsonValue, (i64, String)> {
     // Accept the pmd_ prefix as an alias; tools/list advertises the
     // short names.
@@ -1665,6 +1760,7 @@ fn call_tool(name: &str, args: &JsonValue) -> Result<JsonValue, (i64, String)> {
         "replay" => Ok(replay_tool(args)),
         "difftest" => Ok(difftest_tool(args)),
         "telemetry" => Ok(telemetry_tool(args)),
+        "autotune" => Ok(autotune_tool(args)),
         "fmt" => {
             let source = match args.get("source") {
                 Some(JsonValue::Str(s)) => s.clone(),
@@ -1689,7 +1785,7 @@ fn call_tool(name: &str, args: &JsonValue) -> Result<JsonValue, (i64, String)> {
         other => Err((
             -32602,
             format!(
-                "unknown tool {other:?} (available: check, run, inspect, fmt, decompile, new, benchmark, explain, repair, audit, diff, budget, certify, verify_cert, record, replay, difftest, telemetry)"
+                "unknown tool {other:?} (available: check, run, inspect, fmt, decompile, new, benchmark, explain, repair, audit, diff, budget, certify, verify_cert, record, replay, difftest, telemetry, autotune)"
             ),
         )),
     }

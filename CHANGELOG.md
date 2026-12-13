@@ -7,6 +7,55 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 for the toolchain. The `.pd` binary format is versioned separately; see
 `SPEC.md`.
 
+## [1.0.17] - 2026-12-13
+
+Hardware schedule hints and automatic hardware tuning release
+(proposal items 2 and 3, reimplemented clean-room; no code copied).
+Binary format 1.2 and 116 opcodes are unchanged: the schedule hint
+rides in a previously reserved `.pd` header word that older
+decoders ignore, and pre-1.0.17 files decode with no hint. MCP
+grows from 18 to 19 tools (`autotune`). Hints are advice only —
+results are bit-identical with hints on, off, or overridden, and a
+hint never grants a capability.
+
+### Added
+
+- **Hardware schedule hints**: optional top-level directive
+  `schedule width 4 chunk 8192 workers 2 align 32 locality stream
+  fusion on` (width 1/2/4/8 f64 lanes, chunk a power of two
+  64..=1048576, workers 1..=32, align a power of two 8..=256,
+  locality auto/stream/temporal, fusion auto/on/off), host override
+  via `pmd run/build --schedule SPEC`, `pmd run --no-schedule`,
+  the `PMD_SCHEDULE` environment variable, and the
+  `run_with_schedule` API. The interpreter's vector kernels
+  (elementwise f64 arithmetic, comparisons, select/select_zero)
+  honor chunk/worker/locality with parallel execution above 65,536
+  elements; `reduce_sum` stays sequential so its result is
+  bit-identical for every schedule. Native AOT honors `fusion off`
+  (no fused chain emission) and a width cap (`width <= 2` skips the
+  AVX2 path via the existing runtime dispatch); width and workers
+  always clamp to what the CPU actually supports. `align` is an
+  advisory chunk-rounding hint, not an allocation-alignment
+  guarantee.
+- **Automatic hardware tuning** (`pmd autotune [--budget-ms N]
+  [--sizes a,b,c] [--deterministic] [--off] [--no-cache]
+  [--cache-dir DIR] [--json]`, MCP `autotune`): measures schedule
+  candidates (width/chunk/workers/locality/fusion) on a fused
+  vector workload within a fixed time budget, verifies every
+  candidate's result against a scalar oracle before its timing is
+  accepted (a wrong result can never win), and caches the winner
+  per CPU identity + compiler version + workload size
+  (`~/.cache/pmd/autotune`, `PMD_AUTOTUNE_CACHE` to move or disable
+  it). Deterministic mode fixes candidate order/repetitions and
+  skips the cache; `--off` reports the baseline only. The report
+  carries median, spread, speedup vs baseline, tuning cost, and
+  break-even runs, including sizes where tuning does not help.
+- Release verification: `pmd difftest --seed 20261213 --count 10000
+  --native 200` passes 10,000/10,000 with 200 native executions;
+  229 tests; focused same-session regression benchmark against
+  1.0.16 in `benchmarks/RESULTS.md` (no workload regressed beyond
+  noise; tuned vector interpreter run measured separately).
+
 ## [1.0.16] - 2026-12-12
 
 Differential-testing, bounds-evidence, and telemetry release,

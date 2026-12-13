@@ -49,12 +49,14 @@ pub mod mcp;
 pub mod pkg;
 pub mod proof;
 pub mod scaffold;
+pub mod schedule;
 
 /// Toolchain version (the crate version), reported by `pmd --version`,
 /// the MCP server, and the LSP server.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub use aot::{aot_supported_op, compile_aot, AotTarget};
+pub use schedule::{EffectiveSchedule, Fusion, Locality, ScheduleHint};
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -881,6 +883,11 @@ pub struct Program {
     /// from `.pd`). Assembler-populated diagnostic metadata only; it is
     /// not encoded in the `.pd` format and does not affect execution.
     pub frame_lines: Vec<u32>,
+    /// Hardware schedule hint (1.0.17): optimization advice only,
+    /// packed into the reserved header word at bytes 60..64.
+    /// Never affects semantics or capabilities; older decoders
+    /// ignore those bytes and run the same program unscheduled.
+    pub schedule: ScheduleHint,
 }
 
 /// Equality compares the program itself, not diagnostic metadata:
@@ -899,6 +906,7 @@ impl PartialEq for Program {
             && self.max_call_depth == other.max_call_depth
             && self.call_budget == other.call_budget
             && self.frames == other.frames
+            && self.schedule == other.schedule
     }
 }
 
@@ -916,6 +924,7 @@ impl Default for Program {
             call_budget: DEFAULT_CALL_BUDGET,
             frames: Vec::new(),
             frame_lines: Vec::new(),
+            schedule: ScheduleHint::default(),
         }
     }
 }
@@ -1022,6 +1031,12 @@ impl Program {
         out[48..52].copy_from_slice(&self.max_call_depth.to_le_bytes());
         out[52..56].copy_from_slice(&self.call_budget.to_le_bytes());
         out[56..60].copy_from_slice(&(self.globals.len() as u32).to_le_bytes());
+        // Bytes 60..64 were reserved (zero) before 1.0.17; they now
+        // carry the packed schedule hint. The format stays 1.2:
+        // older decoders ignore the word, and the body checksum
+        // does not cover the header, so old and new tools read
+        // each other's files.
+        out[60..64].copy_from_slice(&self.schedule.pack().to_le_bytes());
         out.extend_from_slice(&body);
         out
     }
@@ -1218,6 +1233,8 @@ impl Program {
             call_budget,
             frame_lines: vec![0; frames.len()],
             frames,
+            // Schedule hint word (1.0.17); zero in older files.
+            schedule: ScheduleHint::unpack(u32::from_le_bytes(bytes[60..64].try_into().unwrap())),
         })
     }
 }
@@ -3764,6 +3781,18 @@ fn assemble_inner(source: &str) -> Result<Program, String> {
             }
             continue;
         }
+        if head == "schedule" {
+            if cur_fn.is_some() {
+                return Err(format!("line {line}: schedule directive inside a function"));
+            }
+            // schedule width 4 chunk 8192 workers 2 align 32
+            //          locality stream|temporal|auto fusion on|off|auto
+            // Advice only: never changes semantics or capabilities.
+            let spec = tokens[1..].join(" ");
+            let hint = ScheduleHint::parse(&spec).map_err(|e| format!("line {line}: {e}"))?;
+            prog.schedule = prog.schedule.overlay(&hint);
+            continue;
+        }
         if head == "arena" {
             if cur_fn.is_some() {
                 return Err(format!("line {line}: arena directive inside a function"));
@@ -4322,6 +4351,11 @@ pub fn decompile(prog: &Program) -> String {
     }
     out.push_str(&format!("limit call_depth {}\n", prog.max_call_depth));
     out.push_str(&format!("limit call_budget {}\n", prog.call_budget));
+    let directive = prog.schedule.to_directive();
+    if !directive.is_empty() {
+        out.push_str(&directive);
+        out.push('\n');
+    }
     for (i, a) in prog.arenas.iter().enumerate() {
         let gen = match a.gen {
             1 => "seq".to_string(),
@@ -4585,6 +4619,9 @@ pub fn inspect(prog: &Program) -> String {
         prog.call_budget,
         if prog.caps == 0 { "(none)".to_string() } else { cap::names(prog.caps).join(",") }
     );
+    if !prog.schedule.is_empty() {
+        out.push_str(&format!("{}\n", prog.schedule.to_directive()));
+    }
     for g in &prog.globals {
         out.push_str(&format!(
             "{} {} {}\n",
@@ -5081,6 +5118,10 @@ struct Executor<'a, const TELEMETRY: bool> {
     /// `None` in normal runs, so the hot loop pays one
     /// predictable branch per frame.
     telemetry: Option<Vec<u64>>,
+    /// Effective hardware schedule for vector kernels (1.0.17):
+    /// the program's hint, possibly overlaid by the host
+    /// (`PMD_SCHEDULE` / `run_with_schedule`). Advice only.
+    schedule: EffectiveSchedule,
 }
 
 impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
@@ -5113,7 +5154,23 @@ impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
             last_deferred: None,
             next_segment_id: 0,
             telemetry: None,
+            schedule: host_schedule(&prog.schedule),
         }
+    }
+}
+
+/// Resolve the schedule a run actually uses: the program hint,
+/// overlaid by the `PMD_SCHEDULE` environment variable when set
+/// (`off` disables hints entirely; otherwise a `key=value` spec).
+/// An unparsable value is ignored — a hint must never break a run.
+fn host_schedule(prog_hint: &ScheduleHint) -> EffectiveSchedule {
+    match std::env::var("PMD_SCHEDULE") {
+        Ok(v) if v == "off" => ScheduleHint::default().effective(),
+        Ok(v) => match ScheduleHint::parse(&v) {
+            Ok(over) => prog_hint.overlay(&over).effective(),
+            Err(_) => prog_hint.effective(),
+        },
+        Err(_) => prog_hint.effective(),
     }
 }
 
@@ -5511,20 +5568,23 @@ impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
                         (Value::F64(x), Value::F64(y)) => Value::F64(apply(*x, *y)),
                         (Value::VecF64(xs), Value::F64(y)) => {
                             let y = *y;
+                            // Scheduled kernel (1.0.17): chunk /
+                            // workers / width from the hint;
+                            // results are bit-identical either way.
                             Value::VecF64(match f.op {
-                                Op::AddF => xs.iter().map(|&x| x + y).collect(),
-                                Op::SubF => xs.iter().map(|&x| x - y).collect(),
-                                Op::MulF => xs.iter().map(|&x| x * y).collect(),
-                                _ => xs.iter().map(|&x| x / y).collect(),
+                                Op::AddF => self.schedule.map_f64(xs, |x| x + y),
+                                Op::SubF => self.schedule.map_f64(xs, |x| x - y),
+                                Op::MulF => self.schedule.map_f64(xs, |x| x * y),
+                                _ => self.schedule.map_f64(xs, |x| x / y),
                             })
                         }
                         (Value::F64(x), Value::VecF64(ys)) => {
                             let x = *x;
                             Value::VecF64(match f.op {
-                                Op::AddF => ys.iter().map(|&y| x + y).collect(),
-                                Op::SubF => ys.iter().map(|&y| x - y).collect(),
-                                Op::MulF => ys.iter().map(|&y| x * y).collect(),
-                                _ => ys.iter().map(|&y| x / y).collect(),
+                                Op::AddF => self.schedule.map_f64(ys, |y| x + y),
+                                Op::SubF => self.schedule.map_f64(ys, |y| x - y),
+                                Op::MulF => self.schedule.map_f64(ys, |y| x * y),
+                                _ => self.schedule.map_f64(ys, |y| x / y),
                             })
                         }
                         (Value::VecF64(xs), Value::VecF64(ys)) => {
@@ -5532,10 +5592,10 @@ impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
                                 return Err(format!("frame {pc}: vector length mismatch"));
                             }
                             Value::VecF64(match f.op {
-                                Op::AddF => xs.iter().zip(ys).map(|(&x, &y)| x + y).collect(),
-                                Op::SubF => xs.iter().zip(ys).map(|(&x, &y)| x - y).collect(),
-                                Op::MulF => xs.iter().zip(ys).map(|(&x, &y)| x * y).collect(),
-                                _ => xs.iter().zip(ys).map(|(&x, &y)| x / y).collect(),
+                                Op::AddF => self.schedule.map2_f64(xs, ys, |x, y| x + y),
+                                Op::SubF => self.schedule.map2_f64(xs, ys, |x, y| x - y),
+                                Op::MulF => self.schedule.map2_f64(xs, ys, |x, y| x * y),
+                                _ => self.schedule.map2_f64(xs, ys, |x, y| x / y),
                             })
                         }
                         _ => return Err(format!("frame {pc}: bad operands")),
@@ -5543,7 +5603,7 @@ impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
                 }
                 Op::NegF => match peek_slot(slots, start, f.a, pc)? {
                     Value::F64(x) => Value::F64(-*x),
-                    Value::VecF64(xs) => Value::VecF64(xs.iter().map(|x| -x).collect()),
+                    Value::VecF64(xs) => Value::VecF64(self.schedule.map_f64(xs, |x| -x)),
                     _ => return Err(format!("frame {pc}: bad operand")),
                 },
                 Op::AddI | Op::SubI | Op::MulI | Op::DivI => {
@@ -5575,17 +5635,17 @@ impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
                         (Value::VecF64(xs), Value::F64(y)) => {
                             let y = *y;
                             Value::VecBool(match f.op {
-                                Op::CmpGtF => xs.iter().map(|&x| x > y).collect(),
-                                Op::CmpLtF => xs.iter().map(|&x| x < y).collect(),
-                                _ => xs.iter().map(|&x| x == y).collect(),
+                                Op::CmpGtF => self.schedule.map_bool(xs, |x| x > y),
+                                Op::CmpLtF => self.schedule.map_bool(xs, |x| x < y),
+                                _ => self.schedule.map_bool(xs, |x| x == y),
                             })
                         }
                         (Value::F64(x), Value::VecF64(ys)) => {
                             let x = *x;
                             Value::VecBool(match f.op {
-                                Op::CmpGtF => ys.iter().map(|&y| x > y).collect(),
-                                Op::CmpLtF => ys.iter().map(|&y| x < y).collect(),
-                                _ => ys.iter().map(|&y| x == y).collect(),
+                                Op::CmpGtF => self.schedule.map_bool(ys, |y| x > y),
+                                Op::CmpLtF => self.schedule.map_bool(ys, |y| x < y),
+                                _ => self.schedule.map_bool(ys, |y| x == y),
                             })
                         }
                         (Value::VecF64(xs), Value::VecF64(ys)) => {
@@ -5593,9 +5653,9 @@ impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
                                 return Err(format!("frame {pc}: vector length mismatch"));
                             }
                             Value::VecBool(match f.op {
-                                Op::CmpGtF => xs.iter().zip(ys).map(|(&x, &y)| x > y).collect(),
-                                Op::CmpLtF => xs.iter().zip(ys).map(|(&x, &y)| x < y).collect(),
-                                _ => xs.iter().zip(ys).map(|(&x, &y)| x == y).collect(),
+                                Op::CmpGtF => self.schedule.map2_bool(xs, ys, |x, y| x > y),
+                                Op::CmpLtF => self.schedule.map2_bool(xs, ys, |x, y| x < y),
+                                _ => self.schedule.map2_bool(xs, ys, |x, y| x == y),
                             })
                         }
                         _ => return Err(format!("frame {pc}: bad operands")),
@@ -5626,13 +5686,7 @@ impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
                             if ms.len() != xs.len() || xs.len() != ys.len() {
                                 return Err(format!("frame {pc}: vector length mismatch"));
                             }
-                            Value::VecF64(
-                                ms.iter()
-                                    .zip(xs)
-                                    .zip(ys)
-                                    .map(|((&m, &x), &y)| if m { x } else { y })
-                                    .collect(),
-                            )
+                            Value::VecF64(self.schedule.select_f64(ms, xs, ys))
                         }
                         _ => return Err(format!("frame {pc}: bad operands")),
                     }
@@ -5646,12 +5700,7 @@ impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
                             if ms.len() != xs.len() {
                                 return Err(format!("frame {pc}: vector length mismatch"));
                             }
-                            Value::VecF64(
-                                ms.iter()
-                                    .zip(xs)
-                                    .map(|(&m, &x)| if m { x } else { 0.0 })
-                                    .collect(),
-                            )
+                            Value::VecF64(self.schedule.select_zero_f64(ms, xs))
                         }
                         _ => return Err(format!("frame {pc}: bad operands")),
                     }
@@ -7206,6 +7255,32 @@ pub fn run(prog: &Program) -> Result<RunOutput, String> {
             .stack_size(256 * 1024 * 1024)
             .spawn_scoped(scope, || {
                 let mut exec = Executor::<false>::new(prog, EffectMode::Live, None);
+                exec.exec_segment(prog.main_entry, prog.frames.len(), &[], &[], 0)?;
+                Ok(exec.out)
+            })
+            .map_err(|e| format!("cannot spawn interpreter thread: {e}"))?;
+        handle
+            .join()
+            .map_err(|_| "interpreter thread panicked".to_string())?
+    })
+}
+
+/// Like `run`, with a host schedule override overlaid on the
+/// program's hint (1.0.17). `None` disables hints entirely
+/// (baseline scheduling). Results are identical either way.
+pub fn run_with_schedule(prog: &Program, over: Option<&ScheduleHint>) -> Result<RunOutput, String> {
+    verify(prog)?;
+    let schedule = match over {
+        Some(h) => prog.schedule.overlay(h).effective(),
+        None => ScheduleHint::default().effective(),
+    };
+    std::thread::scope(|scope| {
+        let handle = std::thread::Builder::new()
+            .name("pmd-interpreter".to_string())
+            .stack_size(256 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                let mut exec = Executor::<false>::new(prog, EffectMode::Live, None);
+                exec.schedule = schedule;
                 exec.exec_segment(prog.main_entry, prog.frames.len(), &[], &[], 0)?;
                 Ok(exec.out)
             })

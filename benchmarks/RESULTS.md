@@ -387,3 +387,51 @@ the same session (best/median of 9, startup included): fib(27)
 Differential testing release verification: 10,000 seeded
 programs (seed 20261212) plus 200 native x86_64 executions, all
 passing. No cross-language claim is made from this round.
+
+## Schedule hints + autotuning round (1.0.17, recorded 2026-12-13)
+
+Same-session measurements on this shared VM (AMD EPYC 9D25, 4 vCPU
+visible, AVX-512F+AVX2), release builds, outputs identical in
+every comparison. Absolute numbers carry neighbor noise; small
+differences are ties.
+
+Focused regression gate, 1.0.16 vs 1.0.17 interleaved, best
+(median) of 15 including startup, via `focused_compare.py`:
+
+| Workload | Interp 1.0.16 | Interp 1.0.17 | Native 1.0.16 | Native 1.0.17 |
+|---|---:|---:|---:|---:|
+| fib(27) recursion | 193.8 (198.8) | 197.2 (203.1) | 2.8 (3.0) | 2.7 (2.8) |
+| strings slice/concat/len/index x200k | 36.7 (37.7) | 37.6 (38.6) | 6.1 (6.4) | 6.2 (6.8) |
+| json parse/get/stringify x200k | 204.7 (209.1) | 205.7 (208.3) | 76.3 (83.8) | 75.5 (79.8) |
+| vector arena 1M f64, 10 passes | 81.4 (82.7) | 81.3 (85.3) | 7.2 (7.3) | 7.0 (7.2) |
+| arrays create/set/get x200k (size 16) | 52.6 (53.6) | 51.5 (53.6) | 1.9 (2.2) | 1.8 (1.9) |
+| arrays scan get x100k (size 100k) | 10.5 (13.3) | 10.4 (11.3) | 0.9 (1.1) | 0.7 (0.9) |
+| startup (print hello) | 1.5 (1.8) | 1.8 (2.0) | 0.4 (0.5) | 0.3 (0.4) |
+
+No workload regressed beyond noise (an early chunked
+single-worker kernel cost ~5% on vector; the shipped kernel keeps
+the whole-slice iterator-collect shape when one worker runs).
+Default scheduling is unchanged, so this table is the
+hints-off baseline.
+
+Autotuner (`pmd autotune --no-cache`, 17 verified candidates per
+size, tuning cost 534.7 ms total; median of 9 reps, 5 at 1M):
+
+| Size | Baseline median | Best schedule | Best median | Spread | Speedup | Break-even runs |
+|---:|---:|---|---:|---:|---:|---:|
+| 4,096 | 0.016 ms | fusion=off | 0.011 ms | 0.000 ms | 1.46x | 108,967 |
+| 65,536 | 0.255 ms | chunk=16384,workers=4 | 0.173 ms | 0.138 ms | 1.48x | 6,488 |
+| 1,000,000 | 3.924 ms | chunk=16384,workers=4 | 1.241 ms | 4.874 ms | 3.16x | 200 |
+
+Honest reading: at 4,096 elements the win is microseconds and
+tuning never pays back for a one-off run (break-even ~109k runs);
+the 1M spread is large on this shared host, so the 3.16x median
+speedup is a noisy-host figure, not a guarantee. Every candidate
+was verified against the scalar oracle before its timing counted.
+
+End-to-end interpreter vector program (arena 1M f64, 10 passes,
+best/median of 9 including startup): `--no-schedule` 82.6/87.9 ms,
+`--schedule workers=2,chunk=16384` 69.5/74.4 ms,
+`--schedule workers=4,chunk=16384` 60.8/80.0 ms — identical
+output. Worker parallelism helps this workload; medians move
+with neighbor load. Native code does not use worker hints.

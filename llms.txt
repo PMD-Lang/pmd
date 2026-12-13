@@ -1,6 +1,6 @@
 # Pmd
 
-> Pmd (`.pd`) 1.0.16 is a general-purpose programming language designed
+> Pmd (`.pd`) 1.0.17 is a general-purpose programming language designed
 > for AI agents to write software in. Programs are fixed 16-byte
 > (128-bit) binary instruction frames in SSA form — 116 opcodes, typed
 > lanes, declared capabilities, bounded recursion — verified in a
@@ -14,7 +14,7 @@
 - Source: https://github.com/PMD-Lang/pmd
 - Contact: thuong@pmdlang.com
 - License: MIT OR Apache-2.0
-- Current release: Pmd 1.0.16
+- Current release: Pmd 1.0.17
 
 ## Performance (1.0.6 benchmarks)
 
@@ -50,10 +50,10 @@ Pmd `/api/hello` 4964 req/s vs Go `net/http` 4893 (`/health`
 - [SPEC.md](https://github.com/PMD-Lang/pmd/blob/main/SPEC.md):
   the complete language specification (binary format version 1.2, verifier
   rules, assembler syntax, AOT, HTTP, MCP, packages, LSP, Lambda).
-- MCP server: run `pmd mcp` (stdio, JSON-RPC 2.0). Tools (18):
+- MCP server: run `pmd mcp` (stdio, JSON-RPC 2.0). Tools (19):
   `check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`,
   `explain`, `repair`, `audit`, `diff`, `budget`, `certify`,
-  `verify_cert`, `record`, `replay`, `difftest`, `telemetry`. The four analysis tools never
+  `verify_cert`, `record`, `replay`, `difftest`, `telemetry`, `autotune`. The four analysis tools never
   execute the program: `repair` returns machine-readable patches for
   a broken program and applies safe fixes (unambiguous verified
   typo) until it verifies; repair never adds a capability by
@@ -76,7 +76,14 @@ Pmd `/api/hello` 4964 req/s vs Go `net/http` 4893 (`/health`
   generated programs against an independent oracle (native subset
   included), certificates carry `boundsEvidence` (proven-safe vs
   runtime-checked access sites), and `telemetry` counts exact
-  per-opcode/per-frame executions (opt-in, counts only).
+  per-opcode/per-frame executions (opt-in, counts only). The 1.0.17
+  additions: hardware schedule hints (`schedule width 4 chunk 8192
+  workers 2 align 32 locality stream fusion on` directive,
+  `pmd run/build --schedule SPEC`, `PMD_SCHEDULE` override; advice
+  only, bit-identical results, binary format 1.2 unchanged) and
+  `autotune` (automatic hardware tuning within a time budget; every
+  candidate verified against a scalar oracle before it can win,
+  winner cached per CPU + compiler version + workload size).
   Resources: `pmd://spec`, `pmd://opcodes`, `pmd://llms`,
   `pmd://llms-full`, `pmd://agents`, `pmd://examples/*`.
   Prompts: `write-program`, `review-program`, `explain-program`,

@@ -1,4 +1,4 @@
-# Pmd 1.0.16 web server.
+# Pmd 1.0.17 web server.
 #   docker compose up --build
 # Then open http://localhost:8080/ (health: /health, metrics: /metrics).
 services:
@@ -6,7 +6,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: pmd:1.0.16
+    image: pmd:1.0.17
     container_name: pmd
     ports:
       - "8080:8080"

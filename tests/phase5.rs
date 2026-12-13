@@ -457,6 +457,7 @@ fn mcp_protocol_and_tools() {
             "record",
             "replay",
             "difftest",
+            "autotune",
             "telemetry"
         ]
     );

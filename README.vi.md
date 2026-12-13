@@ -21,11 +21,11 @@ binary native độc lập, nhỏ gọn — không cần LLVM, không cần link
 - Website: <https://pmdlang.com>
 - Mã nguồn: <https://github.com/PMD-Lang/pmd>
 - Liên hệ: <thuong@pmdlang.com>
-- Bản phát hành hiện tại: **Pmd 1.0.16**
+- Bản phát hành hiện tại: **Pmd 1.0.17**
 - Giấy phép: **MIT OR Apache-2.0**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.16](https://img.shields.io/badge/Version-1.0.16-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.17](https://img.shields.io/badge/Version-1.0.17-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -140,10 +140,10 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
   `pmd.toml`, phiên bản đã xuất bản là bất biến, và lockfile checksum
   (`pmd.lock`) được kiểm tra bằng `pmd install --locked`.
 - **Công cụ cho agent và trình soạn thảo** — `pmd mcp` mở toolchain qua
-  Model Context Protocol với **18 tool** (`check`, `run`, `inspect`,
+  Model Context Protocol với **19 tool** (`check`, `run`, `inspect`,
   `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`,
   `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`,
-  `difftest`, `telemetry`),
+  `difftest`, `telemetry`, `autotune`),
   resources và prompts; lời gọi thất bại trả chẩn
   đoán có cấu trúc (mã lỗi ổn định, vị trí frame/dòng, gợi ý sửa).
   `llms.txt`, `llms-full.txt`, `AGENTS.md` và `examples/agent/` giúp AI
@@ -207,7 +207,7 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
   phân tích hằng số + khoảng (điểm truy cập proven-safe so với
   runtime-checked, `verify-cert` tính lại); `pmd telemetry <file>` chạy
   với đếm số lần thực thi chính xác theo opcode/frame dạng opt-in. Cả ba
-  đều có tool MCP tương ứng (`difftest`, `telemetry`; tổng 18 tool).
+  đều có tool MCP tương ứng (`difftest`, `telemetry`; tổng 19 tool).
 - **Không phụ thuộc ngoài** — toolchain chỉ cần Cargo để build; runtime
   native nhúng được biên dịch từ `runtime/pmd_rt.rs` và đi kèm trong repo.
 
@@ -291,7 +291,7 @@ binary toolchain `pmd` là 3,131,864 B; build sạch toolchain
 
 ## Cài đặt
 
-> **Trạng thái:** Pmd 1.0.16 là bản phát hành ổn định hiện tại. Pmd **chưa
+> **Trạng thái:** Pmd 1.0.17 là bản phát hành ổn định hiện tại. Pmd **chưa
 > có trong kho gói Ubuntu chính thức** — `sudo apt install pmd` hiện chưa
 > dùng được. Các đường hỗ trợ là gói `.deb`, tarball phát hành, script cài
 > đặt, hoặc build từ mã nguồn bằng Cargo. Kho APT riêng và, dài hạn, đưa
@@ -301,12 +301,12 @@ binary toolchain `pmd` là 3,131,864 B; build sạch toolchain
 
 ### Ubuntu / Debian (gói `.deb`)
 
-Tải `pmd_1.0.16_amd64.deb` từ trang phát hành tại
+Tải `pmd_1.0.17_amd64.deb` từ trang phát hành tại
 <https://github.com/PMD-Lang/pmd/releases> (hoặc từ <https://pmdlang.com>),
 rồi cài bằng APT để phụ thuộc được xử lý tự động:
 
 ```bash
-sudo apt install ./pmd_1.0.16_amd64.deb
+sudo apt install ./pmd_1.0.17_amd64.deb
 pmd --version
 ```
 
@@ -316,14 +316,14 @@ việc hoặc VPS.
 ### Tarball Linux
 
 Tarball phát hành có cho `x86_64` và `AArch64`
-(`pmd-1.0.16-linux-x86_64.tar.gz`, `pmd-1.0.16-linux-aarch64.tar.gz`), kèm
+(`pmd-1.0.17-linux-x86_64.tar.gz`, `pmd-1.0.17-linux-aarch64.tar.gz`), kèm
 `SHA256SUMS` để kiểm tra. Archive giải nén thành thư mục con
-`pmd-1.0.16-linux-x86_64/` chứa binary `pmd`, các file giấy phép và script
+`pmd-1.0.17-linux-x86_64/` chứa binary `pmd`, các file giấy phép và script
 cài đặt:
 
 ```bash
-tar -xzf pmd-1.0.16-linux-x86_64.tar.gz
-cd pmd-1.0.16-linux-x86_64
+tar -xzf pmd-1.0.17-linux-x86_64.tar.gz
+cd pmd-1.0.17-linux-x86_64
 ./install.sh            # mặc định cài vào ~/.local
 pmd --version
 ```
@@ -335,8 +335,8 @@ hoặc tải archive phát hành phù hợp từ GitHub Releases:
 
 ```bash
 ./install.sh                          # từ thư mục này / tarball
-PMD_DOWNLOAD=1 ./install.sh           # tải Pmd 1.0.16 từ GitHub
-PMD_VERSION=1.0.16 PMD_DOWNLOAD=1 ./install.sh ~/.local
+PMD_DOWNLOAD=1 ./install.sh           # tải Pmd 1.0.17 từ GitHub
+PMD_VERSION=1.0.17 PMD_DOWNLOAD=1 ./install.sh ~/.local
 ```
 
 Script nằm ở [`install.sh`](./install.sh) trong repo; hãy đọc trước khi
@@ -352,7 +352,7 @@ git clone https://github.com/PMD-Lang/pmd.git
 cd pmd
 cargo build --release
 ./target/release/pmd --version
-# pmd 1.0.16
+# pmd 1.0.17
 ```
 
 Build chính Pmd chỉ cần Cargo — không có crate ngoài nào. Cài binary vào
@@ -581,7 +581,7 @@ server, mẫu TLS proxy và một hàm Lambda.
 ### Máy chủ MCP (`pmd mcp`)
 
 `pmd mcp` là máy chủ Model Context Protocol JSON-RPC 2.0 qua stdio, cho AI
-agent dùng toàn bộ toolchain một cách native. Nó mở **18 tool** —
+agent dùng toàn bộ toolchain một cách native. Nó mở **19 tool** —
 `check`, `run`, `inspect`, `fmt`, `decompile`, `new` (tạo khung dự án
 hello/web/lambda), `benchmark` (đo interpreter so với native),
 `explain` (giải thích chương trình hoặc lỗi), và bốn công cụ phân tích
@@ -594,7 +594,7 @@ trình được phân tích — và bốn công cụ chứng minh/phát lại 1.
 `certify` (cấp chứng chỉ chứng minh JSON), `verify_cert` (tính lại và
 kiểm tra độc lập), `record` (chạy và ghi mọi hiệu ứng capability) và
 `replay` (chạy lại xác định từ bản ghi, không chạm gì bên ngoài), và
-hai công cụ 1.0.16 `difftest` (kiểm thử differential có seed đối chiếu
+hai công cụ 1.0.17 `difftest` (kiểm thử differential có seed đối chiếu
 oracle độc lập, gồm tập con native) và `telemetry` (đếm số lần thực
 thi theo từng instruction, opt-in); **resources** giúp agent
 nắm nền trước khi viết mã (`pmd://spec`, `pmd://readme`,
@@ -661,10 +661,10 @@ Hướng dẫn cloud nằm trên website tại <https://pmdlang.com/cloud/>.
 
 ## Trạng thái dự án và lộ trình
 
-Pmd 1.0.16 là bản phát hành ổn định hiện tại: ngôn ngữ, bộ kiểm chứng,
+Pmd 1.0.17 là bản phát hành ổn định hiện tại: ngôn ngữ, bộ kiểm chứng,
 trình biên dịch native, framework web, runtime Lambda, quản lý gói, máy
 chủ MCP/LSP, trình định dạng và debugger đều hoàn chỉnh và đã kiểm tra —
-220 test (Linux), với CI chạy định dạng, clippy, toàn bộ bộ test và kiểm tra build
+229 test (Linux), với CI chạy định dạng, clippy, toàn bộ bộ test và kiểm tra build
 AArch64 ở mỗi lần push. Gói phát hành (`.deb`, tarball `x86_64` và
 `AArch64`, `SHA256SUMS`) được xuất bản trên GitHub Releases, và website
 chính thức <https://pmdlang.com> đang hoạt động. Các giới hạn đã biết được
@@ -715,6 +715,7 @@ liệu trích dẫn nằm trong [`CITATION.cff`](./CITATION.cff).
 
 | Phiên bản | Điểm nổi bật |
 |---|---|
+| 1.0.17 | Gợi ý lịch phần cứng (directive `schedule`, `--schedule`, `PMD_SCHEDULE`; chỉ là gợi ý, kết quả giống hệt từng bit, binary format 1.2 không đổi) và tự động tinh chỉnh phần cứng (`pmd autotune`, ứng viên được kiểm chứng, cache theo CPU); MCP tăng lên 19 tool. |
 | 1.0.16 | Engine kiểm thử differential (`pmd difftest`, 10.000 chương trình có seed đối chiếu oracle + tập con native), bằng chứng bounds tĩnh trong proof certificate (phân tích hằng số + khoảng), telemetry theo từng instruction dạng opt-in (`pmd telemetry`); MCP tăng lên 18 tool. |
 | 1.0.15 | Sửa theo technical review (PMD-001..013): chính sách capability cho repair + audit trail, phân tích bounds tĩnh, repair nhận biết kiểu đã verify, phạm vi/tamper test cho certificate, chẩn đoán loader SQLite, test differential/fuzz có seed, tài liệu giới hạn trung thực. |
 | 1.0.14 | Sửa Windows (mã hóa SIB cho PE, SQLite qua winsqlite3.dll), phục vụ tĩnh `.well-known`, hiệu năng interpreter/native. |

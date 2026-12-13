@@ -22,11 +22,11 @@ linker.
 - Website: <https://pmdlang.com>
 - Source repository: <https://github.com/PMD-Lang/pmd>
 - Contact: <thuong@pmdlang.com>
-- Current release: **Pmd 1.0.16**
+- Current release: **Pmd 1.0.17**
 - License: **MIT OR Apache-2.0**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.16](https://img.shields.io/badge/Version-1.0.16-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.17](https://img.shields.io/badge/Version-1.0.17-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -142,10 +142,10 @@ Pmd removes that text layer from the machine-facing side of programming:
   `pmd.toml`, immutable published versions, and a checksum lockfile
   (`pmd.lock`) verified with `pmd install --locked`.
 - **Agent and editor tooling** — `pmd mcp` exposes the toolchain over the
-  Model Context Protocol with **18 tools** (`check`, `run`, `inspect`,
+  Model Context Protocol with **19 tools** (`check`, `run`, `inspect`,
   `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`,
   `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`,
-  `difftest`, `telemetry`),
+  `difftest`, `telemetry`, `autotune`),
   resources, and prompts; failed calls return
   structured diagnostics (stable error code, frame/line position, fix
   hint). `llms.txt`, `llms-full.txt`, `AGENTS.md`, and `examples/agent/`
@@ -215,7 +215,20 @@ Pmd removes that text layer from the machine-facing side of programming:
   (proven-safe vs runtime-checked access sites, recomputed by
   `verify-cert`); `pmd telemetry <file>` runs with opt-in exact
   per-opcode/per-frame execution counts. All three are also MCP tools
-  (`difftest`, `telemetry`; 18 total).
+  (`difftest`, `telemetry`).
+- **Hardware schedule hints + automatic tuning (1.0.17)** — an
+  optional top-level `schedule width 4 chunk 8192 workers 2 align 32
+  locality stream fusion on` directive (also `pmd run/build
+  --schedule SPEC`, `PMD_SCHEDULE` host override) advises vector
+  width, chunk size, worker count, alignment, locality, and fusion
+  for the vector kernels. Hints are advice only: results are
+  bit-identical with hints on or off, width/workers clamp to the
+  CPU, and the hint rides in a reserved `.pd` header word so binary
+  format 1.2 and old programs are unchanged. `pmd autotune`
+  (MCP `autotune`) measures candidates within a time budget,
+  verifies each against a scalar oracle, caches the winner per
+  CPU + compiler version + workload size, and reports median,
+  spread, speedup, tuning cost, and break-even runs.
 - **No external dependencies** — the toolchain builds with Cargo alone; the
   embedded native runtime is compiled from `runtime/pmd_rt.rs` and shipped
   in-tree.
@@ -301,7 +314,7 @@ toolchain binary is 3,131,864 B; a clean toolchain build takes
 
 ## Installation
 
-> **Status:** Pmd 1.0.16 is the current stable release. Pmd is **not yet in
+> **Status:** Pmd 1.0.17 is the current stable release. Pmd is **not yet in
 > the official Ubuntu package archive** — `sudo apt install pmd` does not
 > work today. The supported routes are the `.deb` package, the release
 > tarball, the install script, or building from source with Cargo. A
@@ -312,12 +325,12 @@ toolchain binary is 3,131,864 B; a clean toolchain build takes
 
 ### Ubuntu / Debian (`.deb` package)
 
-Download `pmd_1.0.16_amd64.deb` from the release page at
+Download `pmd_1.0.17_amd64.deb` from the release page at
 <https://github.com/PMD-Lang/pmd/releases> (or from <https://pmdlang.com>),
 then install it with APT so dependencies are resolved automatically:
 
 ```bash
-sudo apt install ./pmd_1.0.16_amd64.deb
+sudo apt install ./pmd_1.0.17_amd64.deb
 pmd --version
 ```
 
@@ -327,14 +340,14 @@ or a VPS.
 ### Linux tarball
 
 Release tarballs are published for `x86_64` and `AArch64`
-(`pmd-1.0.16-linux-x86_64.tar.gz`, `pmd-1.0.16-linux-aarch64.tar.gz`),
+(`pmd-1.0.17-linux-x86_64.tar.gz`, `pmd-1.0.17-linux-aarch64.tar.gz`),
 together with `SHA256SUMS` for verification. The archive extracts into a
-`pmd-1.0.16-linux-x86_64/` subdirectory containing the `pmd` binary, the
+`pmd-1.0.17-linux-x86_64/` subdirectory containing the `pmd` binary, the
 license files, and an install script:
 
 ```bash
-tar -xzf pmd-1.0.16-linux-x86_64.tar.gz
-cd pmd-1.0.16-linux-x86_64
+tar -xzf pmd-1.0.17-linux-x86_64.tar.gz
+cd pmd-1.0.17-linux-x86_64
 ./install.sh            # installs to ~/.local by default
 pmd --version
 ```
@@ -347,8 +360,8 @@ Releases:
 
 ```bash
 ./install.sh                          # from this directory / tarball
-PMD_DOWNLOAD=1 ./install.sh           # download Pmd 1.0.16 from GitHub
-PMD_VERSION=1.0.16 PMD_DOWNLOAD=1 ./install.sh ~/.local
+PMD_DOWNLOAD=1 ./install.sh           # download Pmd 1.0.17 from GitHub
+PMD_VERSION=1.0.17 PMD_DOWNLOAD=1 ./install.sh ~/.local
 ```
 
 The script is [`install.sh`](./install.sh) in this repository; read it
@@ -364,7 +377,7 @@ git clone https://github.com/PMD-Lang/pmd.git
 cd pmd
 cargo build --release
 ./target/release/pmd --version
-# pmd 1.0.16
+# pmd 1.0.17
 ```
 
 Building Pmd itself needs only Cargo — there are no external crates.
@@ -596,7 +609,7 @@ registry, a web server, TLS proxy samples, and a Lambda function.
 ### MCP server (`pmd mcp`)
 
 `pmd mcp` is a stdio JSON-RPC 2.0 Model Context Protocol server that lets
-an AI agent use the whole toolchain natively. It exposes **18 tools** —
+an AI agent use the whole toolchain natively. It exposes **19 tools** —
 `check`, `run`, `inspect`, `fmt`, `decompile`, `new` (scaffold a
 hello/web/lambda project), `benchmark` (time interpreter vs native),
 `explain` (explain a program or an error), and the 1.0.3 agent analysis
@@ -609,9 +622,12 @@ program — and the 1.0.4 proof/replay tools `certify` (issue a JSON
 proof certificate), `verify_cert` (recompute and check one
 independently), `record` (run, recording every capability effect), and
 `replay` (deterministic re-run from a recording, touching nothing
-outside), and the 1.0.16 tools `difftest` (seeded differential
+outside), the 1.0.16 tools `difftest` (seeded differential
 testing against an independent oracle, native subset included) and
-`telemetry` (opt-in per-instruction execution counts); **resources** that ground the
+`telemetry` (opt-in per-instruction execution counts), and the
+1.0.17 tool `autotune` (automatic hardware tuning: schedule
+candidates measured on this CPU, each verified against a scalar
+oracle before it can win); **resources** that ground the
 agent before it writes code (`pmd://spec`, `pmd://readme`,
 `pmd://opcodes` with all 116 opcodes and their required capabilities,
 `pmd://llms`, `pmd://llms-full`, `pmd://agents`, and bundled examples
@@ -678,9 +694,9 @@ The cloud guide is on the website at <https://pmdlang.com/cloud/>.
 
 ## Project Status and Roadmap
 
-Pmd 1.0.16 is the current stable release: the language, verifier, native
+Pmd 1.0.17 is the current stable release: the language, verifier, native
 compiler, web framework, Lambda runtime, package manager, MCP/LSP servers,
-formatter, and debugger are complete and tested — 220 tests (Linux), with CI
+formatter, and debugger are complete and tested — 229 tests (Linux), with CI
 running format, clippy, the full test suite, and an AArch64 build check on
 every push. Release packages (`.deb`, `x86_64` and `AArch64` tarballs,
 `SHA256SUMS`) are published on GitHub Releases, and the official website,
@@ -736,6 +752,7 @@ Redistributions must preserve the attribution notice in
 
 | Version | Highlights |
 |---|---|
+| 1.0.17 | Hardware schedule hints (`schedule` directive, `--schedule`, `PMD_SCHEDULE`; advice only, bit-identical results, binary format 1.2 unchanged) and automatic hardware tuning (`pmd autotune`, verified candidates, per-CPU cache); MCP grows to 19 tools. |
 | 1.0.16 | Differential testing engine (`pmd difftest`, 10,000 seeded programs vs oracle + native subset), static bounds evidence in proof certificates (constant + interval analysis), opt-in per-instruction telemetry (`pmd telemetry`); MCP grows to 18 tools. |
 | 1.0.15 | Technical-review fixes (PMD-001..013): repair capability policy + audit trail, static bounds analysis, type-aware verified repair, certificate scope/tamper tests, SQLite loader diagnostics, seeded differential/fuzz tests, honest limitations doc. |
 | 1.0.14 | Windows fixes (PE SIB encoding, SQLite via winsqlite3.dll), `.well-known` static serving, interpreter/native performance. |

@@ -474,6 +474,11 @@ struct Plan {
     /// keyed by the first frame; the next four frames are skipped
     /// by the x86_64 backend (AArch64 emits them normally).
     fused: HashMap<usize, FusedChain>,
+    /// Schedule hint (1.0.17): `width <= 2` disables the AVX2
+    /// dispatch path in x86_64 emission (SSE2 pair loop instead),
+    /// for CPUs/environments where the wider path is unwanted.
+    /// The runtime CPUID dispatch still applies when allowed.
+    avx2_allowed: bool,
     /// ArraySet frames whose source array is provably unique and
     /// dead after the set, so the set mutates in place (1.0.6).
     array_inplace: std::collections::HashSet<usize>,
@@ -812,48 +817,52 @@ fn build_plan(prog: &Program, target: AotTarget) -> Result<Plan, String> {
     }
 
     // Fused elementwise chains ending in reduce_sum (1.0.6).
+    // Schedule hint `fusion off` (1.0.17) skips chain fusion;
+    // frames then execute one by one with identical results.
     let mut fused: HashMap<usize, FusedChain> = HashMap::new();
-    for seg in &segments {
-        let mut pc = seg.start;
-        while pc + 4 < seg.end {
-            let f: Vec<crate::Frame> = prog.frames[pc..pc + 5].to_vec();
-            let binop = |op: Op| matches!(op, Op::AddF | Op::SubF | Op::MulF | Op::DivF);
-            let vec_lane = |i: i32| i >= seg.start as i32 && lanes[i as usize] == Lane::VecF64;
-            let ok = binop(f[0].op)
-                && binop(f[1].op)
-                && matches!(f[2].op, Op::CmpGtF | Op::CmpLtF | Op::CmpEqF)
-                && f[3].op == Op::SelectZero
-                && f[4].op == Op::ReduceSum
-                && lanes[pc] == Lane::VecF64
-                && lanes[pc + 1] == Lane::VecF64
-                && lanes[pc + 2] == Lane::VecBool
-                && lanes[pc + 3] == Lane::VecF64
-                && (vec_lane(f[0].a) || vec_lane(f[0].b))
-                && f[1].a == pc as i32
-                && f[2].a == (pc + 1) as i32
-                && f[3].a == (pc + 2) as i32
-                && f[3].b == (pc + 1) as i32
-                && f[4].a == (pc + 3) as i32
-                && uses[pc] == [pc + 1]
-                && uses[pc + 1] == [pc + 2, pc + 3]
-                && uses[pc + 2] == [pc + 3]
-                && uses[pc + 3] == [pc + 4]
-                && !(pc + 1..=pc + 4).any(|t| jump_targets.contains(&t));
-            if ok {
-                fused.insert(
-                    pc,
-                    FusedChain {
-                        op1: f[0].op,
-                        op2: f[1].op,
-                        cmp: f[2].op,
-                    },
-                );
-                pc += 5;
-            } else {
-                pc += 1;
+    if prog.schedule.fusion.enabled() {
+        for seg in &segments {
+            let mut pc = seg.start;
+            while pc + 4 < seg.end {
+                let f: Vec<crate::Frame> = prog.frames[pc..pc + 5].to_vec();
+                let binop = |op: Op| matches!(op, Op::AddF | Op::SubF | Op::MulF | Op::DivF);
+                let vec_lane = |i: i32| i >= seg.start as i32 && lanes[i as usize] == Lane::VecF64;
+                let ok = binop(f[0].op)
+                    && binop(f[1].op)
+                    && matches!(f[2].op, Op::CmpGtF | Op::CmpLtF | Op::CmpEqF)
+                    && f[3].op == Op::SelectZero
+                    && f[4].op == Op::ReduceSum
+                    && lanes[pc] == Lane::VecF64
+                    && lanes[pc + 1] == Lane::VecF64
+                    && lanes[pc + 2] == Lane::VecBool
+                    && lanes[pc + 3] == Lane::VecF64
+                    && (vec_lane(f[0].a) || vec_lane(f[0].b))
+                    && f[1].a == pc as i32
+                    && f[2].a == (pc + 1) as i32
+                    && f[3].a == (pc + 2) as i32
+                    && f[3].b == (pc + 1) as i32
+                    && f[4].a == (pc + 3) as i32
+                    && uses[pc] == [pc + 1]
+                    && uses[pc + 1] == [pc + 2, pc + 3]
+                    && uses[pc + 2] == [pc + 3]
+                    && uses[pc + 3] == [pc + 4]
+                    && !(pc + 1..=pc + 4).any(|t| jump_targets.contains(&t));
+                if ok {
+                    fused.insert(
+                        pc,
+                        FusedChain {
+                            op1: f[0].op,
+                            op2: f[1].op,
+                            cmp: f[2].op,
+                        },
+                    );
+                    pc += 5;
+                } else {
+                    pc += 1;
+                }
             }
         }
-    }
+    } // fusion enabled
 
     // Array in-place set + small-array stack scratch (1.0.6). An
     // array value is non-escaping when every use is a len/get/set
@@ -951,6 +960,7 @@ fn build_plan(prog: &Program, target: AotTarget) -> Result<Plan, String> {
         seg_needs_validity: Vec::new(),
         arg_off,
         fused,
+        avx2_allowed: prog.schedule.width.map(|w| w > 2).unwrap_or(true),
         array_inplace,
         array_off,
         dead_const_i64,
@@ -2517,6 +2527,11 @@ mod x86 {
 
         /// Jump to `label` when AVX2 is unavailable. Clobbers rax.
         fn jcc_no_avx2(&mut self, label: u32) {
+            if !self.plan.avx2_allowed {
+                // Schedule hint width <= 2: never take AVX2.
+                self.jmp(label);
+                return;
+            }
             self.lea_label(RAX, self.data_label);
             self.load_base_disp(RAX, RAX, Self::AVX2_FLAG_OFF);
             self.test_rr(RAX, RAX);

@@ -771,12 +771,15 @@ information as `(source line N)` plus a `; hint: ...` suffix.
   independent oracle. Takes no program argument.
 - `telemetry` — run with opt-in per-instruction execution counts
   (1.0.16, §19); counts only, no operand values.
+- `autotune` — automatic hardware tuning (1.0.17, §20): schedule
+  candidates measured within a budget, each verified against a
+  scalar oracle before it can win. Takes no program argument.
 
 The four analysis tools never execute the program they analyze and
-write no files. The server exposes 18 tools in total. `record`
+write no files. The server exposes 19 tools in total. `record`
 and `telemetry` execute like `run`; `replay` touches nothing
 outside; `difftest` executes only its own generated stdio-only
-programs.
+programs; `autotune` measures only its own vector workload.
 
 Resources (Phase 8) are bundled, read-only documents so a client can
 ground itself before writing `.pds` source; `resources/read` never
@@ -1324,8 +1327,8 @@ FFI system library, Windows Lambda `bootstrap.cmd`), and the
 1.0.10 cross-platform test fixes (per-platform FFI library in the
 error test, escaped Windows host paths in generated `.pds`
 source). the 1.0.16 differential testing engine, bounds evidence, and
-telemetry (§19; MCP server at 18 tools). Toolchain
-version 1.0.16; no external crates (git dependencies use the system git CLI;
+telemetry (§19), and schedule hints with automatic hardware tuning (§20; MCP server at 19 tools). Toolchain
+version 1.0.17; no external crates (git dependencies use the system git CLI;
 the embedded runtime blobs are built from `runtime/pmd_rt.rs` with
 rustc and committed; building Pmd itself needs only cargo).
 
@@ -1379,7 +1382,7 @@ payloads and real-AWS verification, HTTP/2 and WebSockets.
 Three evidence mechanisms added in 1.0.16, implemented in
 `src/difftest.rs`, the verifier (`src/lib.rs`), `src/proof.rs`,
 and the interpreter, exposed as CLI subcommands and MCP tools
-(`difftest`, `telemetry`; 18 MCP tools total). Binary format 1.2
+(`difftest`, `telemetry`, `autotune`; 19 MCP tools total). Binary format 1.2
 and the 116-opcode set are unchanged.
 
 ### Differential testing (`pmd difftest`)
@@ -1441,3 +1444,57 @@ median of 9 including startup): fib(27) +1.3%/+1.5%, strings
 x200k +1.3%/+0.7%, JSON x200k within noise. Telemetry is
 interpreter-only; native binaries do not report counts, and
 standard performance benchmarks run with telemetry off.
+
+## 20. Hardware schedule hints and automatic tuning (1.0.17)
+
+A program may carry an optional schedule hint: advice about how
+vector kernels should be executed on hardware. The assembler
+accepts one or more top-level directives (never inside a
+function), later keys overlaying earlier ones:
+
+```text
+schedule width 4 chunk 8192 workers 2 align 32 locality stream fusion on
+```
+
+Keys: `width` (f64 SIMD lanes, 1/2/4/8), `chunk` (elements per
+chunk, power of two 64..=1048576), `workers` (1..=32), `align`
+(power of two 8..=256), `locality` (`auto`/`stream`/`temporal`),
+`fusion` (`auto`/`on`/`off`). The same hint is accepted as a spec
+string (`width=4,chunk=8192,...`) by `pmd run/build --schedule`,
+the `PMD_SCHEDULE` environment variable (`off` disables), and the
+`run_with_schedule` API.
+
+Semantics: a hint never changes program meaning, never grants a
+capability, and never fails a run — width and workers clamp to
+what the CPU supports (runtime AVX-512F/AVX2/SSE2/NEON detection),
+and an unparsable host override is ignored. Results are
+bit-identical for every schedule: elementwise kernels are
+order-independent, and `reduce_sum` always reduces sequentially.
+The interpreter honors chunk/workers/locality in its vector
+kernels (parallel execution above 65,536 elements); native AOT
+honors `fusion off` (no fused-chain emission) and a width cap
+(`width <= 2` takes the non-AVX2 path through the existing runtime
+dispatch). `align` rounds chunk sizes to a multiple of the
+alignment in elements; it does not guarantee allocation
+alignment.
+
+Encoding: the hint is packed into the previously reserved header
+word at bytes 60..64 of the `.pd` file. Binary format remains
+1.2; older decoders ignore the word, and files written before
+1.0.17 carry zero there, meaning no hint. Unknown/reserved bits
+decode as no advice.
+
+`pmd autotune` (MCP `autotune`) performs automatic hardware
+tuning: within a fixed time budget (default 2000 ms) it measures
+schedule candidates (width/chunk/workers/locality/fusion) on a
+fused vector workload at several sizes (default 4096, 65536,
+1000000 elements), verifies every candidate's result against a
+scalar oracle before accepting its timing — a candidate with a
+wrong result can never win — and caches the winner per CPU
+identity + compiler version + workload size. Deterministic mode
+fixes candidate order and repetitions and skips the cache;
+`--off` reports the baseline only. The JSON report carries, per
+size, baseline and candidate median/min/spread timings, the
+winning schedule, speedup vs baseline, break-even runs
+(tuning cost divided by per-run saving, when tuning helps), and
+whether the winner came from cache.

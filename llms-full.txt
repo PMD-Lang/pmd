@@ -1,6 +1,6 @@
 # Pmd — full reference for AI agents
 
-> Pmd (`.pd`) 1.0.16: a general-purpose programming language designed
+> Pmd (`.pd`) 1.0.17: a general-purpose programming language designed
 > for AI agents to write software in. Fixed 16-byte (128-bit) binary
 > instruction frames in SSA form, 116 opcodes, typed lanes, declared
 > capabilities, bounded recursion, single-pass static verification,
@@ -441,7 +441,7 @@ MCP tools. None executes the analyzed program.
   hash chain). Interpreter-only — native AOT binaries do not record
   or replay. Recordings contain returned effect data (file contents,
   FFI results); treat them as sensitive.
-- MCP: `certify`, `verify_cert`, `record`, `replay`, `difftest`, `telemetry` (18 tools total).
+- MCP: `certify`, `verify_cert`, `record`, `replay`, `difftest`, `telemetry`, `autotune` (19 tools total).
   `record` executes like `run`; `replay` touches nothing outside.
 
 ## Performance and benchmarks (1.0.6)
@@ -543,8 +543,8 @@ nearest `pmd.toml`):
   assemble/verify, explains the failure instead.
 - `repair` / `audit` / `diff` / `budget` — the agent analysis tools
   above; none executes the analyzed program.
-- `certify` / `verify_cert` / `record` / `replay` / `difftest` / `telemetry` — proof
-  certificates and deterministic replay above (18 tools total);
+- `certify` / `verify_cert` / `record` / `replay` / `difftest` / `telemetry` / `autotune` — proof
+  certificates, deterministic replay, and automatic hardware tuning above (19 tools total);
   `record` executes like `run`, `replay` touches nothing outside.
 
 Resources (read-only, bundled): `pmd://spec`, `pmd://readme`,

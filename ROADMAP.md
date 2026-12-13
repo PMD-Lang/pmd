@@ -1,6 +1,6 @@
 # Pmd Roadmap
 
-This roadmap describes where Pmd Language is today (version 1.0.16,
+This roadmap describes where Pmd Language is today (version 1.0.17,
 released 2026-12-12) and what is planned next. It follows section 18 of
 [`SPEC.md`](SPEC.md), which remains the normative description of the
 format, opcodes, and verifier rules. Items below are intentions, not
@@ -8,7 +8,7 @@ release commitments; ordering may change as the design settles.
 
 ## Where Pmd is now
 
-Pmd 1.0.16 is a working language and toolchain core:
+Pmd 1.0.17 is a working language and toolchain core:
 
 - **Format and language.** The `.pd` binary format (version 1.2) with
   fixed 16-byte instruction frames, a symbolic `.pds` assembler form, and
@@ -35,7 +35,7 @@ Pmd 1.0.16 is a working language and toolchain core:
 - **Tooling.** One `pmd` binary provides the interpreter, AOT compiler,
   package manager (path, registry, and git dependencies with a checksum
   lockfile), MCP server (`pmd mcp`, stdio, with tools, resources, and
-  prompts; 18 tools including the 1.0.16 differential testing
+  prompts; 19 tools including the 1.0.16 differential testing
   engine and per-instruction telemetry), LSP server (diagnostics,
   formatting, completion, hover, definition), formatter, a
   frame-level debugger/tracer, proof certificates with static
@@ -85,17 +85,18 @@ replacement for a mature toolchain.
 
 ## Planned next
 
-- **Compiler evidence and tuning (proposal audit, 1.0.16):**
-  hardware schedule hints and autotuning with deterministic
-  fallback, versioned memory ownership tokens for buffer/vector
-  kernels, expanded SIMD fusion beyond the current fused vector
-  chain, and a linear-scan register allocator evaluated against
-  the current frame-slot codegen — each gated by `pmd difftest`
-  and same-session benchmarks, in that order. ZoneMap block
-  skipping and columnar execution kernels after that, and formal
-  soundness work on a small opcode subset with an explicit
-  trusted computing base. None of these exist today; see
-  `docs/LIMITATIONS.md`.
+- **Compiler evidence and tuning (proposal audit):** hardware
+  schedule hints and automatic hardware tuning shipped in 1.0.17
+  (advice-only hints, verified autotune candidates; see
+  `docs/LIMITATIONS.md` for the honest scope). Next, in order:
+  versioned memory ownership tokens for buffer/vector kernels,
+  expanded SIMD fusion beyond the current fused vector chain, and
+  a linear-scan register allocator evaluated against the current
+  frame-slot codegen (adopted only if measurements prove a win) —
+  each gated by `pmd difftest` and same-session benchmarks.
+  ZoneMap block skipping and columnar execution kernels after
+  that, and formal soundness work on a small opcode subset with
+  an explicit trusted computing base. None of those exist today.
 
 - **Richer types:** generic closure signatures and generic result types,
   beyond today's fixed `fn(i64) -> i64` closures and `result_i64`.

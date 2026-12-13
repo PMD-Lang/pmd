@@ -9,6 +9,7 @@ want to hear about it privately first.
 
 | Version | Supported |
 | --- | --- |
+| 1.0.17 | Hardware schedule hints, automatic hardware tuning (verified candidates). |
 | 1.0.16 | Differential testing engine, bounds evidence in certificates, telemetry. |
 | 1.0.15 | Yes |
 | 1.0.14 | Yes |

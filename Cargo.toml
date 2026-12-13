@@ -1,8 +1,8 @@
 [package]
 name = "pmd"
-version = "1.0.16"
+version = "1.0.17"
 edition = "2021"
-description = "Pmd clean-room: a fixed-frame binary language for AI agents (1.0.16 differential testing engine, static bounds evidence in proof certificates, opt-in per-instruction telemetry, 18 MCP tools; full 116-opcode AOT for x86_64/AArch64)"
+description = "Pmd clean-room: a fixed-frame binary language for AI agents (1.0.17 hardware schedule hints and automatic hardware tuning, differential testing engine, static bounds evidence in proof certificates, 19 MCP tools; full 116-opcode AOT for x86_64/AArch64)"
 license = "MIT OR Apache-2.0"
 homepage = "https://pmdlang.com"
 repository = "https://github.com/PMD-Lang/pmd"
