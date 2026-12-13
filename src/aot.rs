@@ -526,6 +526,26 @@ struct Plan {
     /// Per function: some ClosureNew targets it, so a scalar
     /// return must zero rdx for the closure caller's pair store.
     closure_targeted: Vec<bool>,
+    /// Linear-scan register allocation (1.0.20, x86_64 only):
+    /// scalar frame -> caller-saved register (r8..r11) holding its
+    /// word0 from definition until `reg_until[frame]`. The frame
+    /// slot remains the spill home (always stored), so any use
+    /// after the interval, a call, or a control-flow merge simply
+    /// reloads the slot. Empty on AArch64 / PMD_REGALLOC=off.
+    reg_alloc: HashMap<usize, u8>,
+    reg_until: HashMap<usize, usize>,
+    /// Allocated frames whose every use is inside the interval:
+    /// the slot store itself is elided (validity byte still set).
+    reg_no_store: std::collections::HashSet<usize>,
+    reg_stats: RegAllocStats,
+}
+
+/// Outcome of the linear-scan allocator, for tests/diagnostics.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct RegAllocStats {
+    pub allocated: usize,
+    pub spilled: usize,
+    pub loads_saved: usize,
 }
 
 /// A fused elementwise chain (1.0.6, expanded 1.0.19): up to
@@ -627,6 +647,182 @@ fn proven_computed(plan: &Plan, seg: usize, pc: usize, operand: i32) -> bool {
         }
     }
     true
+}
+
+/// Whether x86_64 emission of this frame leaves r8..r11 intact
+/// (scalar ops using only rax/rcx/rdx/xmm0..2, no calls). Anything
+/// else clobbers the allocator pool and ends live intervals.
+fn regalloc_safe_frame(op: Op, lane: Lane) -> bool {
+    match op {
+        Op::ConstF64 | Op::ConstI64 | Op::ConstBool | Op::LoopIndex | Op::ArrayLen => true,
+        Op::AddI
+        | Op::SubI
+        | Op::MulI
+        | Op::DivI
+        | Op::CmpGtI
+        | Op::CmpLtI
+        | Op::CmpEqI
+        | Op::NotBool
+        | Op::AndBool
+        | Op::OrBool
+        | Op::I64ToF64
+        | Op::F64ToI64
+        | Op::ArrayI64Get
+        | Op::ArrayF64Get => true,
+        Op::AddF | Op::SubF | Op::MulF | Op::DivF | Op::NegF | Op::AssertFinite => {
+            lane == Lane::F64
+        }
+        Op::CmpGtF | Op::CmpLtF | Op::CmpEqF => lane == Lane::Bool,
+        Op::SelectZero => lane == Lane::F64,
+        _ => false,
+    }
+}
+
+/// Linear-scan register allocation (1.0.20) for scalar values on
+/// x86_64. Live intervals come from SSA def/use positions; an
+/// interval is truncated at the first frame that may clobber
+/// r8..r11 (calls, host/vector ops, jumps, loop boundaries,
+/// merges, fused chains), because the frame slot is always stored
+/// and remains the spill home — uses past the truncation reload
+/// the slot exactly as before. Classic linear scan over the
+/// truncated intervals with a 4-register pool; on pressure the
+/// interval ending latest spills to its slot.
+#[allow(clippy::too_many_arguments)]
+fn linear_scan_regalloc(
+    prog: &Program,
+    lanes: &[Lane],
+    segments: &[Segment],
+    jumps: &[Vec<(usize, usize)>],
+    loops: &[Vec<(usize, usize)>],
+    fused: &HashMap<usize, FusedChain>,
+    cmp_jump: &std::collections::HashSet<usize>,
+    dead_const_i64: &std::collections::HashSet<usize>,
+) -> (
+    HashMap<usize, u8>,
+    HashMap<usize, usize>,
+    std::collections::HashSet<usize>,
+    RegAllocStats,
+) {
+    let mut alloc: HashMap<usize, u8> = HashMap::new();
+    let mut until: HashMap<usize, usize> = HashMap::new();
+    let mut stats = RegAllocStats::default();
+    if std::env::var("PMD_REGALLOC").is_ok_and(|v| v == "off") {
+        return (alloc, until, std::collections::HashSet::new(), stats);
+    }
+    // Uses per frame (operand fields only).
+    let mut uses: Vec<Vec<usize>> = vec![Vec::new(); prog.frames.len()];
+    for (pc, f) in prog.frames.iter().enumerate() {
+        let (ua, ub, ui) = operand_fields_flags(f.op, f.flags);
+        for (used, operand) in [(ua, f.a), (ub, f.b), (ui, f.imm)] {
+            if used && operand >= 0 && (operand as usize) < pc {
+                uses[operand as usize].push(pc);
+            }
+        }
+    }
+    // Frames that end intervals: unsafe emission, merge targets,
+    // loop boundaries, fused/cmp-jump frames.
+    let mut barrier = vec![false; prog.frames.len()];
+    for (pc, f) in prog.frames.iter().enumerate() {
+        if !regalloc_safe_frame(f.op, lanes[pc])
+            || fused.contains_key(&pc)
+            || cmp_jump.contains(&pc)
+        {
+            barrier[pc] = true;
+        }
+    }
+    for (seg, segment) in segments.iter().enumerate() {
+        barrier[segment.start] = true;
+        for &(_, target) in &jumps[seg] {
+            if target < barrier.len() {
+                barrier[target] = true;
+            }
+        }
+        for &(start, end) in &loops[seg] {
+            barrier[start] = true;
+            if start + 1 < barrier.len() {
+                barrier[start + 1] = true;
+            }
+            barrier[end] = true;
+        }
+    }
+    // Barrier prefix sums: O(1) "any barrier in (pc, u]" queries.
+    let mut barrier_prefix = vec![0usize; barrier.len() + 1];
+    for i in 0..barrier.len() {
+        barrier_prefix[i + 1] = barrier_prefix[i] + barrier[i] as usize;
+    }
+    // Candidate intervals per segment, scanned in def order.
+    for segment in segments {
+        let mut intervals: Vec<(usize, usize, usize)> = Vec::new(); // (def, end, loads_saved)
+        for pc in segment.start..segment.end {
+            let f = prog.frames[pc];
+            if !matches!(lanes[pc], Lane::I64 | Lane::Bool | Lane::F64)
+                || !regalloc_safe_frame(f.op, lanes[pc])
+                || dead_const_i64.contains(&pc)
+                || uses[pc].is_empty()
+            {
+                continue;
+            }
+            // Truncate at the first barrier after the definition.
+            let mut end = pc;
+            let mut saved = 0usize;
+            for &u in &uses[pc] {
+                if u >= segment.end || barrier_prefix[u + 1] > barrier_prefix[pc + 1] {
+                    break;
+                }
+                end = u;
+                saved += 1;
+            }
+            // Worth a register only beyond what the rax cache
+            // already covers (single immediate next use).
+            if saved >= 2 || (saved == 1 && end > pc + 1) {
+                intervals.push((pc, end, saved));
+            }
+        }
+        intervals.sort_unstable();
+        let pool: [u8; 4] = [8, 9, 10, 11];
+        let mut active: Vec<(usize, usize, u8, usize)> = Vec::new(); // (end, def, reg, saved)
+        for (def, end, saved) in intervals {
+            active.retain(|&(e, _, _, _)| e >= def);
+            let used_regs: Vec<u8> = active.iter().map(|&(_, _, r, _)| r).collect();
+            if let Some(&reg) = pool.iter().find(|r| !used_regs.contains(r)) {
+                alloc.insert(def, reg);
+                until.insert(def, end);
+                active.push((end, def, reg, saved));
+                stats.allocated += 1;
+                stats.loads_saved += saved;
+            } else if let Some(&(latest_end, latest_def, reg, latest_saved)) =
+                active.iter().max_by_key(|&&(e, _, _, _)| e)
+            {
+                if end < latest_end {
+                    // Spill the latest-ending active interval.
+                    alloc.remove(&latest_def);
+                    until.remove(&latest_def);
+                    stats.allocated -= 1;
+                    stats.loads_saved -= latest_saved;
+                    stats.spilled += 1;
+                    active.retain(|&(_, d, _, _)| d != latest_def);
+                    alloc.insert(def, reg);
+                    until.insert(def, end);
+                    active.push((end, def, reg, saved));
+                    stats.allocated += 1;
+                    stats.loads_saved += saved;
+                } else {
+                    stats.spilled += 1;
+                }
+            }
+        }
+    }
+    // Slot-store elision: every use inside the interval.
+    let no_store = alloc
+        .keys()
+        .filter(|&&pc| uses[pc].iter().all(|&u| u <= until[&pc]))
+        .copied()
+        .collect();
+    (alloc, until, no_store, stats)
+}
+
+pub fn regalloc_stats(prog: &Program) -> Result<RegAllocStats, String> {
+    Ok(build_plan(prog, AotTarget::X86_64)?.reg_stats)
 }
 
 fn build_plan(prog: &Program, target: AotTarget) -> Result<Plan, String> {
@@ -1097,6 +1293,26 @@ fn build_plan(prog: &Program, target: AotTarget) -> Result<Plan, String> {
         loops.push(seg_loops);
     }
 
+    let (reg_alloc, reg_until, reg_no_store, reg_stats) =
+        if matches!(target, AotTarget::X86_64 | AotTarget::WindowsX86_64) {
+            linear_scan_regalloc(
+                prog,
+                &lanes,
+                &segments,
+                &jumps,
+                &loops,
+                &fused,
+                &cmp_jump,
+                &dead_const_i64,
+            )
+        } else {
+            (
+                HashMap::new(),
+                HashMap::new(),
+                std::collections::HashSet::new(),
+                RegAllocStats::default(),
+            )
+        };
     let mut plan = Plan {
         lanes,
         segments,
@@ -1122,6 +1338,10 @@ fn build_plan(prog: &Program, target: AotTarget) -> Result<Plan, String> {
         seg_has_param,
         seg_has_capture,
         closure_targeted,
+        reg_alloc,
+        reg_until,
+        reg_no_store,
+        reg_stats,
     };
     // Conservative: any a/b/imm field that names an earlier frame of
     // the segment and is not proven computed keeps validity bytes
@@ -3207,6 +3427,19 @@ mod x86 {
         }
         fn load_operand(&mut self, reg: u8, seg: usize, cur: usize, operand: i32) {
             self.check_valid(seg, cur, operand);
+            // Linear-scan allocation (1.0.20): word0 lives in
+            // r8..r11 until reg_until; slot stays the spill home.
+            if operand >= 0 {
+                if let Some(&alloc) = self.plan.reg_alloc.get(&(operand as usize)) {
+                    if cur <= self.plan.reg_until[&(operand as usize)] {
+                        self.rax_cache = None;
+                        if reg != alloc {
+                            self.mov_rr(reg, alloc);
+                        }
+                        return;
+                    }
+                }
+            }
             if self.rax_cached(cur, operand) {
                 self.rax_cache = None;
                 if reg != RAX {
@@ -3239,9 +3472,16 @@ mod x86 {
         fn store_result(&mut self, seg: usize, pc: usize, reg: u8) {
             // Scalar result: the len word is unspecified and never
             // read for scalar lanes (1.0.12); Return zeroes rdx.
-            let off = self.seg(seg).slot_off(pc);
-            self.store_off(reg, off);
+            if !self.plan.reg_no_store.contains(&pc) {
+                let off = self.seg(seg).slot_off(pc);
+                self.store_off(reg, off);
+            }
             self.set_valid(seg, pc);
+            if let Some(&alloc) = self.plan.reg_alloc.get(&pc) {
+                if reg != alloc {
+                    self.mov_rr(alloc, reg);
+                }
+            }
             if reg == RAX {
                 self.rax_cache = Some(pc);
             }
@@ -3340,9 +3580,35 @@ mod x86 {
             }
         }
         fn store_f_result(&mut self, seg: usize, pc: usize, xmm: u8) {
-            let off = self.seg(seg).slot_off(pc);
-            self.movsd_store_off(xmm, off);
+            if !self.plan.reg_no_store.contains(&pc) {
+                let off = self.seg(seg).slot_off(pc);
+                self.movsd_store_off(xmm, off);
+            }
             self.set_valid(seg, pc);
+            if let Some(&alloc) = self.plan.reg_alloc.get(&pc) {
+                // movq alloc, xmm (bits)
+                self.code.emit(&[0x66]);
+                self.rex(true, false, false, alloc >= 8);
+                self.code.emit(&[0x0f, 0x7e]);
+                self.modrm(3, xmm, alloc);
+            }
+        }
+        /// Load an f64 operand into xmm, from its allocated
+        /// register when the interval covers `cur` (1.0.20).
+        fn load_f_operand(&mut self, xmm: u8, seg: usize, cur: usize, operand: i32) {
+            if operand >= 0 {
+                if let Some(&alloc) = self.plan.reg_alloc.get(&(operand as usize)) {
+                    if cur <= self.plan.reg_until[&(operand as usize)] {
+                        // movq xmm, alloc
+                        self.code.emit(&[0x66]);
+                        self.rex(true, false, false, alloc >= 8);
+                        self.code.emit(&[0x0f, 0x6e]);
+                        self.modrm(3, xmm, alloc);
+                        return;
+                    }
+                }
+            }
+            self.movsd_load_off(xmm, self.seg(seg).slot_off(operand as usize));
         }
         fn copy_operand(&mut self, seg: usize, cur: usize, operand: i32) {
             self.load_operand(RAX, seg, cur, operand);
@@ -3906,8 +4172,8 @@ mod x86 {
                     if lane == Lane::F64 {
                         self.check_valid(seg, pc, f.a);
                         self.check_valid(seg, pc, f.b);
-                        self.movsd_load_off(0, self.seg(seg).slot_off(f.a as usize));
-                        self.movsd_load_off(1, self.seg(seg).slot_off(f.b as usize));
+                        self.load_f_operand(0, seg, pc, f.a);
+                        self.load_f_operand(1, seg, pc, f.b);
                         self.sse_op(opcode, 0, 1);
                         self.store_f_result(seg, pc, 0);
                     } else {
@@ -3982,8 +4248,8 @@ mod x86 {
                             // on comisd flags. NaN sets CF/ZF/PF,
                             // so gt/lt are false under JBE and eq
                             // is false under JP or JNE.
-                            self.movsd_load_off(0, self.seg(seg).slot_off(f.a as usize));
-                            self.movsd_load_off(1, self.seg(seg).slot_off(f.b as usize));
+                            self.load_f_operand(0, seg, pc, f.a);
+                            self.load_f_operand(1, seg, pc, f.b);
                             match f.op {
                                 Op::CmpLtF => self.comisd(1, 0),
                                 _ => self.comisd(0, 1),
@@ -3999,8 +4265,8 @@ mod x86 {
                             }
                             self.rax_cache = None;
                         } else {
-                            self.movsd_load_off(0, self.seg(seg).slot_off(f.a as usize));
-                            self.movsd_load_off(1, self.seg(seg).slot_off(f.b as usize));
+                            self.load_f_operand(0, seg, pc, f.a);
+                            self.load_f_operand(1, seg, pc, f.b);
                             self.emit_cmp_f(f.op);
                             self.store_result(seg, pc, RAX);
                         }
@@ -4073,7 +4339,7 @@ mod x86 {
                     } else {
                         self.load_operand(RAX, seg, pc, f.a);
                         self.check_valid(seg, pc, f.b);
-                        self.movsd_load_off(0, self.seg(seg).slot_off(f.b as usize));
+                        self.load_f_operand(0, seg, pc, f.b);
                         self.test_rr(RAX, RAX);
                         let keep = self.code.label();
                         self.jcc(CC_NE, keep);

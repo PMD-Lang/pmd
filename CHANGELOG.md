@@ -7,6 +7,57 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 for the toolchain. The `.pd` binary format is versioned separately; see
 `SPEC.md`.
 
+## [1.0.20] - 2026-12-13
+
+Linear-scan register allocation release (next proposal-audit item
+after expanded SIMD fusion, reimplemented clean-room; no code
+copied, Pmd's identity unchanged). Binary format 1.2 and the
+116-opcode set are unchanged: there is no new opcode. MCP stays
+at 20 tools.
+
+### Added
+
+- **Linear-scan register allocation** in native x86_64 AOT
+  (Linux and Windows). Scalar `i64`/`bool`/`f64` SSA values are
+  allocated to caller-saved `r8`..`r11` by classic linear scan
+  over live intervals computed from definition/use positions.
+  Intervals truncate at the first frame that may clobber the
+  pool — calls, host/vector operations, jumps, loop boundaries,
+  control-flow merges, fused chains — and the frame slot remains
+  the spill home, so uses past an interval reload the slot
+  exactly as before. On register pressure the interval ending
+  latest spills. When every use lies inside the interval the
+  slot store itself is elided (validity byte still set).
+  Calling convention/ABI are unchanged; allocated registers are
+  never live across a call. `PMD_REGALLOC=off` restores pure
+  frame-slot emission with identical results.
+- Honest scope: x86_64 only. AArch64 keeps frame-slot emission
+  and the interpreter is unchanged. Only scalar values in
+  barrier-free regions are allocated; values live across calls
+  or loops still go through frame slots.
+- Measured same-session on a shared AMD EPYC VM (native,
+  interleaved best/median of 21): a scalar arithmetic kernel
+  (3M loop iterations, 10 chained adds with reuse) runs
+  10.10/10.25 ms with allocation vs 10.86/11.19 ms on 1.0.19
+  (~8% median). A 2,000-frame straight-line program compiles to
+  172,040 bytes vs 176,136 (-2.3%) but takes ~0.8 ms longer to
+  compile (8.08/8.40 vs 7.27/7.68 ms best/median of 9) — the
+  allocator's compile-latency cost, published as-is. Focused
+  regression gate vs 1.0.19 (best/median of 15): no workload
+  regressed beyond shared-host noise; native fib 2.9/3.0 ->
+  2.7/2.8 ms, strings 6.1/6.4 -> 5.9/6.2, JSON 75.7/80.3 ->
+  75.4/77.4, vector 7.2/7.4 -> 6.8/7.3.
+- **Version-history cleanup**: stale current-version claims and
+  duplicated version walls were audited across all three
+  repositories; current statements now say 1.0.20 / 251 tests,
+  historical entries keep their labeled numbers, and repeated
+  wall paragraphs were collapsed into version-history lists.
+- Release verification: `pmd difftest --seed 20261213 --count
+  10000 --native 400` passes 10,000/10,000 with 400 native
+  x86_64 executions; 251 tests (246 previous + 5 new in
+  `tests/review120.rs`: register pressure/spilling, call
+  crossing, branch/loop barriers, f64 bit patterns, recursion).
+
 ## [1.0.19] - 2026-12-13
 
 Expanded SIMD operator fusion release (next proposal-audit item
@@ -1094,7 +1145,12 @@ Repository: <https://github.com/PMD-Lang/pmd>.
   `LICENSE-APACHE`, and `NOTICE`. The Pmd name and logo are covered by
   `TRADEMARK.md`.
 
-[Unreleased]: https://github.com/PMD-Lang/pmd/compare/v1.0.5...HEAD
+[Unreleased]: https://github.com/PMD-Lang/pmd/compare/v1.0.20...HEAD
+[1.0.20]: https://github.com/PMD-Lang/pmd/releases/tag/v1.0.20
+[1.0.19]: https://github.com/PMD-Lang/pmd/releases/tag/v1.0.19
+[1.0.18]: https://github.com/PMD-Lang/pmd/releases/tag/v1.0.18
+[1.0.17]: https://github.com/PMD-Lang/pmd/releases/tag/v1.0.17
+[1.0.16]: https://github.com/PMD-Lang/pmd/releases/tag/v1.0.16
 [1.0.5]: https://github.com/PMD-Lang/pmd/releases/tag/v1.0.5
 [1.0.4]: https://github.com/PMD-Lang/pmd/releases/tag/v1.0.4
 [1.0.3]: https://github.com/PMD-Lang/pmd/releases/tag/v1.0.3

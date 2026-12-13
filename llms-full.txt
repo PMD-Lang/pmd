@@ -1,6 +1,6 @@
 # Pmd — full reference for AI agents
 
-> Pmd (`.pd`) 1.0.19: a general-purpose programming language designed
+> Pmd (`.pd`) 1.0.20: a general-purpose programming language designed
 > for AI agents to write software in. Fixed 16-byte (128-bit) binary
 > instruction frames in SSA form, 116 opcodes, typed lanes, declared
 > capabilities, bounded recursion, single-pass static verification,
@@ -893,3 +893,7 @@ cap stdio, fs_read, fs_write
 ## Expanded SIMD operator fusion (1.0.19)
 
 Native x86_64 fused vector chains now cover up to three chained f64 binops with an optional cmp/select_zero filter, ending in reduce_sum or a stored vector, plus bare filter-reduce and one-binop map-reduce; standalone vec cmp/select/select_zero emit AVX2 (SSE2/scalar fallback unchanged, width cap still forces SSE2, fusion=off disables chain fusion with identical results). No new opcodes (116), binary format 1.2 unchanged, MCP still 20 tools, 246 tests. AArch64 NEON emission and the interpreter are unchanged; packed reduce_sum still reassociates like before. NaN compares false, so filter lanes with NaN are dropped exactly as unfused; dropped lanes contribute +0.0 to a fused reduce. Write chains as consecutive SSA frames with intermediates used only inside the chain to get fusion. See SPEC.md section 22 and benchmarks/RESULTS.md for measured numbers.
+
+## Linear-scan register allocation (1.0.20)
+
+Native x86_64 AOT allocates scalar i64/bool/f64 values to r8..r11 by linear scan over SSA live intervals; the frame slot remains the spill home and is always stored unless every use is inside the interval. Intervals end at calls, control-flow merges, loop boundaries, and any frame that may clobber the pool, so uses past an interval reload the slot exactly as before. PMD_REGALLOC=off restores pure frame-slot emission. AArch64 and the interpreter are unchanged. No new opcodes (116), binary format 1.2 unchanged, MCP still 20 tools, 251 tests. See SPEC.md section 23 and benchmarks/RESULTS.md for measured numbers, including compile-latency cost.

@@ -1,6 +1,6 @@
 # AGENTS.md — writing Pmd as an AI agent
 
-Pmd 1.0.19 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
+Pmd 1.0.20 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
 language designed for AI agents to write software in. This file is the short
 operating manual for writing correct `.pds` programs. The full
 reference is `llms-full.txt`; the specification is `SPEC.md`; runnable
@@ -208,6 +208,15 @@ CLI subcommands with `--json`, and MCP tools of the same names:
   bits may differ from the interpreter for non-exact inputs;
   NaN compares false, so filter lanes with NaN are dropped
   exactly as unfused.
+
+## Linear-scan register allocation (1.0.20)
+
+- Native x86_64 AOT allocates scalar i64/bool/f64 values to
+  r8..r11 by linear scan over SSA live intervals; the frame slot
+  stays the spill home, intervals end at calls/merges/loop
+  boundaries, and `PMD_REGALLOC=off` restores pure frame-slot
+  emission. AArch64 and the interpreter are unchanged. No new
+  opcodes (116), binary format 1.2 unchanged, MCP still 20 tools.
 
 ## Performance (1.0.6)
 

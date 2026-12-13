@@ -1,7 +1,7 @@
-# Pmd — known limitations and honest scope (1.0.19)
+# Pmd — known limitations and honest scope (1.0.20)
 
 This page states what Pmd does **not** do, or has not proven, as of
-1.0.19. It exists so nobody has to infer guarantees from marketing
+1.0.20. It exists so nobody has to infer guarantees from marketing
 copy. Items are keyed to the v1.0.13 technical review IDs
 (PMD-001..013) where applicable. The normative specification is
 `SPEC.md`; measured performance is in `benchmarks/RESULTS.md`.
@@ -144,7 +144,7 @@ CPU/RAM/I/O quotas beyond call depth/budget and loop bounds.
 Run untrusted Pmd the way you would run untrusted native code:
 in an OS-level sandbox you control.
 
-## Proposal audit: techniques not yet implemented (1.0.19)
+## Proposal audit: techniques not yet implemented (1.0.20)
 
 A 2026-12-12 proposal review (`PMD-Rul-inspired-improvements.md`,
 techniques reimplemented clean-room where adopted) was audited
@@ -158,7 +158,11 @@ and documented instead of changing Pmd into something else. Shipped in 1.0.16: d
 engine, static bounds evidence, per-instruction telemetry.
 Shipped in 1.0.17: hardware schedule hints and automatic hardware
 tuning. Shipped in 1.0.18: versioned memory ownership. Shipped
-in 1.0.19: expanded SIMD operator fusion. Honest scope of
+in 1.0.19: expanded SIMD operator fusion. Shipped
+in 1.0.20: linear-scan register allocation (native x86_64 scalar
+values in r8..r11, frame slot as spill home, intervals truncated
+at calls/merges/loop boundaries, PMD_REGALLOC=off fallback;
+AArch64 keeps frame-slot emission). Honest scope of
 fusion: native x86_64 only — fused chains of up to three binops
 with an optional cmp/select_zero filter ending in reduce_sum or
 a vector result, bare filter-reduce, map-reduce, and standalone
@@ -192,9 +196,7 @@ the binop/binop/cmp/select_zero/reduce_sum vector chain (AVX2/
 SSE2/NEON; expanded in 1.0.19 as above), static bounds analysis
 (extended in 1.0.16), arena descriptors with generation kinds,
 copy-on-write arrays/JSON.
-Not implemented, in planned order: linear-scan
-register allocation (native codegen uses a frame-slot model with
-rax caching, not a register allocator), ZoneMap block skipping
+Not implemented, in planned order: ZoneMap block skipping
 and columnar execution (no columnar kernel exists), and formal
 soundness verification (no machine-checked proof of verifier or
 codegen soundness exists; certificates state their scope and

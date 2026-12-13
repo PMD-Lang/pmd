@@ -1618,3 +1618,24 @@ AArch64 NEON emission and the interpreter are unchanged in
 unchanged. Measured same-session numbers, including the
 fusion-off allocation cost and the standalone on/off tie, are
 recorded in `benchmarks/RESULTS.md`.
+
+## 23. Linear-scan register allocation (1.0.20)
+
+Native x86_64 AOT (Linux and Windows) runs a linear-scan register
+allocator over scalar `i64`/`bool`/`f64` SSA values. Live intervals
+are computed from definition/use positions per segment and truncated
+at the first frame that may clobber the allocator pool `r8`..`r11`:
+calls, host/vector operations, jumps, loop boundaries, control-flow
+merges, and fused chains. The frame slot remains the spill home: it
+is always stored, except when every use lies inside the interval, in
+which case the slot store is elided (the validity byte is still set,
+so a jump skipping the definition still errors at the use). Uses
+past an interval reload the slot exactly as frame-slot emission did.
+On register pressure the interval ending latest spills to its slot.
+Calling convention and ABI are unchanged: allocated registers are
+caller-saved and never live across a call. `PMD_REGALLOC=off`
+restores pure frame-slot emission with identical results. AArch64
+emission and the interpreter are unchanged in 1.0.20; no opcode is
+added (116) and binary format 1.2 is unchanged. Measured
+same-session numbers, including compile-latency cost, are recorded
+in `benchmarks/RESULTS.md`.

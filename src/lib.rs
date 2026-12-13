@@ -56,7 +56,7 @@ pub mod schedule;
 /// the MCP server, and the LSP server.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub use aot::{aot_supported_op, compile_aot, AotTarget};
+pub use aot::{aot_supported_op, compile_aot, regalloc_stats, AotTarget, RegAllocStats};
 pub use ownership::{ownership_report, OwnedVec, OwnershipReport, OwnershipToken};
 pub use schedule::{EffectiveSchedule, Fusion, Locality, ScheduleHint};
 

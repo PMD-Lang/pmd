@@ -9,7 +9,7 @@ want to hear about it privately first.
 
 | Version | Supported |
 | --- | --- |
-| 1.0.19 | Expanded SIMD operator fusion (native x86_64 fused chains, standalone AVX2 cmp/select). |
+| 1.0.20 | Expanded SIMD operator fusion (native x86_64 fused chains, standalone AVX2 cmp/select). |
 | 1.0.18 | Versioned memory ownership (owned `vec<f64>` buffers, generation tokens). |
 | 1.0.17 | Hardware schedule hints, automatic hardware tuning (verified candidates). |
 | 1.0.16 | Differential testing engine, bounds evidence in certificates, telemetry. |

@@ -542,3 +542,36 @@ interleaved, best (median) of 15 including startup:
 | startup | 1.6 (1.8) | 1.7 (1.9) | 0.4 (0.4) | 0.3 (0.4) |
 
 No workload regressed beyond shared-host noise.
+## 1.0.20 linear-scan register allocation (2026-12-13)
+
+Same-session, shared AMD EPYC VM, interleaved runs, outputs
+identical. Native x86_64 scalar values allocated to r8..r11;
+frame slot is the spill home; `PMD_REGALLOC=off` is the
+frame-slot fallback.
+
+Scalar kernel (3M loop iterations, 10 chained adds with reuse,
+native, best/median of 21): 1.0.19 10.86/11.19 ms, 1.0.20
+allocation off 10.93/11.15 ms, allocation on 10.10/10.25 ms
+(~8% median faster). Without slot-store elision allocation was
+a tie (11.05/11.24 ms) — the win comes from eliding stores
+whose uses all stay in registers, published as measured.
+
+Compile latency / code size (2,000-frame straight-line program,
+best/median of 9): 1.0.19 7.28/7.68 ms, 176,136 bytes; 1.0.20
+on 8.08/8.40 ms, 172,040 bytes (-2.3% code, ~+0.8 ms compile).
+
+Focused regression gate vs 1.0.19 (best/median of 15, ms):
+
+| Workload | Interp 1.0.19 | Interp 1.0.20 | Native 1.0.19 | Native 1.0.20 |
+|---|---:|---:|---:|---:|
+| fib(27) recursion | 194.5 (197.8) | 192.5 (200.5) | 2.9 (3.0) | 2.7 (2.8) |
+| strings slice/concat/len/index x200k | 37.2 (37.9) | 37.6 (38.8) | 6.1 (6.4) | 5.9 (6.2) |
+| json parse/get/stringify x200k | 213.4 (217.3) | 204.3 (207.0) | 75.7 (80.3) | 75.4 (77.4) |
+| vector arena 1M f64, 10 passes | 79.9 (83.2) | 79.1 (82.6) | 7.2 (7.4) | 6.8 (7.3) |
+| arrays create/set/get x200k (size 16) | 51.2 (51.6) | 51.5 (52.7) | 1.9 (2.0) | 1.7 (1.8) |
+| arrays scan get x100k (size 100k) | 10.1 (10.4) | 10.3 (10.5) | 0.7 (0.8) | 0.6 (0.7) |
+| startup (print hello) | 1.6 (1.7) | 1.6 (1.7) | 0.3 (0.4) | 0.2 (0.3) |
+
+No workload regressed beyond shared-host noise. Verification:
+difftest seed 20261213, 10,000/10,000 + 400 native, 995 ms;
+251 tests.

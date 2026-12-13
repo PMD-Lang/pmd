@@ -1,6 +1,6 @@
 # Pmd
 
-> Pmd (`.pd`) 1.0.19 is a general-purpose programming language designed
+> Pmd (`.pd`) 1.0.20 is a general-purpose programming language designed
 > for AI agents to write software in. Programs are fixed 16-byte
 > (128-bit) binary instruction frames in SSA form — 116 opcodes, typed
 > lanes, declared capabilities, bounded recursion — verified in a
@@ -14,7 +14,7 @@
 - Source: https://github.com/PMD-Lang/pmd
 - Contact: thuong@pmdlang.com
 - License: MIT OR Apache-2.0
-- Current release: Pmd 1.0.19
+- Current release: Pmd 1.0.20
 
 ## Performance (1.0.6 benchmarks)
 
@@ -111,7 +111,11 @@ Pmd `/api/hello` 4964 req/s vs Go `net/http` 4893 (`/health`
   with identical results). No new opcodes (116), binary format
   1.2 unchanged, MCP still 20 tools, 246 tests. AArch64 NEON
   emission and the interpreter are unchanged; packed reduce_sum
-  still reassociates like before.
+  still reassociates like before. The 1.0.20 addition:
+  linear-scan register allocation in native x86_64 AOT (scalar
+  values in r8..r11, frame slot as spill home, PMD_REGALLOC=off
+  fallback; AArch64 frame-slot unchanged). MCP still 20 tools,
+  251 tests.
   Resources: `pmd://spec`, `pmd://opcodes`, `pmd://llms`,
   `pmd://llms-full`, `pmd://agents`, `pmd://examples/*`.
   Prompts: `write-program`, `review-program`, `explain-program`,
