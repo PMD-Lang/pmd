@@ -1,12 +1,12 @@
-# Установка Pmd 1.0.25 в Ubuntu
+# Установка Pmd 1.0.26 в Ubuntu
 
 [en](INSTALL_UBUNTU.md) · [vi](INSTALL_UBUNTU.vi.md) · [zh](INSTALL_UBUNTU.zh.md) · [ja](INSTALL_UBUNTU.ja.md) · [ko](INSTALL_UBUNTU.ko.md) · **ru** · [de](INSTALL_UBUNTU.de.md) · [fr](INSTALL_UBUNTU.fr.md) · [es](INSTALL_UBUNTU.es.md) · [pt](INSTALL_UBUNTU.pt.md) · [it](INSTALL_UBUNTU.it.md) · [nl](INSTALL_UBUNTU.nl.md)
 
-Pmd 1.0.25 распространяется как единый бинарный файл `pmd`. Это руководство описывает четыре способа установки в Ubuntu (и других дистрибутивах на базе Debian): пакет `.deb`, релизный tarball, прилагаемый скрипт `install.sh` и сборку из исходников через Cargo.
+Pmd 1.0.26 распространяется как единый бинарный файл `pmd`. Это руководство описывает четыре способа установки в Ubuntu (и других дистрибутивах на базе Debian): пакет `.deb`, релизный tarball, прилагаемый скрипт `install.sh` и сборку из исходников через Cargo.
 
-> **Примечание:** Pmd **пока нет в официальных репозиториях apt Ubuntu/Debian**, поэтому `apt install pmd` не сработает. Скачайте пакеты ниже из релиза на GitHub: <https://github.com/PMD-Lang/pmd/releases/tag/v1.0.25>.
+> **Примечание:** Pmd **пока нет в официальных репозиториях apt Ubuntu/Debian**, поэтому `apt install pmd` не сработает. Скачайте пакеты ниже из релиза на GitHub: <https://github.com/PMD-Lang/pmd/releases/tag/v1.0.26>.
 
-> **glibc и musl:** обычные тарболы — musl статические сборки без dlopen, поэтому FFI и TLS завершатся ошибкой "Dynamic loading not supported". SQLite статически слинкован с 1.0.25 и работает во всех сборках. Для FFI/TLS используйте `pmd-1.0.25-linux-x86_64-glibc.tar.gz`, `pmd-1.0.25-linux-aarch64-glibc.tar.gz` или `.deb` (glibc, `Depends: libc6 (>= 2.34)`). Нативный AOT-вывод не затронут.
+> **glibc и musl:** обычные тарболы — musl статические сборки без dlopen, поэтому FFI и TLS завершатся ошибкой "Dynamic loading not supported". SQLite статически слинкован и работает во всех сборках. Для FFI/TLS используйте `pmd-1.0.26-linux-x86_64-glibc.tar.gz`, `pmd-1.0.26-linux-aarch64-glibc.tar.gz` или `.deb` (glibc, `Depends: libc6 (>= 2.34)`). Нативный AOT-вывод не затронут.
 
 ## Требования
 
@@ -73,7 +73,7 @@ sudo install -m 755 target/release/pmd /usr/local/bin/pmd
 
 ```bash
 pmd --version
-# pmd 1.0.25
+# pmd 1.0.26
 ```
 
 При желании проверьте встроенный веб-сервер (отдаёт текущий каталог, а также `/health` и `/metrics`):

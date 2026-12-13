@@ -1,12 +1,12 @@
-# Cài đặt Pmd 1.0.25 trên Ubuntu
+# Cài đặt Pmd 1.0.26 trên Ubuntu
 
 [en](INSTALL_UBUNTU.md) · **vi** · [zh](INSTALL_UBUNTU.zh.md) · [ja](INSTALL_UBUNTU.ja.md) · [ko](INSTALL_UBUNTU.ko.md) · [ru](INSTALL_UBUNTU.ru.md) · [de](INSTALL_UBUNTU.de.md) · [fr](INSTALL_UBUNTU.fr.md) · [es](INSTALL_UBUNTU.es.md) · [pt](INSTALL_UBUNTU.pt.md) · [it](INSTALL_UBUNTU.it.md) · [nl](INSTALL_UBUNTU.nl.md)
 
-Pmd 1.0.25 được phân phối dưới dạng một binary duy nhất tên `pmd`. Hướng dẫn này gồm bốn cách cài trên Ubuntu (và các bản phân phối dựa trên Debian khác): gói `.deb`, tarball bản phát hành, script `install.sh` đi kèm, và build từ mã nguồn bằng Cargo.
+Pmd 1.0.26 được phân phối dưới dạng một binary duy nhất tên `pmd`. Hướng dẫn này gồm bốn cách cài trên Ubuntu (và các bản phân phối dựa trên Debian khác): gói `.deb`, tarball bản phát hành, script `install.sh` đi kèm, và build từ mã nguồn bằng Cargo.
 
-> **Lưu ý:** Pmd **chưa có trong kho apt chính thức của Ubuntu/Debian**, nên `apt install pmd` sẽ không hoạt động. Hãy tải các gói bên dưới từ bản phát hành trên GitHub: <https://github.com/PMD-Lang/pmd/releases/tag/v1.0.25>.
+> **Lưu ý:** Pmd **chưa có trong kho apt chính thức của Ubuntu/Debian**, nên `apt install pmd` sẽ không hoạt động. Hãy tải các gói bên dưới từ bản phát hành trên GitHub: <https://github.com/PMD-Lang/pmd/releases/tag/v1.0.26>.
 
-> **glibc và musl:** tarball thường là bản musl static, không dlopen được nên FFI và TLS ở interpreter sẽ lỗi "Dynamic loading not supported". SQLite đã link tĩnh từ 1.0.25 và chạy ở mọi bản. Dùng `pmd-1.0.25-linux-x86_64-glibc.tar.gz`, `pmd-1.0.25-linux-aarch64-glibc.tar.gz` hoặc `.deb` (bản glibc, `Depends: libc6 (>= 2.34)`) cho FFI/TLS. Native AOT không bị ảnh hưởng.
+> **glibc và musl:** tarball thường là bản musl static, không dlopen được nên FFI và TLS ở interpreter sẽ lỗi "Dynamic loading not supported". SQLite đã link tĩnh và chạy ở mọi bản. Dùng `pmd-1.0.26-linux-x86_64-glibc.tar.gz`, `pmd-1.0.26-linux-aarch64-glibc.tar.gz` hoặc `.deb` (bản glibc, `Depends: libc6 (>= 2.34)`) cho FFI/TLS. Native AOT không bị ảnh hưởng.
 
 ## Yêu cầu
 
@@ -73,7 +73,7 @@ Build chỉ cần Cargo — Pmd không phụ thuộc crate bên ngoài. Trong th
 
 ```bash
 pmd --version
-# pmd 1.0.25
+# pmd 1.0.26
 ```
 
 Tùy chọn, kiểm tra nhanh web server tích hợp (phục vụ thư mục hiện tại cùng `/health` và `/metrics`):

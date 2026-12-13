@@ -94,6 +94,18 @@ CURRENT_CLAIMS = [
     r'\(current: {tok}\)|CLI \({tok}\)',
     r'Older than {tok} \| No|\| {tok} \| Yes \|',
 ]
+# Markers that always denote the CURRENT release, wherever they
+# appear (header/footer pill, JSON-LD, download link): labelled
+# history never excuses these. A stale footer ver-pill after a
+# version bump is exactly the failure this list exists to catch.
+STRONG_CURRENT = [
+    r'class="[^"]*(ver-pill|release-pill)[^"]*"[^>]*href="[^"]*v{tok}',
+    r'class="[^"]*(ver-pill|release-pill)[^"]*"[^>]*>\s*(<[^>]+>\s*)*v{tok}',
+    r'softwareVersion"\s*:\s*"{tok}"',
+    r'downloadUrl"\s*:\s*"[^"]*v{tok}',
+    r'(?i){tok}[^<]{0,30}is the current (release|version)',
+    r'(?i)installing pmd {tok}\b',
+]
 HISTORY_LINE = [
     r"^\s*\|[^|]*{tok}[^|]*\|", r"<li>\s*{tok}\s*[:—-]",
     r"^\s*-\s+\*\*{tok}\*\*", r"^\s*-\s+{tok}\s*[:—-]",
@@ -130,6 +142,13 @@ def is_history_heading(h, canon):
     if HISTORY_WORDS.search(h):
         return True
     olds = [t for t in TOKEN.findall(h)]
+    if olds and re.search(
+            r"(?i)install|instalar|installer|installieren|"
+            r"installare|installeren|cài đặt|インストール|설치|"
+            r"安装|установка|установить", h):
+        # "Installing Pmd <old> on Ubuntu" is a current-claim
+        # heading, not a per-version history entry.
+        return False
     if olds and not FEATURE_TAG_HEADING.search(h):
         # per-version entry heading ("Pmd <old> - ...",
         # "Shipped in <old>" in any language)
@@ -145,6 +164,11 @@ def classify(path, text, pos, token, canon, heads):
     line = text[line_start:line_end if line_end >= 0 else len(text)]
     window = text[max(0, pos - 320):pos + 320]
     tok = re.escape(token)
+    # Current-release markers fail even inside changelog/benchmark
+    # pages and under history headings (footer pill, JSON-LD).
+    for pat in STRONG_CURRENT:
+        if re.search(pat.replace("{tok}", tok), window):
+            return None
     is_changelog = base.startswith("CHANGELOG") or "/changelog/" in path
     # Meta descriptions: old versions fail outside the changelog
     # page, whose meta is a history list that must lead with canon.

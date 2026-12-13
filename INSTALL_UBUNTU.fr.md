@@ -1,12 +1,12 @@
-# Installer Pmd 1.0.25 sur Ubuntu
+# Installer Pmd 1.0.26 sur Ubuntu
 
 [en](INSTALL_UBUNTU.md) · [vi](INSTALL_UBUNTU.vi.md) · [zh](INSTALL_UBUNTU.zh.md) · [ja](INSTALL_UBUNTU.ja.md) · [ko](INSTALL_UBUNTU.ko.md) · [ru](INSTALL_UBUNTU.ru.md) · [de](INSTALL_UBUNTU.de.md) · **fr** · [es](INSTALL_UBUNTU.es.md) · [pt](INSTALL_UBUNTU.pt.md) · [it](INSTALL_UBUNTU.it.md) · [nl](INSTALL_UBUNTU.nl.md)
 
-Pmd 1.0.25 est distribué sous forme d'un unique binaire `pmd`. Ce guide présente quatre façons de l'installer sur Ubuntu (et les autres distributions basées sur Debian) : le paquet `.deb`, une archive tarball de la version, le script `install.sh` fourni et la compilation depuis les sources avec Cargo.
+Pmd 1.0.26 est distribué sous forme d'un unique binaire `pmd`. Ce guide présente quatre façons de l'installer sur Ubuntu (et les autres distributions basées sur Debian) : le paquet `.deb`, une archive tarball de la version, le script `install.sh` fourni et la compilation depuis les sources avec Cargo.
 
-> **Note :** Pmd n'est **pas encore disponible dans les dépôts apt officiels d'Ubuntu/Debian**, donc `apt install pmd` ne fonctionnera pas. Téléchargez les paquets ci-dessous depuis la version GitHub : <https://github.com/PMD-Lang/pmd/releases/tag/v1.0.25>.
+> **Note :** Pmd n'est **pas encore disponible dans les dépôts apt officiels d'Ubuntu/Debian**, donc `apt install pmd` ne fonctionnera pas. Téléchargez les paquets ci-dessous depuis la version GitHub : <https://github.com/PMD-Lang/pmd/releases/tag/v1.0.26>.
 
-> **glibc et musl :** les tarballs ordinaires sont des builds musl statiques sans dlopen ; FFI et TLS y échouent avec "Dynamic loading not supported". SQLite est lié statiquement depuis 1.0.25 et fonctionne partout. Utilisez `pmd-1.0.25-linux-x86_64-glibc.tar.gz`, `pmd-1.0.25-linux-aarch64-glibc.tar.gz` ou le `.deb` (glibc, `Depends: libc6 (>= 2.34)`) pour FFI/TLS. La sortie AOT native n'est pas affectée.
+> **glibc et musl :** les tarballs ordinaires sont des builds musl statiques sans dlopen ; FFI et TLS y échouent avec "Dynamic loading not supported". SQLite est lié statiquement et fonctionne partout. Utilisez `pmd-1.0.26-linux-x86_64-glibc.tar.gz`, `pmd-1.0.26-linux-aarch64-glibc.tar.gz` ou le `.deb` (glibc, `Depends: libc6 (>= 2.34)`) pour FFI/TLS. La sortie AOT native n'est pas affectée.
 
 ## Prérequis
 
@@ -73,7 +73,7 @@ La compilation ne nécessite que Cargo — Pmd n'a aucune dépendance de crate e
 
 ```bash
 pmd --version
-# pmd 1.0.25
+# pmd 1.0.26
 ```
 
 En option, testez rapidement le serveur web intégré (il sert le répertoire courant ainsi que `/health` et `/metrics`) :

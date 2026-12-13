@@ -1,12 +1,12 @@
-# Pmd 1.0.25 installeren op Ubuntu
+# Pmd 1.0.26 installeren op Ubuntu
 
 [en](INSTALL_UBUNTU.md) · [vi](INSTALL_UBUNTU.vi.md) · [zh](INSTALL_UBUNTU.zh.md) · [ja](INSTALL_UBUNTU.ja.md) · [ko](INSTALL_UBUNTU.ko.md) · [ru](INSTALL_UBUNTU.ru.md) · [de](INSTALL_UBUNTU.de.md) · [fr](INSTALL_UBUNTU.fr.md) · [es](INSTALL_UBUNTU.es.md) · [pt](INSTALL_UBUNTU.pt.md) · [it](INSTALL_UBUNTU.it.md) · **nl**
 
-Pmd 1.0.25 wordt geleverd als één enkel `pmd`-binair bestand. Deze gids behandelt vier manieren om het op Ubuntu (en andere op Debian gebaseerde distributies) te installeren: het `.deb`-pakket, een release-tarball, het meegeleverde `install.sh`-script en bouwen vanuit de broncode met Cargo.
+Pmd 1.0.26 wordt geleverd als één enkel `pmd`-binair bestand. Deze gids behandelt vier manieren om het op Ubuntu (en andere op Debian gebaseerde distributies) te installeren: het `.deb`-pakket, een release-tarball, het meegeleverde `install.sh`-script en bouwen vanuit de broncode met Cargo.
 
-> **Let op:** Pmd staat **nog niet in de officiële apt-repositories van Ubuntu/Debian**, dus `apt install pmd` werkt niet. Download de pakketten hieronder uit de GitHub-release: <https://github.com/PMD-Lang/pmd/releases/tag/v1.0.25>.
+> **Let op:** Pmd staat **nog niet in de officiële apt-repositories van Ubuntu/Debian**, dus `apt install pmd` werkt niet. Download de pakketten hieronder uit de GitHub-release: <https://github.com/PMD-Lang/pmd/releases/tag/v1.0.26>.
 
-> **glibc en musl:** de gewone tarballs zijn musl-statische builds zonder dlopen, dus FFI en TLS falen daar met "Dynamic loading not supported". SQLite is sinds 1.0.25 statisch gelinkt en werkt in elke build. Gebruik `pmd-1.0.25-linux-x86_64-glibc.tar.gz`, `pmd-1.0.25-linux-aarch64-glibc.tar.gz` of de `.deb` (glibc, `Depends: libc6 (>= 2.34)`) voor FFI/TLS. Native AOT-output is niet getroffen.
+> **glibc en musl:** de gewone tarballs zijn musl-statische builds zonder dlopen, dus FFI en TLS falen daar met "Dynamic loading not supported". SQLite is statisch gelinkt en werkt in elke build. Gebruik `pmd-1.0.26-linux-x86_64-glibc.tar.gz`, `pmd-1.0.26-linux-aarch64-glibc.tar.gz` of de `.deb` (glibc, `Depends: libc6 (>= 2.34)`) voor FFI/TLS. Native AOT-output is niet getroffen.
 
 ## Vereisten
 
@@ -73,7 +73,7 @@ Bouwen vereist alleen Cargo — Pmd heeft geen externe crate-afhankelijkheden. I
 
 ```bash
 pmd --version
-# pmd 1.0.25
+# pmd 1.0.26
 ```
 
 Optioneel kun je de ingebouwde webserver snel testen (serveert de huidige directory plus `/health` en `/metrics`):

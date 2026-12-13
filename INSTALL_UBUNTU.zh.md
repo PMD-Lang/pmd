@@ -1,12 +1,12 @@
-# 在 Ubuntu 上安装 Pmd 1.0.25
+# 在 Ubuntu 上安装 Pmd 1.0.26
 
 [en](INSTALL_UBUNTU.md) · [vi](INSTALL_UBUNTU.vi.md) · **zh** · [ja](INSTALL_UBUNTU.ja.md) · [ko](INSTALL_UBUNTU.ko.md) · [ru](INSTALL_UBUNTU.ru.md) · [de](INSTALL_UBUNTU.de.md) · [fr](INSTALL_UBUNTU.fr.md) · [es](INSTALL_UBUNTU.es.md) · [pt](INSTALL_UBUNTU.pt.md) · [it](INSTALL_UBUNTU.it.md) · [nl](INSTALL_UBUNTU.nl.md)
 
-Pmd 1.0.25 以单个 `pmd` 二进制文件形式分发。本指南介绍在 Ubuntu（及其他基于 Debian 的发行版）上的四种安装方式：`.deb` 软件包、发布版 tarball、随附的 `install.sh` 脚本，以及使用 Cargo 从源码构建。
+Pmd 1.0.26 以单个 `pmd` 二进制文件形式分发。本指南介绍在 Ubuntu（及其他基于 Debian 的发行版）上的四种安装方式：`.deb` 软件包、发布版 tarball、随附的 `install.sh` 脚本，以及使用 Cargo 从源码构建。
 
-> **注意：** Pmd **尚未进入 Ubuntu/Debian 官方 apt 仓库**，因此 `apt install pmd` 无法使用。请从 GitHub 发布页下载下面的软件包：<https://github.com/PMD-Lang/pmd/releases/tag/v1.0.25>。
+> **注意：** Pmd **尚未进入 Ubuntu/Debian 官方 apt 仓库**，因此 `apt install pmd` 无法使用。请从 GitHub 发布页下载下面的软件包：<https://github.com/PMD-Lang/pmd/releases/tag/v1.0.26>。
 
-> **glibc 与 musl：**普通 tarball 是 musl 静态构建，无法 dlopen，因此 FFI 和 TLS 会以 "Dynamic loading not supported" 失败。SQLite 自 1.0.25 起静态链接，在所有构建中均可运行。FFI/TLS 请使用 `pmd-1.0.25-linux-x86_64-glibc.tar.gz`、`pmd-1.0.25-linux-aarch64-glibc.tar.gz` 或 `.deb`（glibc，`Depends: libc6 (>= 2.34)`）。原生 AOT 输出不受影响。
+> **glibc 与 musl：**普通 tarball 是 musl 静态构建，无法 dlopen，因此 FFI 和 TLS 会以 "Dynamic loading not supported" 失败。SQLite 自 1.0.26 起静态链接，在所有构建中均可运行。FFI/TLS 请使用 `pmd-1.0.26-linux-x86_64-glibc.tar.gz`、`pmd-1.0.26-linux-aarch64-glibc.tar.gz` 或 `.deb`（glibc，`Depends: libc6 (>= 2.34)`）。原生 AOT 输出不受影响。
 
 ## 系统要求
 
@@ -73,7 +73,7 @@ sudo install -m 755 target/release/pmd /usr/local/bin/pmd
 
 ```bash
 pmd --version
-# pmd 1.0.25
+# pmd 1.0.26
 ```
 
 可选：快速测试内置 Web 服务器（提供当前目录以及 `/health` 和 `/metrics`）：

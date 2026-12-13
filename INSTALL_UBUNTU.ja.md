@@ -1,12 +1,12 @@
-# Ubuntu に Pmd 1.0.25 をインストールする
+# Ubuntu に Pmd 1.0.26 をインストールする
 
 [en](INSTALL_UBUNTU.md) · [vi](INSTALL_UBUNTU.vi.md) · [zh](INSTALL_UBUNTU.zh.md) · **ja** · [ko](INSTALL_UBUNTU.ko.md) · [ru](INSTALL_UBUNTU.ru.md) · [de](INSTALL_UBUNTU.de.md) · [fr](INSTALL_UBUNTU.fr.md) · [es](INSTALL_UBUNTU.es.md) · [pt](INSTALL_UBUNTU.pt.md) · [it](INSTALL_UBUNTU.it.md) · [nl](INSTALL_UBUNTU.nl.md)
 
-Pmd 1.0.25 は単一の `pmd` バイナリとして配布されます。このガイドでは、Ubuntu（および他の Debian 系ディストリビューション）への4つのインストール方法を説明します：`.deb` パッケージ、リリース tarball、同梱の `install.sh` スクリプト、Cargo によるソースビルドです。
+Pmd 1.0.26 は単一の `pmd` バイナリとして配布されます。このガイドでは、Ubuntu（および他の Debian 系ディストリビューション）への4つのインストール方法を説明します：`.deb` パッケージ、リリース tarball、同梱の `install.sh` スクリプト、Cargo によるソースビルドです。
 
-> **注意：** Pmd は**まだ Ubuntu/Debian の公式 apt リポジトリに含まれていない**ため、`apt install pmd` は使えません。以下のパッケージを GitHub リリースからダウンロードしてください：<https://github.com/PMD-Lang/pmd/releases/tag/v1.0.25>。
+> **注意：** Pmd は**まだ Ubuntu/Debian の公式 apt リポジトリに含まれていない**ため、`apt install pmd` は使えません。以下のパッケージを GitHub リリースからダウンロードしてください：<https://github.com/PMD-Lang/pmd/releases/tag/v1.0.26>。
 
-> **glibc と musl:** 通常の tarball は musl 静的ビルドで dlopen できないため、FFI と TLS は "Dynamic loading not supported" で失敗します。SQLite は 1.0.25 から静的リンクされ、すべてのビルドで動作します。FFI/TLS には `pmd-1.0.25-linux-x86_64-glibc.tar.gz`、`pmd-1.0.25-linux-aarch64-glibc.tar.gz`、または `.deb`（glibc、`Depends: libc6 (>= 2.34)`）を使ってください。ネイティブ AOT 出力には影響しません。
+> **glibc と musl:** 通常の tarball は musl 静的ビルドで dlopen できないため、FFI と TLS は "Dynamic loading not supported" で失敗します。SQLite は 1.0.26 から静的リンクされ、すべてのビルドで動作します。FFI/TLS には `pmd-1.0.26-linux-x86_64-glibc.tar.gz`、`pmd-1.0.26-linux-aarch64-glibc.tar.gz`、または `.deb`（glibc、`Depends: libc6 (>= 2.34)`）を使ってください。ネイティブ AOT 出力には影響しません。
 
 ## 要件
 
@@ -73,7 +73,7 @@ sudo install -m 755 target/release/pmd /usr/local/bin/pmd
 
 ```bash
 pmd --version
-# pmd 1.0.25
+# pmd 1.0.26
 ```
 
 任意で、内蔵 Web サーバー（カレントディレクトリと `/health`、`/metrics` を配信）を簡単にテストできます：
