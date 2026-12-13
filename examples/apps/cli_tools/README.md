@@ -1,7 +1,7 @@
 # cli_tools — CLI / JSON / file / FFI apps in Pmd
 
 Three small applications written in Pmd (`.pds`), acceptance-tested on
-Pmd 1.0.24 against an independent Python oracle, in both the interpreter
+Pmd 1.0.25 against an independent Python oracle, in both the interpreter
 and the native x86_64 AOT build. They exist to answer a practical
 question: **how far can you get building ordinary command-line tools in
 Pmd today**, given that the language has no argv/env/stdin/exit-code/
@@ -102,7 +102,7 @@ runtimes, because `file_read_str` is UTF-8-only and capped at 16 MiB.
 |---|---|---|
 | Parameters | Fixed-name JSON config file in cwd, read with `file_exists` + `file_read_str` + `json_valid` guards | **Works well.** Portable, least-privilege (`fs_read`), typed, defaults possible. Costs: caller must write a file; one instance per directory; no `--help`/flags UX. |
 | Environment | FFI `setenv(name, default, 0)` then `getenv(name)` | **Works, with care.** A bare `getenv` of an unset variable returns NULL, which Pmd turns into a runtime error that aborts the program (exit 1, both runtimes) — there is no way to test "is it set?" without the `setenv`-default step. Empty-vs-unset is distinguishable after it. Requires `cap ffi` (full native trust) just to read config. |
-| Exit code + stderr | FFI `write(2, ...)` + `exit(code)`; the FFI apps send all output via `write(1/2, ...)` | **Works.** Since 1.0.24 `print_*` streams immediately in both runtimes — it survives runtime errors and FFI `exit` and stays ordered against FFI `write` — but it still cannot reach stderr or set an exit code, so the FFI apps keep one channel for all three. Requires `cap ffi`. |
+| Exit code + stderr | FFI `write(2, ...)` + `exit(code)`; the FFI apps send all output via `write(1/2, ...)` | **Works.** `print_*` streams immediately in both runtimes — it survives runtime errors and FFI `exit` and stays ordered against FFI `write` — but it still cannot reach stderr or set an exit code, so the FFI apps keep one channel for all three. Requires `cap ffi`. |
 | stdin | `file_read_str "/dev/stdin"` | Works in both runtimes on Linux (verified), but Linux-only, UTF-8-only, 16 MiB cap, blocks until EOF. Not used by the apps. |
 | argv | Read `/proc/self/cmdline` | **Not viable.** Native binaries see their real argv (NUL-separated), but under `pmd run` you see the interpreter's own argv and extra arguments are rejected by the CLI, so behaviour differs by runtime. Not used. |
 
@@ -111,10 +111,10 @@ driven, and fully conventional (stderr + exit codes) if you accept the
 FFI trust boundary. Argument parsing, pipes and `--help` are not
 really available.
 
-## Bugs found by these apps, fixed in 1.0.24
+## Bugs found by these apps, fixed
 
-Building these apps against 1.0.23 exposed two defects, both fixed
-in 1.0.24 and pinned by the acceptance probes below:
+Building these apps exposed two defects, both fixed
+and pinned by the acceptance probes below:
 
 1. **Host-effect opcodes inside a function segfaulted native
    x86_64** (`file_exists`, `file_read_str`, `ffi_call_*`,
@@ -159,11 +159,11 @@ The pmd binary comes from `--pmd`, `$PMD_BIN`, the repo
 `target/release/pmd`, or the repo `dist/` glibc tarball. Each case runs interpreter + native in fresh
 directories with identical inputs and checks stdout/stderr/exit-code
 parity, output-file parity, and an independent Python oracle. Probe
-cases pin the limitation behaviour above and the 1.0.24 fixes,
+cases pin the limitation behaviour above and the fixes,
 so a future fix shows up as a probe failure to update, not a silent
 change.
 
-Latest run on Pmd 1.0.24: **60 cases, 417 checks, all passing**
+Latest run on Pmd 1.0.25: **60 cases, 417 checks, all passing**
 (large-JSON, boundary/invalid records, malformed config/input,
 Unicode, CRLF, empty inputs, env/exit-code matrix, error exit codes,
 and the probes). `pmd fmt --check` and `pmd audit` are clean for all

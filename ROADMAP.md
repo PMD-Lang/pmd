@@ -37,10 +37,10 @@ Pmd 1.0.25 is a working language and toolchain core:
 - **Tooling.** One `pmd` binary provides the interpreter, AOT compiler,
   package manager (path, registry, and git dependencies with a checksum
   lockfile), MCP server (`pmd mcp`, stdio, with tools, resources, and
-  prompts; 22 tools including the 1.0.16 differential testing
-  engine, per-instruction telemetry, the 1.0.17 autotuner, the
-  1.0.18 ownership evidence tool, the 1.0.22 columnar
-  execution tool, and the 1.0.23 formal soundness tool), LSP
+  prompts; 22 tools including the differential testing
+  engine, per-instruction telemetry, the autotuner, the
+  ownership evidence tool, the columnar
+  execution tool, and the formal soundness tool), LSP
   server (diagnostics, formatting, completion, hover,
   definition), formatter, a frame-level debugger/tracer, proof
   certificates with static bounds evidence and formal
@@ -89,7 +89,7 @@ These are documented honestly so users can plan around them:
   `file_read_str "/dev/stdin"` works on Linux only (UTF-8,
   16 MiB cap). See `examples/apps/cli_tools/` and
   `docs/LIMITATIONS.md`.
-- Formal soundness verification (1.0.23) covers only a
+- Formal soundness verification covers only a
   21-opcode i64/bool core fragment with definedness/dominance
   required: a machine-checked typing derivation and an
   independent checker guarantee reference-semantics evaluation
@@ -99,7 +99,7 @@ These are documented honestly so users can plan around them:
   argument is a documented proof sketch, not a proof-assistant
   development (see `docs/FORMAL.md`).
 - There is no mutable aliasing (arrays and JSON are copy-on-write,
-  captures are copies); versioned ownership (1.0.18) covers owned
+  captures are copies); versioned ownership covers owned
   `vec<f64>` buffers in main code only, not the whole heap, and
   mutation in loops/conditions is rejected. Capability-gated file
   access is not sandboxed to a directory.
@@ -110,35 +110,35 @@ replacement for a mature toolchain.
 ## Planned next
 
 - **Compiler evidence and tuning:** hardware
-  schedule hints and automatic hardware tuning shipped in 1.0.17
+  schedule hints and automatic hardware tuning shipped
   (advice-only hints, verified autotune candidates), and
-  versioned memory ownership shipped in 1.0.18 (owned `vec<f64>`
+  versioned memory ownership shipped (owned `vec<f64>`
   buffers in main code, generation tokens checked statically and
   at runtime; see `docs/LIMITATIONS.md` for the honest scope),
-  and expanded SIMD operator fusion shipped in 1.0.19 (native
+  and expanded SIMD operator fusion shipped (native
   x86_64 fused chains up to three binops with optional
   cmp/select_zero filter ending in reduce_sum or a vector
   result, bare filter-reduce, map-reduce, standalone AVX2
   cmp/select/select_zero), and linear-scan register allocation
-  shipped in 1.0.20 (native x86_64 scalar values in r8..r11,
+ shipped (native x86_64 scalar values in r8..r11,
   frame slot as spill home, PMD_REGALLOC=off fallback; adopted
   after same-session measurement, see benchmarks/RESULTS.md).
-  ZoneMap block skipping shipped in 1.0.21 (interpreter
+  ZoneMap block skipping shipped (interpreter
   min/max metadata over arena/owned buffers, generation-keyed
   cache, full-scan fallback), and columnar execution shipped in
-  1.0.22 (host/CLI/MCP typed-column engine over JSON/SQLite rows
+  columnar execution (host/CLI/MCP typed-column engine over JSON/SQLite rows
   and arena buffers, batch filter+aggregate with zone-map
   skipping, row-wise fallback; conversion cost and break-even
   measured in benchmarks/RESULTS.md), and formal soundness
-  verification shipped in 1.0.23 (21-opcode i64/bool core
+  verification shipped (21-opcode i64/bool core
   fragment, typing-derivation proof objects re-validated by an
   independent checker, never-stuck theorem with a step bound,
   explicit trusted computing base; see `docs/FORMAL.md`). That
   completes the compiler-evidence sequence as planned:
-  linear-scan register allocation (1.0.20), ZoneMap block
-  skipping (1.0.21), columnar execution (1.0.22), formal
-  soundness verification (1.0.23). Application-hardening
-  fixes and complete example applications shipped in 1.0.24
+  linear-scan register allocation, ZoneMap block
+  skipping, columnar execution, formal
+  soundness verification. Application-hardening
+  fixes and complete example applications shipped
   (native host-effect opcodes inside functions, streaming
   interpreter stdout, ZoneMap site detection;
   `examples/apps/`), and repair-loop hardening with statically

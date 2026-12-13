@@ -21,7 +21,7 @@ binary native độc lập, nhỏ gọn — không cần LLVM, không cần link
 - Website: <https://pmdlang.com>
 - Mã nguồn: <https://github.com/PMD-Lang/pmd>
 - Liên hệ: <thuong@pmdlang.com>
-- Bản phát hành hiện tại: **Pmd 1.0.24**
+- Bản phát hành hiện tại: **Pmd 1.0.25**
 - Giấy phép: **MIT OR Apache-2.0**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
@@ -104,15 +104,15 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
   (AArch64) với phần đuôi vô hướng; chuỗi phổ biến
   binop/binop/cmp/select_zero/reduce_sum được fusion thành một vòng lặp
   không vector trung gian.
-- **Hiệu năng đo thật (1.0.6)** — cùng workload trên 11 ngôn ngữ
+- **Hiệu năng đo thật** — cùng workload trên 11 ngôn ngữ
   (Pmd interpreter/native, Rust, Go, C, C++, Java, Zig, Node, Deno,
   Bun, Python; tốt nhất trong năm lần chạy, tính cả khởi động tiến
   trình; bảng đầy đủ, phương pháp và giới hạn ở
   [`benchmarks/RESULTS.md`](./benchmarks/RESULTS.md), tóm tắt ở mục
   [Benchmark](#benchmark) bên dưới). Đợt đo này chạy trên host dùng
-  chung khác và bận hơn (AMD EPYC 9D64) so với bản ghi 1.0.6, nên
+  chung khác và bận hơn (AMD EPYC 9D64) so với bản ghi, nên
   số tuyệt đối không so trực tiếp giữa hai bản; RESULTS.md có thêm
-  số đo trước/sau trong cùng một phiên cho các tối ưu 1.0.6.
+  số đo trước/sau trong cùng một phiên cho các tối ưu.
   Chênh lệch dưới ~20% coi như hòa. Pmd native nhanh nhất ở vector
   (7.5 ms), khởi động (0.6 ms) và quét mảng (1.3 ms), hòa Zig ở
   ghi+đọc file (93.6 so với 94.0 ms); fib (8.0 ms) thua
@@ -151,7 +151,7 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
   chẩn đoán, định dạng, hoàn thành, hover và nhảy tới định nghĩa,
   `pmd fmt` định dạng mã `.pds`, và `pmd debug` là trình gỡ lỗi theo
   frame.
-- **Công cụ phân tích cho agent (1.0.3)** — bốn câu trả lời máy đọc được
+- **Công cụ phân tích cho agent** — bốn câu trả lời máy đọc được
   về một chương trình, dạng lệnh CLI và MCP tool, không cái nào chạy
   chương trình: `pmd repair` trả chẩn đoán có cấu trúc kèm patch cụ thể
   cho chương trình lỗi và tự áp dụng sửa an toàn (thiếu capability,
@@ -164,7 +164,7 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
   signature và cờ rủi ro hành vi; `pmd budget` ước tính frame thực thi
   (gấp vòng lặp hằng số), độ sâu/số lần gọi và bộ nhớ arena theo ngân
   sách người gọi đặt. Cả bốn hỗ trợ `--json` và exit code cho CI.
-- **Chứng chỉ chứng minh và phát lại xác định (1.0.4)** — hai cách trao
+- **Chứng chỉ chứng minh và phát lại xác định** — hai cách trao
   bằng chứng về một chương trình thay vì bắt người khác tin lời bạn.
   `pmd certify <file> [--out FILE] [--json]` cấp chứng chỉ chứng minh
   dạng JSON (`pmd-proof-certificate/1`, mặc định `<file>.cert.json`) cho
@@ -198,7 +198,7 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
   và bản ghi chứa dữ liệu hiệu ứng trả về (nội dung file, kết quả FFI)
   nên phải coi nhạy cảm như dữ liệu chương trình đã chạm. Cả bốn cũng
   là MCP tool (`certify`, `verify_cert`, `record`, `replay`).
-- **Kiểm thử differential, bằng chứng bounds, telemetry (1.0.16)** —
+- **Kiểm thử differential, bằng chứng bounds, telemetry** —
   `pmd difftest [--seed N] [--count N] [--native N] [--json]` sinh chương
   trình có seed (số học i64, hỗn hợp f64/string/array/JSON, điều khiển,
   lỗi kỳ vọng) và đối chiếu interpreter + native AOT với oracle độc lập,
@@ -208,7 +208,7 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
   runtime-checked, `verify-cert` tính lại); `pmd telemetry <file>` chạy
   với đếm số lần thực thi chính xác theo opcode/frame dạng opt-in. Cả ba
   đều có tool MCP tương ứng (`difftest`, `telemetry`).
-- **Gợi ý lịch phần cứng + tự động tinh chỉnh (1.0.17)** — directive
+- **Gợi ý lịch phần cứng + tự động tinh chỉnh** — directive
   tùy chọn ở cấp cao nhất `schedule width 4 chunk 8192 workers 2
   align 32 locality stream fusion on` (kèm `pmd run/build
   --schedule SPEC`, ghi đè bằng `PMD_SCHEDULE`) gợi ý độ rộng
@@ -222,7 +222,7 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
   theo CPU + phiên bản compiler + kích thước workload, và báo cáo
   median, độ phân tán, speedup, chi phí tinh chỉnh và số lần chạy
   hòa vốn.
-- **Quyền sở hữu bộ nhớ theo phiên bản (1.0.18)** — buffer
+- **Quyền sở hữu bộ nhớ theo phiên bản** — buffer
   `vec<f64>` thuộc sở hữu trong main code với generation token:
   `own NAME vec_f64 COUNT gen KIND [PARAM]` khai báo buffer, `%s =
   own_snapshot NAME` lấy snapshot bất biến kèm token, và `%n =
@@ -238,7 +238,7 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
   `load_arena`). `pmd ownership <file> [--json]` (MCP `ownership`)
   báo cáo bằng chứng tĩnh; `examples/ownership.pds` chạy được.
   Phạm vi chỉ buffer `vec<f64>` ở main code, không áp toàn heap.
-- **Hợp nhất toán tử SIMD mở rộng (1.0.20)** — chuỗi vector hợp nhất
+- **Hợp nhất toán tử SIMD mở rộng** — chuỗi vector hợp nhất
 - **Cứng hoá ứng dụng + ứng dụng mẫu (1.0.25)** — ba ứng dụng
   hoàn chỉnh trong `examples/apps/` (REST API + SQLite, công cụ
   CLI/JSON/FFI, data pipeline; bộ acceptance độc lập, 62 + 60
@@ -251,7 +251,7 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
   đánh rơi site khi derived-vector filter-reduce đứng sau. Không
   opcode mới (116), binary format 1.2 không đổi, MCP vẫn 22
   tools, 285 tests.
-- **Kiểm chứng soundness hình thức (formal, 1.0.23)** — fragment lõi
+- **Kiểm chứng soundness hình thức (formal)** — fragment lõi
   21 opcode i64/bool (`const_i64`, `const_bool`, `param`, `arg`,
   `arg_push`, `call`, `return`, `add_i`, `sub_i`, `mul_i`, `div_i`,
   `cmp_gt_i`, `cmp_lt_i`, `cmp_eq_i`, `select`, `not_bool`,
@@ -271,8 +271,8 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
   toàn bộ nhớ phía host rõ ràng không được bao phủ; xem
   `docs/FORMAL.md`. Không opcode mới (116), binary format 1.2
   không đổi, MCP tăng lên 22 tools, 273 tests.
-- **Thực thi dạng cột (columnar, 1.0.22)** — engine cột có kiểu phía host chuyển dữ liệu dạng hàng (mảng JSON các object, dạng của `sqlite_query`, hoặc buffer arena/owned của chương trình) thành cột f64/i64/bool/chuỗi mã hoá từ điển với bitmap hợp lệ và metadata zone-map theo block; một bộ lọc so sánh cộng một phép tổng hợp `count`/`sum`/`min`/`max`/`avg` chạy theo batch 1024 hàng với bỏ qua block, qua `pmd columnar` và tool MCP `columnar`. Null không bao giờ khớp bộ lọc và bị phép tổng hợp bỏ qua; tổng giống hệt từng bit so với quét hàng; `PMD_COLUMNAR=off` là fallback quét hàng đó. Chuyển đổi tốn thời gian thật: ở 1M hàng một query đơn trên dữ liệu mới thua quét hàng (tỉ lệ query đầu khoảng 0,19x) và bảng hoà vốn sau khoảng 5 query lặp lại. Không opcode mới (116), binary format 1.2 không đổi, MCP tăng lên 21 tools, 265 tests.
-- **Bỏ qua block bằng ZoneMap (1.0.21)** — interpreter cache metadata min/max theo block cho buffer arena/owned `vec<f64>` (theo generation sở hữu) và bỏ qua block chắc chắn không khớp mẫu cmp+select_zero+reduce_sum hoặc cmp+reduce_count; kết quả giống hệt từng bit, `PMD_ZONEMAP=off` tắt, `pmd zonemap` báo metadata. Kèm bản Linux glibc dynamic bên cạnh bản musl static (musl không dlopen được nên SQLite/FFI/TLS ở interpreter cần glibc/.deb) và sửa panic native compiler với main rỗng. Không opcode mới (116), binary format 1.2 không đổi, MCP vẫn 20 tools, 258 tests.
+- **Thực thi dạng cột (columnar)** — engine cột có kiểu phía host chuyển dữ liệu dạng hàng (mảng JSON các object, dạng của `sqlite_query`, hoặc buffer arena/owned của chương trình) thành cột f64/i64/bool/chuỗi mã hoá từ điển với bitmap hợp lệ và metadata zone-map theo block; một bộ lọc so sánh cộng một phép tổng hợp `count`/`sum`/`min`/`max`/`avg` chạy theo batch 1024 hàng với bỏ qua block, qua `pmd columnar` và tool MCP `columnar`. Null không bao giờ khớp bộ lọc và bị phép tổng hợp bỏ qua; tổng giống hệt từng bit so với quét hàng; `PMD_COLUMNAR=off` là fallback quét hàng đó. Chuyển đổi tốn thời gian thật: ở 1M hàng một query đơn trên dữ liệu mới thua quét hàng (tỉ lệ query đầu khoảng 0,19x) và bảng hoà vốn sau khoảng 5 query lặp lại. Không opcode mới (116), binary format 1.2 không đổi, MCP tăng lên 21 tools, 265 tests.
+- **Bỏ qua block bằng ZoneMap** — interpreter cache metadata min/max theo block cho buffer arena/owned `vec<f64>` (theo generation sở hữu) và bỏ qua block chắc chắn không khớp mẫu cmp+select_zero+reduce_sum hoặc cmp+reduce_count; kết quả giống hệt từng bit, `PMD_ZONEMAP=off` tắt, `pmd zonemap` báo metadata. Kèm bản Linux glibc dynamic bên cạnh bản musl static (musl không dlopen được nên SQLite/FFI/TLS ở interpreter cần glibc/.deb) và sửa panic native compiler với main rỗng. Không opcode mới (116), binary format 1.2 không đổi, MCP vẫn 20 tools, 258 tests.
   native x86_64 nay bao phủ tối đa ba binop f64 nối chuỗi với bộ lọc
   cmp/select_zero tùy chọn, kết thúc bằng reduce_sum hoặc vector được
   lưu, cộng filter-reduce đơn thuần và map-reduce một binop; vec
@@ -281,7 +281,7 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
   giống hệt). Không opcode mới (116), binary format 1.2 không đổi, MCP
   vẫn 20 tool, 246 test. Phát mã AArch64 NEON và interpreter không
   đổi; packed reduce_sum vẫn reassociate như trước.
-- **Cấp phát thanh ghi linear-scan (1.0.20)** — AOT native x86_64
+- **Cấp phát thanh ghi linear-scan** — AOT native x86_64
   cấp phát giá trị scalar i64/bool/f64 vào r8..r11 bằng linear scan
   trên live interval SSA; frame slot vẫn là spill home, interval kết
   thúc tại call/merge/biên vòng lặp, và `PMD_REGALLOC=off` khôi phục
@@ -293,12 +293,11 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
 
 ## Benchmark
 
-Ghi nhận ngày 2026-12-12 cho Pmd 1.0.6 trên VM AMD EPYC 9D64 dùng
+Ghi nhận ngày 2026-12-12 cho Pmd trên VM AMD EPYC 9D64 dùng
 chung (4 vCPU, 7.8 GiB, Ubuntu 24.04.5): tốt nhất trong 5 lần chạy
 tính cả khởi động tiến trình (hàng khởi động tốt nhất trong 20),
 output đối chiếu bằng nhau giữa các bản cài đặt, chênh lệch dưới
-~20% coi như hòa. Host này khác và bận hơn host của bản ghi 1.0.6
-(EPYC 9D25), nên số tuyệt đối không so trực tiếp giữa hai bản;
+~20% coi như hòa. Host này khác và bận hơn host của bản ghi (EPYC 9D25), nên số tuyệt đối không so trực tiếp giữa hai bản;
 bảng trước/sau trong cùng một phiên ở RESULTS.md mới là bằng
 chứng tối ưu của 1.0.6. Phiên bản: rustc 1.100.1 (`-O`), Go
 1.27.5, gcc/g++ 13.3.0 (`-O2`), OpenJDK 25.0.5.1, Zig 0.17.1
@@ -338,7 +337,7 @@ warmup. Vì sao fib/chuỗi/JSON/mảng còn thua một phần nhóm native:
 fib là chuỗi gọi theo frame dispatch, chưa cấp phát thanh ghi qua
 các lần gọi; chuỗi native đi qua mô hình cấp phát theo thao tác
 của runtime nhúng; JSON vẫn cấp phát một node cho mỗi giá trị
-(1.0.6 bỏ copy chuỗi và duyệt độ sâu, chưa bỏ node); mảng vẫn
+(bỏ copy chuỗi và duyệt độ sâu, chưa bỏ node); mảng vẫn
 cấp phát heap khi quá 16 phần tử và copy khi nguồn còn sống.
 
 Tối ưu 1.0.6, đo trước/sau trong cùng một phiên (chỉ Pmd, tốt
@@ -371,7 +370,7 @@ binary toolchain `pmd` là 3,131,864 B; build sạch toolchain
 
 ## Cài đặt
 
-> **Trạng thái:** Pmd 1.0.24 là bản phát hành ổn định hiện tại. Pmd **chưa
+> **Trạng thái:** Pmd 1.0.25 là bản phát hành ổn định hiện tại. Pmd **chưa
 > có trong kho gói Ubuntu chính thức** — `sudo apt install pmd` hiện chưa
 > dùng được. Các đường hỗ trợ là gói `.deb`, tarball phát hành, script cài
 > đặt, hoặc build từ mã nguồn bằng Cargo. Kho APT riêng và, dài hạn, đưa
@@ -415,7 +414,7 @@ hoặc tải archive phát hành phù hợp từ GitHub Releases:
 
 ```bash
 ./install.sh                          # từ thư mục này / tarball
-PMD_DOWNLOAD=1 ./install.sh           # tải Pmd 1.0.24 từ GitHub
+PMD_DOWNLOAD=1 ./install.sh           # tải Pmd 1.0.25 từ GitHub
 PMD_VERSION=1.0.25 PMD_DOWNLOAD=1 ./install.sh ~/.local
 ```
 
@@ -665,25 +664,25 @@ agent dùng toàn bộ toolchain một cách native. Nó mở **22 tool** —
 `check`, `run`, `inspect`, `fmt`, `decompile`, `new` (tạo khung dự án
 hello/web/lambda), `benchmark` (đo interpreter so với native),
 `explain` (giải thích chương trình hoặc lỗi), và bốn công cụ phân tích
-1.0.3 `repair` (chẩn đoán + patch máy đọc được, tự áp dụng sửa an toàn
+`repair` (chẩn đoán + patch máy đọc được, tự áp dụng sửa an toàn
 theo vòng lặp), `audit` (capability khai báo so với dùng thật, điểm
 hiệu ứng, verdict policy allow/deny), `diff` (so sánh ngữ nghĩa bằng
 fingerprint chuẩn hoá) và `budget` (ước tính tĩnh frame thực thi/lần
 gọi/bộ nhớ theo ngân sách người gọi) — cả bốn đều không chạy chương
-trình được phân tích — và bốn công cụ chứng minh/phát lại 1.0.4
+trình được phân tích — và bốn công cụ chứng minh/phát lại
 `certify` (cấp chứng chỉ chứng minh JSON), `verify_cert` (tính lại và
 kiểm tra độc lập), `record` (chạy và ghi mọi hiệu ứng capability) và
 `replay` (chạy lại xác định từ bản ghi, không chạm gì bên ngoài), và
-hai công cụ 1.0.16 `difftest` (kiểm thử differential có seed đối chiếu
+hai công cụ `difftest` (kiểm thử differential có seed đối chiếu
 oracle độc lập, gồm tập con native) và `telemetry` (đếm số lần thực
-thi theo từng instruction, opt-in), công cụ 1.0.17 `autotune` (tự
+thi theo từng instruction, opt-in), công cụ `autotune` (tự
 động tinh chỉnh phần cứng: đo các ứng viên lịch trên CPU này, kiểm
 chứng từng ứng viên với oracle vô hướng trước khi được thắng), và
-công cụ 1.0.18 `ownership` (bằng chứng tĩnh về quyền sở hữu theo
+công cụ `ownership` (bằng chứng tĩnh về quyền sở hữu theo
 phiên bản cho buffer `vec<f64>` thuộc sở hữu, chỉ phân tích),
-công cụ 1.0.22 `columnar` (lọc+tổng hợp dạng cột trên hàng
+công cụ `columnar` (lọc+tổng hợp dạng cột trên hàng
 JSON/SQLite hoặc buffer arena, chạy query, không bao giờ chạy
-chương trình) và công cụ 1.0.23 `formal` (kiểm chứng soundness
+chương trình) và công cụ `formal` (kiểm chứng soundness
 hình thức cho fragment lõi 21 opcode, sinh chứng minh và kiểm
 tra độc lập, không bao giờ chạy interpreter); **resources** giúp agent
 nắm nền trước khi viết mã (`pmd://spec`, `pmd://readme`,
@@ -750,7 +749,7 @@ Hướng dẫn cloud nằm trên website tại <https://pmdlang.com/cloud/>.
 
 ## Trạng thái dự án và lộ trình
 
-Pmd 1.0.24 là bản phát hành ổn định hiện tại: ngôn ngữ, bộ kiểm chứng,
+Pmd 1.0.25 là bản phát hành ổn định hiện tại: ngôn ngữ, bộ kiểm chứng,
 trình biên dịch native, framework web, runtime Lambda, quản lý gói, máy
 chủ MCP/LSP, trình định dạng và debugger đều hoàn chỉnh và đã kiểm tra —
 285 test (Linux), với CI chạy định dạng, clippy, toàn bộ bộ test và kiểm tra build
@@ -823,8 +822,8 @@ liệu trích dẫn nằm trong [`CITATION.cff`](./CITATION.cff).
 | 1.0.9 | Sửa HTTP macOS (socket blocking); FFI trên Windows; `bootstrap.cmd` cho Lambda trên Windows. |
 | 1.0.8 | Sửa CI: clippy sạch trên ARM/macOS/Windows (helper test x86_64-Linux được cfg-gate). |
 | 1.0.7 | Backend Windows/macOS (lõi 59 opcode), opcode SQLite (tổng 116), WebSocket echo, TLS termination. |
-| 1.0.6 | Hiệu năng vector/JSON/mảng nhỏ: AVX2 dispatch và loop fusion, chuỗi JSON zero-copy, mảng sửa tại chỗ. |
-| 1.0.5 | Benchmark 11 ngôn ngữ và so sánh HTTP với Go; sửa hiệu năng file I/O, quét mảng và fib. |
+| | Hiệu năng vector/JSON/mảng nhỏ: AVX2 dispatch và loop fusion, chuỗi JSON zero-copy, mảng sửa tại chỗ. |
+|  | Benchmark 11 ngôn ngữ và so sánh HTTP với Go; sửa hiệu năng file I/O, quét mảng và fib. |
 | 1.0.4 | Chứng chỉ chứng minh (`certify`/`verify-cert`) và record/replay xác định; MCP lên 16 tool. |
 | 1.0.3 | Công cụ phân tích cho agent: `repair`, `audit`, `diff`, `budget` (CLI + MCP). |
 

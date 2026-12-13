@@ -55,7 +55,7 @@ tools" below). To hand a third party evidence about a program, use
    <dir>` (loopback by default). **Lambda:** `pmd new --lambda <dir>`,
    edit `src/handler.pds`.
 
-## Analysis tools (1.0.3)
+## Analysis tools
 
 Four tools answer questions about a program without executing it —
 CLI subcommands with `--json`, and MCP tools of the same names:
@@ -71,7 +71,7 @@ CLI subcommands with `--json`, and MCP tools of the same names:
   logic: a lane mismatch is suggested, not auto-fixed, an
   ambiguous typo (`add` → `add_f` or `add_i`?) is never applied,
   and a wrong-type patch (`add_f` for `i64 + str`) is filtered
-  out. **Repair never adds a capability by default (1.0.15):**
+  out. **Repair never adds a capability by default:**
   `add_capability` needs explicit approval
   (`--allow-capability-escalation` or `--allow stdio`; `--deny`
   always wins), and every capability decision is in the report's
@@ -95,7 +95,7 @@ CLI subcommands with `--json`, and MCP tools of the same names:
   Runtime loop counts, recursion, and closure calls are reported
   as unknown, never as zero; `--strict-unknown` fails CI on them.
 
-## Proof certificates and replay (1.0.4)
+## Proof certificates and replay
 
 - **`certify` / `verify_cert`** (`pmd certify file.pds [--out FILE]`,
   `pmd verify-cert file.pds file.pds.cert.json`) — use when someone
@@ -129,7 +129,7 @@ CLI subcommands with `--json`, and MCP tools of the same names:
   FFI results): handle them as sensitive, don't commit them blindly.
   Interpreter-only; native AOT binaries do not record/replay.
 
-## Differential testing, bounds evidence, telemetry (1.0.16)
+## Differential testing, bounds evidence, telemetry
 
 - **`difftest`** (`pmd difftest [--seed N] [--count N] [--native N]
   [--json]`, MCP `difftest`): seeded generated programs compared
@@ -146,7 +146,7 @@ CLI subcommands with `--json`, and MCP tools of the same names:
   exact per-opcode/per-frame execution counts. Counts only, no
   operand values. Default off; keep it off in standard benchmarks.
 
-## Schedule hints and autotuning (1.0.17)
+## Schedule hints and autotuning
 
 - **Schedule hints** are advice only: optional top-level
   `schedule width 4 chunk 8192 workers 2 align 32 locality stream
@@ -167,7 +167,7 @@ CLI subcommands with `--json`, and MCP tools of the same names:
   speedup, tuning cost, and break-even honestly, including sizes
   where tuning does not help.
 
-## Versioned memory ownership (1.0.18)
+## Versioned memory ownership
 
 - Declare an owned `vec<f64>` buffer in main code only:
   `own buf vec_f64 4 gen seq` (same generator kinds as arenas).
@@ -191,7 +191,7 @@ CLI subcommands with `--json`, and MCP tools of the same names:
   `examples/ownership.pds`. Scope is `vec<f64>` main-code buffers
   only, not the whole heap.
 
-## Expanded SIMD operator fusion (1.0.19)
+## Expanded SIMD operator fusion
 
 - Native x86_64 AOT fuses vector chains of up to three chained
   f64 binops with an optional `cmp_*_f`/`select_zero` filter,
@@ -210,7 +210,7 @@ CLI subcommands with `--json`, and MCP tools of the same names:
   NaN compares false, so filter lanes with NaN are dropped
   exactly as unfused.
 
-## Linear-scan register allocation (1.0.20)
+## Linear-scan register allocation
 
 - Native x86_64 AOT allocates scalar i64/bool/f64 values to
   r8..r11 by linear scan over SSA live intervals; the frame slot
@@ -220,7 +220,7 @@ CLI subcommands with `--json`, and MCP tools of the same names:
   opcodes (116), binary format 1.2 unchanged, MCP still 20 tools.
 
 
-## ZoneMap block skipping (1.0.21)
+## ZoneMap block skipping
 
 - The interpreter caches per-block min/max metadata (1024-element
   blocks) for arena and owned `vec<f64>` buffers, keyed by buffer
@@ -241,7 +241,7 @@ CLI subcommands with `--json`, and MCP tools of the same names:
   there with "Dynamic loading not supported" — use a `-glibc`
   tarball or the `.deb` for those features.
 
-## Columnar execution (1.0.22)
+## Columnar execution
 
 - Host-side typed-column engine over row-shaped data: JSON array
   of objects (the `sqlite_query` shape) or a program's
@@ -263,7 +263,7 @@ CLI subcommands with `--json`, and MCP tools of the same names:
   fresh data loses to the row scan; reuse the table. No new
   opcodes (116), binary format 1.2, native AOT unchanged.
 
-## Host effects, stdout, and CLI limits (1.0.24)
+## Host effects, stdout, and CLI limits
 
 Host-effect opcodes (`file_*`, `ffi_call_*`, `time_now_ms`,
 SQLite, random) may be used inside functions in both the
@@ -296,7 +296,7 @@ cap) for stdin. See `examples/apps/cli_tools/`.
   builds; FFI/TLS still need dlopen (glibc build). Source
   builds opt in with `PMD_STATIC_SQLITE=1`.
 
-## Formal soundness verification (1.0.23)
+## Formal soundness verification
 
 - The formal core fragment is 21 i64/bool opcodes (`const_i64`,
   `const_bool`, `param`, `arg`, `arg_push`, `call`, `return`,

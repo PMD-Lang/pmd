@@ -25,14 +25,14 @@
 - Pmd Web：ハンドラを Pmd 自体で書く HTTP/1.1 サーバー
 - AWS Lambda カスタムランタイム、パッケージマネージャ、MCP・LSP サーバー、フォーマッタ、フレーム単位のデバッガ
 - 外部クレートなし。ビルドには Cargo のみが必要
-- **拡張 SIMD 演算子融合 (1.0.19)** — ネイティブ x86_64 の融合ベクトルチェーンは、最大 3 つの連鎖した f64 binop に任意の cmp/select_zero フィルタを組み合わせ、reduce_sum または格納されるベクトルで終わる形に加え、裸の filter-reduce と 1 binop の map-reduce をカバーします。単独の vec cmp/select/select_zero は AVX2 を生成します（SSE2/スカラーフォールバックは不変、width cap は引き続き SSE2 を強制し、fusion=off はチェーン融合を無効化して同一の結果を返します）。新規オペコードなし（116）、バイナリ形式 1.2 は不変、MCP は 20 ツールのまま、246 テスト。AArch64 NEON 生成とインタプリタは不変で、packed reduce_sum は従来どおり再結合します。
-- **リニアスキャンレジスタ割り当て (1.0.20)** — ネイティブ x86_64 AOT は SSA 生存区間のリニアスキャンでスカラー i64/bool/f64 を r8..r11 に割り当てます。フレームスロットがスピル先、区間は呼び出し/マージ/ループ境界で終了、`PMD_REGALLOC=off` で純フレームスロット生成に戻ります。AArch64 とインタプリタ不変。新オペコードなし (116)、バイナリ形式 1.2 不変、MCP 20 ツール、251 テスト。
+- **拡張 SIMD 演算子融合** — ネイティブ x86_64 の融合ベクトルチェーンは、最大 3 つの連鎖した f64 binop に任意の cmp/select_zero フィルタを組み合わせ、reduce_sum または格納されるベクトルで終わる形に加え、裸の filter-reduce と 1 binop の map-reduce をカバーします。単独の vec cmp/select/select_zero は AVX2 を生成します（SSE2/スカラーフォールバックは不変、width cap は引き続き SSE2 を強制し、fusion=off はチェーン融合を無効化して同一の結果を返します）。新規オペコードなし（116）、バイナリ形式 1.2 は不変、MCP は 20 ツールのまま、246 テスト。AArch64 NEON 生成とインタプリタは不変で、packed reduce_sum は従来どおり再結合します。
+- **リニアスキャンレジスタ割り当て** — ネイティブ x86_64 AOT は SSA 生存区間のリニアスキャンでスカラー i64/bool/f64 を r8..r11 に割り当てます。フレームスロットがスピル先、区間は呼び出し/マージ/ループ境界で終了、`PMD_REGALLOC=off` で純フレームスロット生成に戻ります。AArch64 とインタプリタ不変。新オペコードなし (116)、バイナリ形式 1.2 不変、MCP 20 ツール、251 テスト。
 - **Application hardening + example apps (1.0.25)** — Application-hardening fixes and example applications: native x86_64 host-effect opcodes inside functions no longer segfault (segment stack alignment), interpreter stdout streams as lines print (survives runtime errors and FFI exit, ordered against FFI write), ZoneMap site detection no longer drops prunable sites after derived-vector filter-reduce, and examples/apps adds a REST+SQLite web app, CLI/JSON/FFI tools, and a data pipeline with independent acceptance suites; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 285 tests.
-- **形式的健全性検証 (1.0.23)** — 21個の i64/bool コアオペコード断片は型導出の証明オブジェクトを持ち、独立したチェッカーがプログラムから再導出します。偽造・編集・再封印・別プログラムの証明は拒否されます。定理 `core-soundness/1`：参照セマンティクスでの評価は決して行き詰まらず、通常終了するか定義済みエラー（オーバーフロー、ゼロ除算、呼び出し深さ、呼び出し予算）で `(call_budget + 1) * frames` ステップ以内に終わります。定義性/支配性が必須で、他の95オペコード、ネイティブAOTコード生成、ホストのメモリ安全性は明示的に対象外です（`docs/FORMAL.md`）。`pmd formal`、MCP `formal` ツール、証明書の `formalEvidence` 経由。新規オペコードなし（116）、バイナリ形式 1.2 不変、MCP は22ツールに、273テスト。
-- **カラム型実行 (1.0.22)** — ホスト側の型付きカラムエンジンが行形式データ（JSONオブジェクト配列、`sqlite_query` の形、またはプログラムの arena/owned バッファ）を、妥当性ビットマップとブロックごとの zone-map メタデータを持つ f64/i64/bool/辞書エンコード文字列カラムに変換します。比較フィルタ1つ＋`count`/`sum`/`min`/`max`/`avg` 集計1つを1024行バッチでブロックスキップ付きで実行し、`pmd columnar` と MCP `columnar` ツールから使えます。null はフィルタに一致せず集計でスキップされ、合計は行スキャンとビット同一、`PMD_COLUMNAR=off` がその行フォールバックです。変換には実時間がかかります：100万行では新規データへの単一クエリは行スキャンに負け（初回クエリ比 約0.19x）、約5回の繰り返しクエリで損益分岐します。新規オペコードなし（116）、バイナリ形式 1.2 不変、MCP は21ツールに、265テスト。
-- **ZoneMap ブロックスキップ (1.0.21)** — インタプリタは arena/owned `vec<f64>` バッファのブロックごと min/max メタデータをキャッシュし（所有権 generation 単位）、cmp+select_zero+reduce_sum または cmp+reduce_count パターンに一致し得ないブロックをスキップします。結果はビット同一、`PMD_ZONEMAP=off` で無効化、`pmd zonemap` でメタデータを報告。musl 静的版に加え glibc 動的 Linux 版も提供（musl は dlopen 不可のためインタプリタの SQLite/FFI/TLS には glibc/.deb が必要）、ネイティブコンパイラの空 main panic も修正。新規オペコードなし（116）、バイナリ形式 1.2 不変、MCP 20 ツール、258 テスト。
+- **形式的健全性検証** — 21個の i64/bool コアオペコード断片は型導出の証明オブジェクトを持ち、独立したチェッカーがプログラムから再導出します。偽造・編集・再封印・別プログラムの証明は拒否されます。定理 `core-soundness/1`：参照セマンティクスでの評価は決して行き詰まらず、通常終了するか定義済みエラー（オーバーフロー、ゼロ除算、呼び出し深さ、呼び出し予算）で `(call_budget + 1) * frames` ステップ以内に終わります。定義性/支配性が必須で、他の95オペコード、ネイティブAOTコード生成、ホストのメモリ安全性は明示的に対象外です（`docs/FORMAL.md`）。`pmd formal`、MCP `formal` ツール、証明書の `formalEvidence` 経由。新規オペコードなし（116）、バイナリ形式 1.2 不変、MCP は22ツールに、273テスト。
+- **カラム型実行** — ホスト側の型付きカラムエンジンが行形式データ（JSONオブジェクト配列、`sqlite_query` の形、またはプログラムの arena/owned バッファ）を、妥当性ビットマップとブロックごとの zone-map メタデータを持つ f64/i64/bool/辞書エンコード文字列カラムに変換します。比較フィルタ1つ＋`count`/`sum`/`min`/`max`/`avg` 集計1つを1024行バッチでブロックスキップ付きで実行し、`pmd columnar` と MCP `columnar` ツールから使えます。null はフィルタに一致せず集計でスキップされ、合計は行スキャンとビット同一、`PMD_COLUMNAR=off` がその行フォールバックです。変換には実時間がかかります：100万行では新規データへの単一クエリは行スキャンに負け（初回クエリ比 約0.19x）、約5回の繰り返しクエリで損益分岐します。新規オペコードなし（116）、バイナリ形式 1.2 不変、MCP は21ツールに、265テスト。
+- **ZoneMap ブロックスキップ** — インタプリタは arena/owned `vec<f64>` バッファのブロックごと min/max メタデータをキャッシュし（所有権 generation 単位）、cmp+select_zero+reduce_sum または cmp+reduce_count パターンに一致し得ないブロックをスキップします。結果はビット同一、`PMD_ZONEMAP=off` で無効化、`pmd zonemap` でメタデータを報告。musl 静的版に加え glibc 動的 Linux 版も提供（musl は dlopen 不可のためインタプリタの SQLite/FFI/TLS には glibc/.deb が必要）、ネイティブコンパイラの空 main panic も修正。新規オペコードなし（116）、バイナリ形式 1.2 不変、MCP 20 ツール、258 テスト。
 
-**ベンチマークと AI サポート（1.0.6）：**同じワークロードを 11 言語で測定（Pmd インタプリタ/ネイティブ、Rust、Go、C、C++、Java、Zig、Node、Deno、Bun、Python；起動込み best of 5、起動行は best of 20、出力は一致を相互確認；完全な手法・表・制限は `benchmarks/RESULTS.md`、`python3 benchmarks/bench.py` で再現可能）。今回は 1.0.5 の記録とは別の、より混雑した共有ホスト（AMD EPYC 9D64）で測定したため、絶対値はリリース間で直接比較できない；`benchmarks/RESULTS.md` には同一セッションでの最適化前後の測定も記録している。~20% 未満の差は同等とみなす。Pmd ネイティブは vector（7.5 ms）、起動（0.6 ms）、配列スキャン（1.3 ms）で最速、ファイル書き込み+読み取りは Zig と同等（93.6 対 94.0 ms）；fib（8.0 ms）は C/C++/Zig/Rust/Go に負け、Bun/Java/Node/Deno/Python に勝つ；文字列（18.8 ms）は Go/C/Zig/Bun に負け、Rust/C++/Java/Node/Deno/Python に勝つ；JSON（201.5 ms）は Go/Zig/Java/Node/Deno/Python に勝ち、Bun と手書き Rust/C/C++ パーサに負ける（同条件ではない——RESULTS.md 参照）；arrays（7.1 ms）は Rust/Go/C/Zig に負ける。単一 keep-alive 接続の HTTP：Pmd `/api/hello` 4964 req/s 対 Go `net/http` 4893（`/health` 5790 対 4996、`/` 3713 対 4649）。検証器は 100k フレームのプログラムを 171.4 ms で検査した。MCP サーバは **22 ツール** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`, `difftest`, `telemetry`, `autotune`, `ownership`, `columnar`, `formal`) を構造化診断（安定したエラーコード、フレーム/行位置、修正ヒント）とともに提供し、`llms.txt`、`llms-full.txt`、`AGENTS.md`、実行可能な `examples/agent/` プログラムも AI エージェント向けに備える。
+**ベンチマークと AI サポート：**同じワークロードを 11 言語で測定（Pmd インタプリタ/ネイティブ、Rust、Go、C、C++、Java、Zig、Node、Deno、Bun、Python；起動込み best of 5、起動行は best of 20、出力は一致を相互確認；完全な手法・表・制限は `benchmarks/RESULTS.md`、`python3 benchmarks/bench.py` で再現可能）。今回は  の記録とは別の、より混雑した共有ホスト（AMD EPYC 9D64）で測定したため、絶対値はリリース間で直接比較できない；`benchmarks/RESULTS.md` には同一セッションでの最適化前後の測定も記録している。~20% 未満の差は同等とみなす。Pmd ネイティブは vector（7.5 ms）、起動（0.6 ms）、配列スキャン（1.3 ms）で最速、ファイル書き込み+読み取りは Zig と同等（93.6 対 94.0 ms）；fib（8.0 ms）は C/C++/Zig/Rust/Go に負け、Bun/Java/Node/Deno/Python に勝つ；文字列（18.8 ms）は Go/C/Zig/Bun に負け、Rust/C++/Java/Node/Deno/Python に勝つ；JSON（201.5 ms）は Go/Zig/Java/Node/Deno/Python に勝ち、Bun と手書き Rust/C/C++ パーサに負ける（同条件ではない——RESULTS.md 参照）；arrays（7.1 ms）は Rust/Go/C/Zig に負ける。単一 keep-alive 接続の HTTP：Pmd `/api/hello` 4964 req/s 対 Go `net/http` 4893（`/health` 5790 対 4996、`/` 3713 対 4649）。検証器は 100k フレームのプログラムを 171.4 ms で検査した。MCP サーバは **22 ツール** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`, `difftest`, `telemetry`, `autotune`, `ownership`, `columnar`, `formal`) を構造化診断（安定したエラーコード、フレーム/行位置、修正ヒント）とともに提供し、`llms.txt`、`llms-full.txt`、`AGENTS.md`、実行可能な `examples/agent/` プログラムも AI エージェント向けに備える。
 
 | Workload | Pmd interp | Pmd native | Rust -O | Go | C -O2 | C++ -O2 | Java | Zig | Node | Deno | Bun | Python |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -68,8 +68,8 @@
 | 1.0.9 | macOS HTTP の修正（ブロッキングソケット）、Windows での FFI、Windows 用 Lambda `bootstrap.cmd`。 |
 | 1.0.8 | CI 修正：ARM/macOS/Windows で clippy クリーン（x86_64-Linux 専用テストヘルパーを cfg ゲート）。 |
 | 1.0.7 | Windows/macOS バックエンド（59 opcode コア）、SQLite opcode（計 116）、WebSocket echo、TLS 終端。 |
-| 1.0.6 | vector/JSON/小配列の性能：AVX2 ディスパッチとループ融合、JSON 文字列のゼロコピー、配列のインプレース更新。 |
-| 1.0.5 | 11 言語ベンチマークと Go との HTTP 比較。ファイル I/O、配列スキャン、fib の性能修正。 |
+| | vector/JSON/小配列の性能：AVX2 ディスパッチとループ融合、JSON 文字列のゼロコピー、配列のインプレース更新。 |
+|  | 11 言語ベンチマークと Go との HTTP 比較。ファイル I/O、配列スキャン、fib の性能修正。 |
 | 1.0.4 | 証明書（`certify`/`verify-cert`）と決定的な record/replay。MCP は 16 ツールに。 |
 | 1.0.3 | エージェント分析ツール：`repair`、`audit`、`diff`、`budget`（CLI + MCP）。 |
 
@@ -77,7 +77,7 @@
 
 ## インストール
 
-[GitHub Releases](https://github.com/PMD-Lang/pmd/releases) から Pmd 1.0.24 をダウンロードしてください。Linux x86_64 / AArch64 向け tarball と Debian パッケージがあり、`SHA256SUMS` で検証できます。
+[GitHub Releases](https://github.com/PMD-Lang/pmd/releases) から Pmd 1.0.25 をダウンロードしてください。Linux x86_64 / AArch64 向け tarball と Debian パッケージがあり、`SHA256SUMS` で検証できます。
 
 ```sh
 ./install.sh
@@ -87,6 +87,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-現在の安定版は 1.0.24 です。完全な仕様は [SPEC.md](SPEC.md)（英語）をご覧ください。本ページは要約です。
+現在の安定版は 1.0.25 です。完全な仕様は [SPEC.md](SPEC.md)（英語）をご覧ください。本ページは要約です。
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

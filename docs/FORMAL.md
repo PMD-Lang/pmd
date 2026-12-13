@@ -1,4 +1,4 @@
-# Pmd formal soundness verification (1.0.23)
+# Pmd formal soundness verification
 
 This document states exactly what Pmd proves formally, how the
 proof is checked by machine, and what remains outside the claim.

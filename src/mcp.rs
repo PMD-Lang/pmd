@@ -52,7 +52,7 @@
 //!   diagnostic plus machine-readable, type-aware verified patches;
 //!   safe fixes (unambiguous verified opcode/value typo) are applied
 //!   and re-checked until the program verifies. Capabilities are
-//!   never added by default (1.0.15): `allowCapabilityEscalation` /
+//!   never added by default: `allowCapabilityEscalation` /
 //!   `allow` approve, `deny` always wins, decisions are in
 //!   `auditTrail`. Returns the repaired source; never executes.
 //! - `audit` — capability audit: declared vs used, every effect
@@ -76,28 +76,28 @@
 //! - `replay` — deterministic replay: recorded effect outputs are
 //!   fed back (no clock/RNG/file/FFI access); divergence is
 //!   reported by effect index.
-//! - `difftest` — differential testing engine (1.0.16): seeded
+//! - `difftest` — differential testing engine: seeded
 //!   generated programs compared interpreter (and native AOT for a
 //!   subset) against an independent oracle; mismatches carry the
 //!   reproducing source. Takes no program; generated programs use
 //!   only the `stdio` capability.
-//! - `ownership` — static versioned-ownership evidence (1.0.18):
+//! - `ownership` — static versioned-ownership evidence:
 //!   owned buffers and snapshot/mutation sites with the live-token
 //!   verdict. Analysis only; never executes the program.
-//! - `columnar` — columnar execution evidence (1.0.22): convert
+//! - `columnar` — columnar execution evidence: convert
 //!   JSON/SQLite rows (`json`) or a program's arena buffers
 //!   (`source`/`path`, columns `a0`, `a1`, ...) to typed columns and
 //!   run a filter+aggregate query in batches with zone-map block
 //!   skipping. Executes the query, never the program.
-//! - `formal` — formal soundness verification (1.0.23): prove a
+//! - `formal` — formal soundness verification: prove a
 //!   program in the 21-opcode i64/bool core fragment and check the
 //!   proof with the independent checker, or check a supplied
 //!   `proof`; reports the never-stuck guarantee, step bound, and
 //!   scope. Outside the fragment is a structured result, not an
 //!   error. Never executes the interpreter (`eval: true` runs the
 //!   reference semantics, capturing printed lines).
-//! - `telemetry` — run with opt-in per-instruction telemetry
-//!   (1.0.16): exact execution counts per opcode/frame. Counts
+//! - `telemetry` — run with opt-in per-instruction telemetry:
+//!   exact execution counts per opcode/frame. Counts
 //!   only; no operand values are recorded.
 //!
 //! Every tool result carries both human-readable `content` text and a
@@ -572,7 +572,7 @@ fn tools_list() -> JsonValue {
             ),
             tool(
                 "autotune",
-                "Automatic hardware tuning (1.0.17): measure schedule-hint candidates (vector width, chunk size, worker count, locality, fusion strategy) on this CPU within a time budget, verify every candidate's result against a scalar oracle before accepting it, and return the winning schedule per workload size with median/spread timings, speedup vs baseline, break-even runs, and tuning cost. Winners are cached per CPU + compiler version + size unless deterministic mode is on. Hints are advice only and never change program semantics. Defaults: budgetMs 2000, sizes [4096, 65536, 1000000].",
+                "Automatic hardware tuning: measure schedule-hint candidates (vector width, chunk size, worker count, locality, fusion strategy) on this CPU within a time budget, verify every candidate's result against a scalar oracle before accepting it, and return the winning schedule per workload size with median/spread timings, speedup vs baseline, break-even runs, and tuning cost. Winners are cached per CPU + compiler version + size unless deterministic mode is on. Hints are advice only and never change program semantics. Defaults: budgetMs 2000, sizes [4096, 65536, 1000000].",
                 obj(vec![
                     ("type", text("object")),
                     (
@@ -593,12 +593,12 @@ fn tools_list() -> JsonValue {
             ),
             tool(
                 "ownership",
-                "Static versioned memory ownership evidence (1.0.18): verify the program and report owned vec<f64> buffers (declared with `own NAME vec_f64 COUNT gen KIND`) plus every own_snapshot/own_mutate site with its token frame. The verifier tracks the live generation token per buffer and rejects stale-token, alias-conflict, double-mutation, loop-carried, and conditional-merge mutation statically where provable; the runtime generation check always remains enabled. Analysis only; never executes the program.",
+                "Static versioned memory ownership evidence: verify the program and report owned vec<f64> buffers (declared with `own NAME vec_f64 COUNT gen KIND`) plus every own_snapshot/own_mutate site with its token frame. The verifier tracks the live generation token per buffer and rejects stale-token, alias-conflict, double-mutation, loop-carried, and conditional-merge mutation statically where provable; the runtime generation check always remains enabled. Analysis only; never executes the program.",
                 source_or_path_schema(),
             ),
             tool(
                 "columnar",
-                "Columnar execution (1.0.22): convert a JSON array of row objects (`json`, the sqlite_query shape) or a program's arena/owned buffers (`source`/`path`, f64 columns a0, a1, ...) into typed columns (f64/i64/bool/dictionary-encoded strings, validity bitmaps for nulls), then execute a filter+aggregate query in 1024-row batches with per-column zone-map block skipping. `where` is e.g. `score>90` or `name==ada`; `agg` is `count`, `sum:col`, `min:col`, `max:col`, or `avg:col` (default: schema plus count/sum/min/max/avg per numeric column). Sums accumulate sequentially in row order (bit-identical to a row scan); nulls never match and are skipped by aggregates; mixed-type columns are rejected. Executes the query only, never the program. PMD_COLUMNAR=off selects the row-wise fallback.",
+                "Columnar execution: convert a JSON array of row objects (`json`, the sqlite_query shape) or a program's arena/owned buffers (`source`/`path`, f64 columns a0, a1, ...) into typed columns (f64/i64/bool/dictionary-encoded strings, validity bitmaps for nulls), then execute a filter+aggregate query in 1024-row batches with per-column zone-map block skipping. `where` is e.g. `score>90` or `name==ada`; `agg` is `count`, `sum:col`, `min:col`, `max:col`, or `avg:col` (default: schema plus count/sum/min/max/avg per numeric column). Sums accumulate sequentially in row order (bit-identical to a row scan); nulls never match and are skipped by aggregates; mixed-type columns are rejected. Executes the query only, never the program. PMD_COLUMNAR=off selects the row-wise fallback.",
                 program_schema(vec![
                     ("json", prop("string", "JSON array of row objects to convert to columns. Mutually exclusive with source/path.")),
                     ("where", prop("string", "Filter spec, e.g. `score>90`, `name==ada`, `active==true`.")),
@@ -607,7 +607,7 @@ fn tools_list() -> JsonValue {
             ),
             tool(
                 "formal",
-                "Formal soundness verification (1.0.23) for the 21-opcode i64/bool core fragment (const_i64, const_bool, param, arg, arg_push, call, return, add_i, sub_i, mul_i, div_i, cmp_gt_i, cmp_lt_i, cmp_eq_i, select, not_bool, and_bool, or_bool, jump_if_false, print_i, print_bool; stdio only, definedness/dominance required, functions end in return): generates a typing-derivation proof object and re-validates it with the independent checker, returning the never-stuck guarantee (reference-semantics evaluation completes or ends in a defined error: overflow, division by zero, call depth, call budget) with its frame-step bound, proof digest, and explicit not-covered scope. Pass `proof` (object or JSON text) to check a supplied proof instead — forged/edited/wrong-program proofs are rejected. `eval: true` also evaluates the reference semantics and returns printed lines/steps. A program outside the fragment returns eligible:false with the precise reason (not an error). The other 95 opcodes, native AOT codegen, and host memory safety are not covered. Never executes the interpreter.",
+                "Formal soundness verification for the 21-opcode i64/bool core fragment (const_i64, const_bool, param, arg, arg_push, call, return, add_i, sub_i, mul_i, div_i, cmp_gt_i, cmp_lt_i, cmp_eq_i, select, not_bool, and_bool, or_bool, jump_if_false, print_i, print_bool; stdio only, definedness/dominance required, functions end in return): generates a typing-derivation proof object and re-validates it with the independent checker, returning the never-stuck guarantee (reference-semantics evaluation completes or ends in a defined error: overflow, division by zero, call depth, call budget) with its frame-step bound, proof digest, and explicit not-covered scope. Pass `proof` (object or JSON text) to check a supplied proof instead — forged/edited/wrong-program proofs are rejected. `eval: true` also evaluates the reference semantics and returns printed lines/steps. A program outside the fragment returns eligible:false with the precise reason (not an error). The other 95 opcodes, native AOT codegen, and host memory safety are not covered. Never executes the interpreter.",
                 program_schema(vec![
                     ("proof", obj(vec![("description", text("A formal proof object (pmd-formal-proof/1), or its JSON text, to check against the program instead of generating one."))])),
                     ("eval", prop("boolean", "Also evaluate the reference semantics and return printed lines, last value, defined error, and step count. Default: false.")),

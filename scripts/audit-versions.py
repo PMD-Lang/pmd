@@ -1,35 +1,38 @@
 #!/usr/bin/env python3
-"""Version-consistency audit (1.0.25).
+"""Version-consistency audit.
 
-Canonical version comes from Cargo.toml. Scans the given repo
-trees (default: this repo) for `1.0.N` tokens in text files and
-fails on any token that is neither the canonical version nor in
-an allowlisted *labelled-history* context:
+Canonical version comes from Cargo.toml. Every old `1.0.N` token in
+the scanned trees is classified; anything outside labelled history
+fails with file:line.
 
-  - CHANGELOG files (entries are history by definition)
-  - version-history table rows / bullets: `| 1.0.23 |`,
-    `- 1.0.23:`, `- **1.0.23**`, `## [1.0.23]`, `<li>1.0.23:`
-  - explicit history phrasing on the same line: "shipped in",
-    "introduced in", "since 1.0", "from 1.0", "in 1.0.23;",
-    "1.0.23;" version lists, "(1.0.23)" feature tags,
-    "tests 265 -> 273" style old->new counts are not versions
-  - benchmark/baseline comparisons: "vs 1.0", "against 1.0",
-    "baseline", "regressed", "compared"
-  - formal/feature provenance: "verification from 1.0",
-    "soundness verification (1.0", "columnar execution shipped"
+Allowed (labelled history / internal provenance):
+  - CHANGELOG files and changelog pages (incl. their meta list,
+    which must lead with the canonical version)
+  - per-version history lists/sections: version-history tables and
+    bullets, "What's new" lists, "Recent releases", "Shipped in
+    <old>" roadmap sections, "Pmd <old> - ..." release sections,
+    History sections
+  - benchmark measurement history: benchmark pages and
+    benchmarks/RESULTS.md, whose numbers stay labelled with the
+    version that produced them (never relabelled as current)
+  - Rust source/test comments (internal provenance notes)
 
-Status/notice boxes and current-release claims are never
-allowlisted: an old version there is a stale claim and fails
-with file:line. Binary format 1.2 is a different concept and
-is not matched (only 1.0.N tokens are scanned).
+Failures (stale or unlabelled old-version claims):
+  - status/notice boxes, meta descriptions (outside changelog),
+    Now/Next roadmap prose, current-release claims, release links,
+    install/download versions, citation/toolchain versions
+  - provenance prose outside history: "introduced in <old>",
+    "since <old>", "shipped in <old>", "added in <old>",
+    "new in <old>", feature tags "(<old>)", "the <old> tools"
+  - any other old token in prose/docs/search indexes/llms files
 
 Usage:
-  scripts/audit-versions.py [repo ...] [--github]
-  --github also checks public GitHub API: org/repo descriptions
-  and the Latest release tag must name the canonical version.
+  scripts/audit-versions.py [repo ...] [--github] [--classify]
+  --github also checks public GitHub API descriptions + Latest tag.
+  --classify prints per-category counts of allowed old tokens.
 Exit 1 on any violation.
 """
-import json, os, re, sys, urllib.request
+import collections, json, os, re, sys, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEXT_EXT = {".md", ".html", ".txt", ".json", ".toml", ".cff", ".yml",
@@ -38,59 +41,151 @@ SKIP_DIRS = {".git", "target", "dist", "node_modules", "__pycache__",
              "vendor"}
 TOKEN = re.compile(r"1\.0\.(\d+)")
 
-# A token is a violation only in a *current-claim* position.
-# Feature-provenance mentions ("the 1.0.16 difftest tool",
-# "(1.0.17)", "shipped in 1.0.21", history tables, changelog
-# entries) are labelled history and pass. Each pattern below
-# contains {tok}: the old version itself must sit in the
-# current-claim syntax, judged in a local context window
-# (minified HTML puts whole sections on one line).
-CURRENT_PATTERNS = [
-    r'class="notice"[^<]{0,200}{tok}',                    # status box
+HISTORY_WORDS = re.compile(
+    r"(?i)version history|recent releases|what'?s new|changelog|"
+    r"history|historia|histoire|storia|geschichte|geschiedenis|"
+    r"hist[oó]ria|история|历史|歴史|역사|lịch sử|"
+    r"neu in|novedades|nouveaut|novit|nieuw|novidades|новое|"
+    r"có gì mới|新功能|新機能|새로운|"
+    r"performance \(|performance update|benchmark|"
+    r"measured results")
+# A heading that is itself a per-version history entry, e.g.
+# "Pmd <old> - MCP: ..." or "Shipped in <old>" (any language: the
+# old token is in the heading but not as a parenthetical feature
+# tag at the end, which is provenance prose and fails).
+FEATURE_TAG_HEADING = re.compile(r"\(\s*1\.0\.\d+[^)]*\)\s*$")
+NOW_NEXT = re.compile(
+    r"(?i)^(now|next|later|jetzt|ahora|maintenant|ora|nu|agora|"
+    r"сейчас|далее|现在|接下来|現在|次|현재|다음|hiện tại|tiếp|"
+    r"planned next|project status and roadmap)\b")
+PROVENANCE = [
+    r"(?i)\b(introduced|since|shipped|added|new|introduced in|"
+    r"wurde|eingeführt|introdujo|introduite|introdotta|"
+    r"geïntroduceerd|introduzido|представлена|giới thiệu|"
+    r"導入|도입|引入)\b[^<]{0,40}{tok}",
+    r"(?i){tok}[^<]{0,30}\b(shipped|introduced|added)\b",
+    r"\(\s*{tok}\s*\)", r"\(\s*{tok}\s*[,;]",
+    r"(?i)\bthe {tok} (tools?|addition|agent|proof|performance|"
+    r"platform|cross-platform)",
+    r"(?i)\bfrom {tok}\b",
+]
+CURRENT_CLAIMS = [
+    r'class="notice"[^<]{0,300}{tok}',
+    r'<meta[^>]+content="[^"]*{tok}',
     r'softwareVersion[^"]*"{tok}"|"version"\s*:\s*"{tok}"',
     r'releases/(tag|download)/v{tok}',
-    r'releases/download/v{tok}/pmd[-_]{tok}[-_]',
-    r'class="badge[^"]*">[^<]{0,40}{tok}|Version[-:] ?{tok}',
-    r'Pmd {tok}[^<]{0,40}</h2><ul class="whats-new"',
+    r'(?i)release v{tok}\b',
     r'(?i)current (release|version|CLI)[^<]{0,40}{tok}',
     r'(?i){tok}[^<]{0,30}is the current|is the current[^<]{0,30}{tok}',
     r'(?i)latest release[^<]{0,40}{tok}|available now[^<]{0,60}{tok}',
-    r'Pmd {tok} (is|packages|package)|packages? (of|for) (Pmd )?{tok}',
-    r'Pmd-{tok}-packages|Die Pmd-{tok}-Pakete',
-    r'(?i)(ready|bereit|listos|prêts|pronti|klaar|prontos|готовы) '
-    r'(for|für|para|pour|per|voor|для) {tok}|{tok} (ready|bereit)',
-    r'\(current: {tok}\)|CLI \({tok}\)',
-    r'new feature of Pmd {tok}',
-    r'Older than {tok} \| No|\| {tok} \| Yes \|',
-    r'# pmd {tok}',
-    r'(?i)(install|download) Pmd {tok}|PMD_VERSION={tok}',
-    r'Current release: \*{0,2}Pmd {tok}',
-    r'^version: "{tok}"',
+    r'Pmd {tok} (is|packages|package|uses|ships|is available)',
+    r'Pmd Web {tok} is',
+    r'(?i)(install|download) Pmd {tok}|PMD_VERSION={tok}|'
+    r'VERSION=\$\{{PMD_VERSION:-{tok}\}}|image: pmd:{tok}',
     r'ver-pill[^>]*>v{tok}|release-pill[^>]*>v{tok}',
-    r'Pmd {tok} \(2026[^)]*\) is',
-    r'agent tools in the current CLI \({tok}\)',
-    r'Pmd {tok} (uses|ships|is available)',
-    r'\(\.pd\) {tok} MCP server|{tok} MCP server',
+    r'(?i)toolchain version {tok}|version = "{tok}"|'
+    r'version {tok}, https|note = \{{[^}}]*version {tok}',
+    r'--version[^<]{0,60}\({tok}\)|# pmd {tok}\b',
     r'content="Pmd {tok}(?![\d.])',
+    r'"description"\s*:\s*"[^"]*{tok}',
+    r'pmd[-_]{tok}[-_]|pmd_{tok}_',
+    r'\(current: {tok}\)|CLI \({tok}\)',
+    r'Older than {tok} \| No|\| {tok} \| Yes \|',
+]
+HISTORY_LINE = [
+    r"^\s*\|[^|]*{tok}[^|]*\|", r"<li>\s*{tok}\s*[:—-]",
+    r"^\s*-\s+\*\*{tok}\*\*", r"^\s*-\s+{tok}\s*[:—-]",
+    r"^##\s*\[{tok}\]", r"^\s*-\s+{tok}\s*/",
+    r"<strong>Pmd {tok} ", r"\*\*Pmd {tok} —", r"^Pmd {tok} —",
+    r"Shipped in {tok}:", r'changelog:[^"]*1\.0\.25;[^"]*{tok}',
 ]
 
 
-def allowed(line, token, canon, path, start=0):
-    if token == canon:
+def headings(text):
+    """(offset, heading_text) for HTML h1-h3 and Markdown headings."""
+    out = []
+    for m in re.finditer(r"<h[123][^>]*>(.*?)</h[123]>", text, re.S):
+        out.append((m.start(), re.sub(r"<[^>]+>", " ", m.group(1)).strip()))
+    for m in re.finditer(r"^#{1,3}\s+(.*)$", text, re.M):
+        out.append((m.start(), m.group(1).strip()))
+    return sorted(out)
+
+
+def segment_heading(heads, pos):
+    cur = ""
+    for off, h in heads:
+        if off > pos:
+            break
+        cur = h
+    return cur
+
+
+def is_history_heading(h, canon):
+    if not h:
+        return False
+    if NOW_NEXT.search(h):
+        return False
+    if HISTORY_WORDS.search(h):
         return True
-    if os.path.basename(path).startswith("CHANGELOG"):
+    olds = [t for t in TOKEN.findall(h)]
+    if olds and not FEATURE_TAG_HEADING.search(h):
+        # per-version entry heading ("Pmd <old> - ...",
+        # "Shipped in <old>" in any language)
         return True
-    if "/changelog/" in path:
-        return True
-    # Changelog meta lists ("1.0.25; 1.0.24; ...") are history
-    # when the canonical version leads the list.
-    if canon in line and re.search(r"1\.0\.\d+;", line):
-        return True
-    window = line[max(0, start - 220):start + 220]
+    return False
+
+
+def classify(path, text, pos, token, canon, heads):
+    """Return category string if allowed, else None (violation)."""
+    base = os.path.basename(path)
+    line_start = text.rfind("\n", 0, pos) + 1
+    line_end = text.find("\n", pos)
+    line = text[line_start:line_end if line_end >= 0 else len(text)]
+    window = text[max(0, pos - 320):pos + 320]
     tok = re.escape(token)
-    return not any(
-        re.search(pat.replace("{tok}", tok), window, re.M)
-        for pat in CURRENT_PATTERNS)
+    is_changelog = base.startswith("CHANGELOG") or "/changelog/" in path
+    # Meta descriptions: old versions fail outside the changelog
+    # page, whose meta is a history list that must lead with canon.
+    for meta in re.finditer(r'<meta[^>]+content="([^"]*)"', text):
+        if meta.start(1) <= pos < meta.end(1):
+            first_old = re.search(r"1\.0\.(?!25\b)\d+", meta.group(1))
+            if is_changelog and 0 <= meta.group(1).find(canon) and \
+                    first_old and meta.group(1).find(canon) < first_old.start():
+                return "changelog-meta"
+            return None
+    if is_changelog:
+        return "changelog"
+    if "/benchmark/" in path or path.endswith("benchmarks/RESULTS.md"):
+        return "benchmark-history"
+    heading = segment_heading(heads, pos)
+    # Status boxes and Now/Next prose: never history.
+    if re.search(r'class="notice"[^<]{0,300}' + tok, window):
+        return None
+    if NOW_NEXT.search(heading or ""):
+        return None
+    if is_history_heading(heading, canon):
+        return "version-history"
+    for pat in CURRENT_CLAIMS:
+        if re.search(pat.replace("{tok}", tok), window):
+            return None
+    if re.search(r"\*\*Pmd 1\.0\.\d+ —", line) or \
+            re.search(r"Shipped in 1\.0\.\d+:", line):
+        return "version-history"  # bold-card / shipped list entry
+    for pat in HISTORY_LINE:
+        if re.search(pat.replace("{tok}", tok), line):
+            return "version-history"
+    # Rust comments: internal provenance.
+    if path.endswith(".rs"):
+        before = line[:pos - line_start]
+        if "//" in before:
+            return "code-comment"
+        if "/tests/" in path:
+            return "test-fixture"
+        return None
+    for pat in PROVENANCE:
+        if re.search(pat.replace("{tok}", tok), window):
+            return None
+    return None
 
 
 def canonical():
@@ -100,27 +195,40 @@ def canonical():
 
 
 def scan(repo, canon):
-    violations = []
+    violations, counts = [], collections.Counter()
     for dirpath, dirnames, filenames in os.walk(repo):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
         for name in filenames:
             if os.path.splitext(name)[1] not in TEXT_EXT:
                 continue
             path = os.path.join(dirpath, name)
+            if os.path.abspath(path) == os.path.abspath(__file__):
+                continue
             try:
-                with open(path, encoding="utf-8", errors="strict") as f:
-                    lines = f.readlines()
+                with open(path, encoding="utf-8") as f:
+                    text = f.read()
             except (UnicodeDecodeError, OSError):
                 continue
-            for i, line in enumerate(lines, 1):
-                for m in TOKEN.finditer(line):
-                    token = m.group(0)
-                    if not allowed(line, token, canon, path, m.start()):
-                        violations.append(
-                            f"{path}:{i}: stale version {token} "
-                            f"(canonical {canon}): {line.strip()[:140]}")
-                        break
-    return violations
+            heads = headings(text)
+            for m in TOKEN.finditer(text):
+                token = m.group(0)
+                if token == canon:
+                    continue
+                cat = classify(path, text, m.start(), token, canon, heads)
+                if cat:
+                    counts[cat] += 1
+                else:
+                    line_no = text.count("\n", 0, m.start()) + 1
+                    ls = text.rfind("\n", 0, m.start()) + 1
+                    le = text.find("\n", m.start())
+                    snippet = text[ls:le if le >= 0 else len(text)].strip()
+                    # show context around the token, not line start
+                    rel = m.start() - ls
+                    snippet = snippet[max(0, rel - 90):rel + 90]
+                    violations.append(
+                        f"{path}:{line_no}: old version {token} outside "
+                        f"labelled history (canonical {canon}): {snippet}")
+    return violations, counts
 
 
 def github_check(canon):
@@ -142,7 +250,7 @@ def github_check(canon):
         if rel.get("tag_name") != f"v{canon}":
             problems.append(
                 f"github latest release is {rel.get('tag_name')}, canonical v{canon}")
-    except Exception as e:  # network/API failure is reported, not hidden
+    except Exception as e:
         problems.append(f"github check failed: {e}")
     return problems
 
@@ -150,19 +258,26 @@ def github_check(canon):
 def main(argv):
     canon = canonical()
     repos = [a for a in argv if not a.startswith("--")] or [ROOT]
-    violations = []
+    violations, counts = [], collections.Counter()
     for repo in repos:
-        violations += scan(os.path.abspath(repo), canon)
+        v, c = scan(os.path.abspath(repo), canon)
+        violations += v
+        counts += c
     if "--github" in argv:
         violations += github_check(canon)
+    if "--classify" in argv:
+        print("allowed old-version tokens by category:")
+        for cat, n in sorted(counts.items()):
+            print(f"  {cat}: {n}")
     if violations:
         print(f"version audit FAILED (canonical {canon}), "
-              f"{len(violations)} violation(s):")
+              f"{len(violations)} violation(s) outside labelled history:")
         for v in violations:
             print(" ", v)
         return 1
-    print(f"version audit OK: canonical {canon}, "
-          f"{len(repos)} repo(s) clean outside labelled history")
+    print(f"version audit OK: canonical {canon}, {len(repos)} repo(s), "
+          f"0 old-version tokens outside labelled history "
+          f"({sum(counts.values())} allowed in history/comments)")
     return 0
 
 

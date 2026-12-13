@@ -174,8 +174,7 @@ Calls build an argument list with `arg` (first argument) and `arg_push`
 - Arrays (`arr_i64`, `arr_f64`) are bounded regions of at most
   1,000,000 elements, created with a fill value. `array_*_set` has
   copy-on-write value semantics: it returns a new array and leaves the
-  input unchanged (SSA-friendly). Get/set are bounds-checked: since
-  1.0.15 the verifier additionally rejects an access whose index is
+  input unchanged (SSA-friendly). Get/set are bounds-checked: the verifier additionally rejects an access whose index is
   statically proven out of bounds (constant propagation knows the
   index and the array length, or the index is a negative constant);
   dynamic indices keep the runtime check in interpreter and native
@@ -204,7 +203,7 @@ Calls build an argument list with `arg` (first argument) and `arg_push`
   `file_write_str` (create/truncate) and `file_append_str` need
   `fs_write` and return the number of bytes written. Reads are capped
   at 16 MiB and must be valid UTF-8.
-- **SQLite** (1.0.7, `db` capability): `sqlite_open path` returns an
+- **SQLite** (`db` capability): `sqlite_open path` returns an
   opaque i64 handle (never a raw pointer), `sqlite_exec handle sql`
   returns the changed-row count, `sqlite_query handle sql` returns
   rows as a JSON array of objects (NULL -> null, INTEGER/FLOAT ->
@@ -212,7 +211,7 @@ Calls build an argument list with `arg` (first argument) and `arg_push`
   rows), and `sqlite_close handle` returns true. The system
   `libsqlite3` is loaded with `dlopen` on Unix and with
   `LoadLibraryA` on Windows (`winsqlite3.dll`, then `sqlite3.dll`;
-  no bundled copy). Since 1.0.15 a loader failure names every
+  no bundled copy). A loader failure names every
   candidate tried, the OS loader error for each (`dlerror` /
   `GetLastError`), and the first missing `sqlite3_*` symbol when a
   library loads but is not a complete SQLite;
@@ -278,7 +277,7 @@ Phase 7 closures/globals/result/FFI (14): `closure_new` 0xc5
 index of the `library\0symbol\0ret:args` spec, src_a = argument
 list or -1).
 
-1.0.7 SQLite (4): `sqlite_open` 0xd3 (src_a = path str, returns i64
+SQLite (4): `sqlite_open` 0xd3 (src_a = path str, returns i64
 handle), `sqlite_exec` 0xd4 (handle, sql str -> i64 changed rows),
 `sqlite_query` 0xd5 (handle, sql str -> str JSON rows),
 `sqlite_close` 0xd6 (handle -> bool). All need the `db` capability.
@@ -370,7 +369,7 @@ runtime `dlopen`s the system `libsqlite3`). Aliases `amd64` /
 Linux target names. Without `-o`, the native output name is the
 input file stem (plus `.exe` for Windows).
 
-**Windows/macOS core subset (1.0.7)**: `--target windows-x86_64`
+**Windows/macOS core subset**: `--target windows-x86_64`
 emits a PE32+ console executable (kernel32 imports `VirtualAlloc`,
 `GetStdHandle`, `WriteFile`, `ExitProcess`; fixed image base, NX on,
 no ASLR relocations) and `--target macos-arm64` emits a Mach-O
@@ -390,7 +389,7 @@ Linux x86_64 and Linux ARM64 legs.
 ### Full coverage (116 of 116 opcodes, both Linux targets)
 
 Phase 6 completed the compiler, Phase 7 kept coverage complete
-for its 14 new opcodes, and 1.0.7 added the 4 SQLite opcodes:
+for its 14 new opcodes and the 4 SQLite opcodes:
 every opcode compiles on both Linux x86_64 and AArch64, in every
 lane, including function signatures
 with `str`/`bytes`/`json` parameters and returns. Two code paths:
@@ -645,14 +644,14 @@ stalled request), at most 128 concurrent connections (excess
 never blocks others. Conflicting/duplicate `Content-Length` is
 `400`.
 
-**TLS** (1.0.7): `pmd serve --tls-cert cert.pem --tls-key key.pem`
+**TLS**: `pmd serve --tls-cert cert.pem --tls-key key.pem`
 terminates TLS through the system OpenSSL library, loaded with
 `dlopen` like FFI/SQLite — no bundled TLS stack and no external
 crates. A missing libssl or unreadable cert/key is a startup
 error, never a silent plaintext fallback. Reverse-proxy
 termination (Nginx/Caddy/LiteSpeed samples in
 `examples/tls-proxy/`) remains supported and is still the way to
-get HTTP/2. **WebSocket** (1.0.7): the reserved `/ws` endpoint
+get HTTP/2. **WebSocket**: the reserved `/ws` endpoint
 answers RFC 6455 upgrades and echoes text/binary messages
 (fragmentation reassembled, ping -> pong, close -> close, client
 frames must be masked, message cap = `max_body_bytes`); it is an
@@ -766,22 +765,20 @@ information as `(source line N)` plus a `; hint: ...` suffix.
 - `replay` — deterministically replay a recording (§17) without
   reading the clock/RNG, touching files, or calling FFI; divergence
   is reported, not silently accepted.
-- `difftest` — differential testing engine (1.0.16, §19): seeded
+- `difftest` — differential testing engine (§19): seeded
   generated programs compared interpreter/native against an
   independent oracle. Takes no program argument.
-- `telemetry` — run with opt-in per-instruction execution counts
-  (1.0.16, §19); counts only, no operand values.
-- `autotune` — automatic hardware tuning (1.0.17, §20): schedule
+- `telemetry` — run with opt-in per-instruction execution counts (§19); counts only, no operand values.
+- `autotune` — automatic hardware tuning (§20): schedule
   candidates measured within a budget, each verified against a
   scalar oracle before it can win. Takes no program argument.
-- `ownership` — static versioned-ownership evidence (1.0.18,
-  §21): owned `vec<f64>` buffers plus every
+- `ownership` — static versioned-ownership evidence (§21): owned `vec<f64>` buffers plus every
   `own_snapshot`/`own_mutate` site with its token frame. Analysis
   only; never executes the program.
-- `columnar` — columnar execution (1.0.22, §25): filter+aggregate
+- `columnar` — columnar execution (§25): filter+aggregate
   over JSON/SQLite rows or a program's arena buffers. Executes
   the query, never the program.
-- `formal` — formal soundness verification (1.0.23, §26): prove a
+- `formal` — formal soundness verification (§26): prove a
   program in the 21-opcode i64/bool core fragment and check the
   proof with the independent checker, or check a supplied
   `proof`; `eval` runs the reference semantics. Never executes
@@ -1056,7 +1053,7 @@ globals, output so far, and call stack; returning
 `DebugAction::Quit` aborts with `Err(DEBUG_QUIT)`. Normal `run` pays
 only an `Option` check per frame.
 
-## 16. Agent analysis tools (1.0.3)
+## 16. Agent analysis tools
 
 Four analyses over a program, implemented once in `src/agent.rs` and
 exposed as CLI subcommands (`pmd repair|audit|diff|budget`, each with
@@ -1071,7 +1068,7 @@ assembles + verifies; on failure it derives concrete patches from
 the structured diagnostic and applies at most one **safe** patch,
 then re-checks, up to `--max-rounds` (default 8, max 32).
 
-**Capability policy (1.0.15).** Repair never adds a capability by
+**Capability policy.** Repair never adds a capability by
 default. `add_capability` (and fixing a capability-name typo, which
 also grants the capability) is applied only with explicit approval:
 `--allow-capability-escalation`, or naming the capability in
@@ -1085,7 +1082,7 @@ capability is not the host granting it: `audit` remains the CI
 gate for the final program. MCP `repair` takes the same policy as
 `allowCapabilityEscalation` / `allow` / `deny`.
 
-**Type-aware, verified patches (1.0.15).** Every patch is checked
+**Type-aware, verified patches.** Every patch is checked
 by re-assembling the patched source before it is returned
 (`verified: true`): it must verify outright or move the failure to
 a different diagnostic, and a patch leaving a lane mismatch on the
@@ -1183,7 +1180,7 @@ entry) and recursion by the declared limits. Budgets:
 declared limits); `--strict-unknown` fails when a budgeted estimate
 is unknown. Exit code 1 over budget.
 
-## 17. Proof certificates and deterministic replay (1.0.4)
+## 17. Proof certificates and deterministic replay
 
 Two evidence mechanisms over a verified program, implemented in
 `src/proof.rs` and exposed as CLI subcommands (`pmd certify`,
@@ -1212,11 +1209,11 @@ for it. The certificate format is `pmd-proof-certificate/1`:
 | `ffiLibraries` | shared libraries named by FFI effect sites |
 | `maxCallDepth`, `callBudget` | declared call limits |
 | `budget` | budget summary: `estimatedExecutedFrames`, `estimatedCalls`, `arenaBytes`, `unknowns` (§16) |
-| `boundsEvidence` | static bounds evidence (1.0.16): `totalAccessSites`, `provenSafe`, `runtimeChecked`, per-site `frame`/`op`/`status`/`indexInterval`/`length`, `method` (§19) |
-| `formalEvidence` | formal core-fragment evidence (1.0.23): `status` (`proven_core` / `not_in_core_fragment`), `theorem`, `coreOpcodeCount`, `framesChecked`, `stepBound`, `proofDigest`, `progressCasesChecked`, `reason`, `method` (§26) |
+| `boundsEvidence` | static bounds evidence: `totalAccessSites`, `provenSafe`, `runtimeChecked`, per-site `frame`/`op`/`status`/`indexInterval`/`length`, `method` (§19) |
+| `formalEvidence` | formal core-fragment evidence: `status` (`proven_core` / `not_in_core_fragment`), `theorem`, `coreOpcodeCount`, `framesChecked`, `stepBound`, `proofDigest`, `progressCasesChecked`, `reason`, `method` (§26) |
 | `formatVersion` | `.pd` format version (`1.2`) |
 | `pmdVersion`, `verifierVersion` | issuing toolchain / verifier version |
-| `scope` | guarantees, non-guarantees, trusted computing base, and assumptions (1.0.15; recomputed and required to match exactly) |
+| `scope` | guarantees, non-guarantees, trusted computing base, and assumptions (recomputed and required to match exactly) |
 | `claim` | the statement the certificate makes about the program |
 | `digest` | SHA-256 seal over the canonical JSON of the certificate |
 
@@ -1320,33 +1317,33 @@ ways, gzip; TLS via reverse proxy), MCP server with tools +
 resources + prompts, a package manager with path/registry/git
 dependencies and a checksum lockfile, formatter + LSP with
 diagnostics/formatting/completion/hover/definition, a frame
-debugger/tracer, a Lambda custom runtime, the 1.0.3 agent
+debugger/tracer, a Lambda custom runtime, the agent
 analysis tools (repair loop, capability audit, semantic
-fingerprint/diff, budget estimate; §16), and the 1.0.4 proof
+fingerprint/diff, budget estimate; §16), and the proof
 certificates and deterministic replay (certify/verify-cert,
-record/replay; §17; MCP server at 16 tools), the 1.0.5
+record/replay; §17; MCP server), the earlier
 performance work (native file I/O exact-size reads, interpreter
 array peek, AOT validity-check elision on both backends,
 stack-allocated argument lists, direct HTTP handler call on the
 connection thread, `rep movsb` array copy-on-write, vector loop
 unroll; 11-language benchmarks in `benchmarks/RESULTS.md`), and
-the 1.0.6 performance work (AVX2 runtime dispatch with SSE2
+the performance work (AVX2 runtime dispatch with SSE2
 fallback, fused vector chains, JSON zero-copy/chunked fast paths
 with O(1) stored depth, in-place array set for provably dead
 sources, small-array stack scratch, Arc-shared interpreter
-array/JSON values), and the 1.0.7 platform work (Windows PE and
+array/JSON values), and the platform work (Windows PE and
 macOS Mach-O core-subset backends, SQLite stdlib opcodes,
 WebSocket echo endpoint, TLS via system OpenSSL, GitHub Actions
-macOS/Windows/Ubuntu matrix), the 1.0.8/1.0.9 cross-platform CI
+macOS/Windows/Ubuntu matrix), the cross-platform CI
 fixes (per-OS clippy, macOS blocking HTTP sockets, per-platform
 FFI system library, Windows Lambda `bootstrap.cmd`), and the
-1.0.10 cross-platform test fixes (per-platform FFI library in the
+cross-platform test fixes (per-platform FFI library in the
 error test, escaped Windows host paths in generated `.pds`
-source). the 1.0.16 differential testing engine, bounds evidence, and
+source), the differential testing engine, bounds evidence, and
 telemetry (§19), schedule hints with automatic hardware tuning
 (§20), versioned memory ownership (§21), and expanded SIMD
-operator fusion (§22; MCP server at 20
-tools). Toolchain version 1.0.19; no external crates (git dependencies use the system git CLI;
+operator fusion (§22; MCP server at 22
+tools). Toolchain version 1.0.25; no external crates (git dependencies use the system git CLI;
 the embedded runtime blobs are built from `runtime/pmd_rt.rs` with
 rustc and committed; building Pmd itself needs only cargo).
 
@@ -1395,13 +1392,12 @@ serving, package version ranges and a hosted registry, LSP
 rename/references, MCP HTTP transport, Lambda streaming/binary
 payloads and real-AWS verification, HTTP/2 and WebSockets.
 
-## 19. Differential testing, bounds evidence, telemetry (1.0.16)
+## 19. Differential testing, bounds evidence, telemetry
 
-Three evidence mechanisms added in 1.0.16, implemented in
+Three evidence mechanisms, implemented in
 `src/difftest.rs`, the verifier (`src/lib.rs`), `src/proof.rs`,
 and the interpreter, exposed as CLI subcommands and MCP tools
-(`difftest`, `telemetry`; MCP grows to 18 tools in 1.0.16, 19 in
-1.0.17 with `autotune`, 20 in 1.0.18 with `ownership`). Binary
+(`difftest`, `telemetry`, `autotune`, `ownership`). Binary
 format 1.2
 and the 116-opcode set are unchanged.
 
@@ -1427,7 +1423,7 @@ formatting; NaN/Inf are not generated. A mismatch is reported
 with index, derived program seed, family, tier
 (`assemble`/`verify`/`interpreter`/`native`), the full
 reproducing source, and expected vs actual lines/error; the exit
-code is 1 on any mismatch. Release verification for 1.0.16:
+code is 1 on any mismatch. Release verification:
 10,000 programs (seed 20261212) plus 200 native x86_64
 executions, no mismatch. This is regression evidence over the
 generated families, not a correctness proof for arbitrary
@@ -1465,7 +1461,7 @@ x200k +1.3%/+0.7%, JSON x200k within noise. Telemetry is
 interpreter-only; native binaries do not report counts, and
 standard performance benchmarks run with telemetry off.
 
-## 20. Hardware schedule hints and automatic tuning (1.0.17)
+## 20. Hardware schedule hints and automatic tuning
 
 A program may carry an optional schedule hint: advice about how
 vector kernels should be executed on hardware. The assembler
@@ -1500,8 +1496,7 @@ alignment.
 
 Encoding: the hint is packed into the previously reserved header
 word at bytes 60..64 of the `.pd` file. Binary format remains
-1.2; older decoders ignore the word, and files written before
-1.0.17 carry zero there, meaning no hint. Unknown/reserved bits
+1.2; older decoders ignore the word, and older files carry zero there, meaning no hint. Unknown/reserved bits
 decode as no advice.
 
 `pmd autotune` (MCP `autotune`) performs automatic hardware
@@ -1519,7 +1514,7 @@ winning schedule, speedup vs baseline, break-even runs
 (tuning cost divided by per-run saving, when tuning helps), and
 whether the winner came from cache.
 
-## 21. Versioned memory ownership (1.0.18)
+## 21. Versioned memory ownership
 
 An owned `vec<f64>` buffer is declared at top level (main code
 only, never inside a function):
@@ -1559,7 +1554,7 @@ mutation is rejected rather than supported.
 Encoding: no new opcode is added (the set stays at 116) and the
 binary format stays 1.2. An owned buffer is stored as an arena
 descriptor with kind=1; older verifiers reject descriptor
-kind != 0, so a pre-1.0.18 toolchain fails closed on an ownership
+kind != 0, so a older toolchain fails closed on an ownership
 program instead of misreading it. `own_snapshot` and `own_mutate`
 reuse the `load_arena` frame with a flags byte (1 = snapshot,
 2 = mutate). Programs without ownership decode and run unchanged
@@ -1585,7 +1580,7 @@ including that interpreter mutation clones the operand vector
 (about 2.1x a plain add chain in the recorded x2,000-mutation
 measurement) while native mutation ties the plain chain.
 
-## 22. Expanded SIMD operator fusion (1.0.19)
+## 22. Expanded SIMD operator fusion
 
 Native x86_64 AOT emission fuses consecutive elementwise vector
 frames into one loop with no intermediate vector allocations.
@@ -1600,8 +1595,7 @@ one binop ending in `reduce_sum` (map-reduce) and a bare
 `cmp`/`select_zero`/`reduce_sum` filter-reduce on an external
 vector. Every intermediate must be used only inside the chain,
 no jump may land inside it, and all vector operands must have
-equal length (checked at runtime exactly as unfused). Before
-1.0.19 only the single shape binop/binop/cmp/select_zero/
+equal length (checked at runtime exactly as unfused). Previously only the single shape binop/binop/cmp/select_zero/
 reduce_sum fused.
 
 Standalone vector `cmp_*_f`, `select`, and `select_zero` frames
@@ -1625,13 +1619,12 @@ scalar tail previously skipped the add and got this sign
 wrong for short vectors), and packed `reduce_sum` accumulation
 reassociates as it already did, so last bits may differ from
 the interpreter's sequential sum for non-exact inputs.
-AArch64 NEON emission and the interpreter are unchanged in
-1.0.19; no opcode is added (116) and binary format 1.2 is
+AArch64 NEON emission and the interpreter are unchanged; no opcode is added (116) and binary format 1.2 is
 unchanged. Measured same-session numbers, including the
 fusion-off allocation cost and the standalone on/off tie, are
 recorded in `benchmarks/RESULTS.md`.
 
-## 23. Linear-scan register allocation (1.0.20)
+## 23. Linear-scan register allocation
 
 Native x86_64 AOT (Linux and Windows) runs a linear-scan register
 allocator over scalar `i64`/`bool`/`f64` SSA values. Live intervals
@@ -1647,12 +1640,12 @@ On register pressure the interval ending latest spills to its slot.
 Calling convention and ABI are unchanged: allocated registers are
 caller-saved and never live across a call. `PMD_REGALLOC=off`
 restores pure frame-slot emission with identical results. AArch64
-emission and the interpreter are unchanged in 1.0.20; no opcode is
+emission and the interpreter are unchanged; no opcode is
 added (116) and binary format 1.2 is unchanged. Measured
 same-session numbers, including compile-latency cost, are recorded
 in `benchmarks/RESULTS.md`.
 
-## 24. ZoneMap block skipping (1.0.21)
+## 24. ZoneMap block skipping
 
 The interpreter maintains per-block zone-map metadata — minimum,
 maximum, element count, and NaN count over 1024-element blocks —
@@ -1678,7 +1671,7 @@ prunable sites without executing the program. No opcode is added
 Measured numbers, including the unsorted-data case where no block
 can be skipped, are in `benchmarks/RESULTS.md`.
 
-## 25. Columnar execution (1.0.22)
+## 25. Columnar execution
 
 The host columnar engine converts row-shaped data — a JSON array
 of objects, which is also the shape `sqlite_query` returns — into
@@ -1717,7 +1710,7 @@ identical results. Conversion cost is real: measured numbers,
 including the first-query loss against the row scan and the
 repeated-query break-even, are in `benchmarks/RESULTS.md`.
 
-## 26. Formal soundness verification (1.0.23)
+## 26. Formal soundness verification
 
 Formal soundness verification covers a 21-opcode core fragment —
 `const_i64`, `const_bool`, `param`, `arg`, `arg_push`, `call`,
@@ -1773,7 +1766,7 @@ and program correctness. No opcode is added (116), binary
 format 1.2 is unchanged, and measured proving/checking costs
 are in `benchmarks/RESULTS.md`.
 
-## 27. Application hardening and example applications (1.0.24)
+## 27. Application hardening and example applications
 
 No opcode is added (116), binary format 1.2 is unchanged, and
 program semantics do not change. Three defects found by
@@ -1785,7 +1778,7 @@ applications ship in `examples/apps/`:
   operations (`file_*`, `ffi_call_*`, `time_now_ms`, SQLite,
   random, JSON/string runtime ops), may execute inside a
   function at any call depth, with the same result as the
-  interpreter. Before 1.0.24 the native segment prologue did
+  interpreter. Previously the native segment prologue did
   not align the stack, so the embedded runtime was entered
   on the wrong stack parity at even call depths and
   host-effect opcodes inside a function segfaulted. Segment
@@ -1807,7 +1800,7 @@ applications ship in `examples/apps/`:
   counts only frame fields that actually hold frame indices
   for each opcode (plus jump/loop targets); constant-pool,
   arena, function, and literal indices in `imm` are not
-  frame references. Before 1.0.24 a later constant whose
+  frame references. Previously a later constant whose
   pool index equalled an intermediate frame dropped the
   site and its skipping (results stayed correct).
 

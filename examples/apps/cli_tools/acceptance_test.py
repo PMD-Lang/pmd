@@ -8,7 +8,7 @@ AOT binary -- in fresh directories with identical inputs, and checks:
   * output-file side effects parity,
   * results against an independent Python oracle.
 
-Probe cases pin down documented 1.0.24 behaviour;
+Probe cases pin down documented behaviour;
 if a probe starts failing because the behaviour was fixed, update the
 probe and README.md together.
 
@@ -555,7 +555,7 @@ def probe_program(h, name, source, env=None, stdin=None):
 
 
 def probes(h):
-    # No argv/env/stdin/exit/stderr opcode exists (1.0.24, 116 opcodes).
+    # No argv/env/stdin/exit/stderr opcode exists (116 opcodes).
     for op in ["argv", "env_get", "stdin_read", "exit", "print_err"]:
         src = h.tmp / f"probe-op-{op}.pds"
         src.write_text(f"cap stdio\n%x = {op}\n%p = print_i %x\n")
@@ -590,7 +590,7 @@ cap stdio, ffi
           "probe/getenv-unset-runtime-error",
           f"interp={ri.returncode}/{ri.stderr!r} native={rn.returncode}/{rn.stderr!r}")
 
-    # Printed stdout survives FFI exit in both runtimes (1.0.24:
+    # Printed stdout survives FFI exit in both runtimes (
     # the interpreter streams each line as it prints).
     ri, rn, _ = probe_program(h, "ffi-exit-print-loss", """
 cap stdio, ffi
@@ -652,7 +652,7 @@ cap stdio, fs_read
           f"interp={ri.stdout!r} native={rn.stdout!r}")
 
     # Host-effect opcodes inside a function work in both runtimes
-    # (native x86_64 segfaulted here before 1.0.24).
+    # (native x86_64 segfaulted here before).
     host_in_fn = {
         "file-exists": ('cap stdio, fs_read\n'
                         'fn f(str) -> bool {\n %p = param 0\n'

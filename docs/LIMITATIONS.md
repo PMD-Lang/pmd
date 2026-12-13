@@ -2,7 +2,7 @@
 
 This page states what Pmd does **not** do, or has not proven, as of
 1.0.25. It exists so nobody has to infer guarantees from marketing
-copy. Items are keyed to the v1.0.13 technical review IDs
+copy. Items are keyed to the technical review IDs
 (PMD-001..013) where applicable. The normative specification is
 `SPEC.md`; measured performance is in `benchmarks/RESULTS.md`.
 
@@ -30,7 +30,7 @@ measured evidence yet for very large programs: no published
 frame counts / build times / context sizes for a large real
 codebase, no incremental compilation, no package version ranges,
 no hosted registry. The verifier is a single forward pass and
-checked a 100k-frame program in ~171 ms in the 1.0.6 record, but
+checked a 100k-frame program in ~171 ms in the record, but
 that is one synthetic data point, not a scalability guarantee.
 
 ## Token / cost savings for AI agents (PMD-008)
@@ -65,8 +65,7 @@ linking carries license/patent-notice and update-cadence
 obligations, and rustls would add the first external crate
 dependency; neither is forced. Compatibility of the dynamic
 paths therefore still depends on the host: library presence,
-architecture, ABI, and transitive dependencies. Since 1.0.15
-the loader
+architecture, ABI, and transitive dependencies. The loader
 diagnostics name every candidate tried, the OS loader error for
 each (`dlerror`/`GetLastError`), and the first missing
 `sqlite3_*` symbol when a library loads but is not a complete
@@ -82,17 +81,17 @@ release artifacts carry `SHA256SUMS` checksums only.
 
 ## Compiler correctness evidence (PMD-010)
 
-Evidence is growing but finite. Since 1.0.16 the differential
+Evidence is growing but finite. the differential
 testing engine (`pmd difftest`, MCP `difftest`) generates seeded
 programs in four families (i64 arithmetic, mixed exact-fraction
 f64/string/array/JSON, control flow, expected-error) and compares
 interpreter and native AOT against an independent oracle; the
-1.0.16 release verification ran 10,000 generated programs (seed
+Release verification ran 10,000 generated programs (seed
 20261212) plus 200 native x86_64 executions with no mismatch.
 Generated programs use only the `stdio` capability and exact
 binary fractions, so this does not cover file/clock/random/FFI
 effects, NaN/Inf generation, concurrency, 100,000 fuzz inputs, or
-formal verification of code generation (the 1.0.23 formal result
+formal verification of code generation (the formal result
 below covers a 21-opcode core fragment in a reference semantics,
 not code generation). Parser/decoder fuzzing
 (600 mutated sources, 300 random `.pd` inputs, every truncation
@@ -116,7 +115,7 @@ proof-pack load test behind it, not a long soak test.
 
 ## Repair does not understand intent (PMD-012)
 
-`repair` is rule-based over verifier diagnostics. Since 1.0.15 it
+`repair` is rule-based over verifier diagnostics. it
 is type-aware (a wrong-type patch such as `add_f` for
 `i64 + str` is filtered out), every patch is verified by
 re-assembling the patched source before it is returned, undefined
@@ -137,7 +136,7 @@ the listed capabilities and effect sites, and carries the listed
 call limits, budget summary, `boundsEvidence` (access sites
 proven safe by constant + interval analysis vs left to the
 runtime check; evidence about the listed sites only, not
-whole-program memory safety), and `formalEvidence` (1.0.23:
+whole-program memory safety), and `formalEvidence` (
 `proven_core` with a proof digest and step bound for programs
 inside the 21-opcode core fragment, or `not_in_core_fragment`
 with the reason and no formal claim). The full scope — guarantees,
@@ -152,7 +151,7 @@ another toolchain version, with edited bytes, changed
 capabilities, unknown fields, or a mismatched program fail
 verification; re-certify with the current toolchain.
 
-## Formal soundness verification (1.0.23)
+## Formal soundness verification
 
 The formal result is deliberately narrow. It covers a
 21-opcode `i64`/`bool` core fragment (`const_i64`, `const_bool`,
@@ -204,7 +203,7 @@ program always exits 0 and must report status on stdout or
 in a file; stdin via `file_read_str "/dev/stdin"` on Linux
 only (UTF-8 only, 16 MiB cap, blocks until EOF). Printed
 stdout itself streams in program order in both runtimes
-since 1.0.24, including across runtime errors and FFI
+including across runtime errors and FFI
 `exit`. JSON inputs are likewise capped at about 16 MiB
 (`json parse error: input exceeds size limit`, enforced
 cleanly with no truncation), which bounds `pmd columnar`
@@ -247,8 +246,7 @@ Honest scope of fusion: native x86_64 only — fused chains of up to
 three binops with an optional cmp/select_zero filter ending in
 reduce_sum or a vector result, bare filter-reduce, map-reduce, and
 standalone AVX2 cmp/select/select_zero with SSE2/scalar fallback.
-AArch64 NEON emission and the interpreter did not change in
-1.0.19; packed reduce_sum still reassociates (last bits may differ
+AArch64 NEON emission and the interpreter did not change; packed reduce_sum still reassociates (last bits may differ
 from the sequential interpreter sum for non-exact inputs), and
 fusion=off disables chain fusion with identical results while
 standalone AVX2 is width dispatch. Honest scope of ownership:
@@ -262,7 +260,7 @@ after a mutation must come from the `own_mutate` result.
 Interpreter mutation clones the operand vector (measured about
 2.1x a plain add chain for x2,000 mutations of a 1000-element
 buffer; native mutation aliases the installed slot and ties).
-Honest scope of the 1.0.17 pair: hints advise the interpreter
+Honest scope of the pair: hints advise the interpreter
 vector kernels (chunk/workers/locality; parallel above 65,536
 elements) and native fusion/width-cap only — worker parallelism
 does not apply to native code, `reduce_sum` remains sequential for
@@ -270,7 +268,7 @@ bit-identical results, and `align` rounds chunk sizes but does not
 guarantee allocation alignment. The autotuner tunes one fused
 vector workload shape; its winner is a measured schedule for that
 shape and size on that CPU, not a guarantee for other programs.
-Honest scope of ZoneMap (1.0.21): per-block min/max/count/NaN-count
+Honest scope of ZoneMap: per-block min/max/count/NaN-count
 metadata (1024-element blocks) over arena and owned `vec<f64>`
 buffers in the interpreter, applied only to the consecutive
 cmp + select_zero + reduce_sum and cmp + reduce_count patterns
@@ -281,13 +279,12 @@ falls back to the ordinary full scan, and native AOT is unchanged.
 Unsorted data whose blocks all span the predicate threshold cannot
 be skipped and gains nothing from the metadata (measured and
 published in `benchmarks/RESULTS.md`); `PMD_ZONEMAP=off` disables
-skipping with identical results. Already present in part before
-1.0.16: SIMD operator fusion for the
+skipping with identical results. Already present in part: SIMD operator fusion for the
 binop/binop/cmp/select_zero/reduce_sum vector chain
-(AVX2/SSE2/NEON; expanded in 1.0.19 as above), static bounds
-analysis (extended in 1.0.16), arena descriptors with generation
+(AVX2/SSE2/NEON; expanded as above), static bounds
+analysis (extended), arena descriptors with generation
 kinds, copy-on-write arrays/JSON.
-Honest scope of columnar execution (1.0.22): a host-side engine,
+Honest scope of columnar execution: a host-side engine,
 not a language feature — typed columns (f64/i64/bool/
 dictionary-encoded strings, validity bitmaps, per-column
 zone-map blocks) built from JSON/SQLite row objects, program
@@ -302,7 +299,7 @@ query loses to the row scan (first-query ratio about 0.2x) and
 the table pays off only across repeated queries (break-even
 roughly 5-8 queries at 1M rows; small tables never pay).
 `PMD_COLUMNAR=off` runs the row-wise fallback with identical
-results. Formal soundness verification shipped in 1.0.23 for
+results. Formal soundness verification shipped for
 the core fragment only (above); there is still no
 machine-checked proof of whole-verifier or codegen soundness,
 and certificates state their scope and trusted computing base

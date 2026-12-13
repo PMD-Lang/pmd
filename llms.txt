@@ -65,7 +65,7 @@ Pmd `/api/hello` 4964 req/s vs Go `net/http` 4893 (`/health`
   verdict; `diff` compares two programs by canonical SHA-256
   fingerprint (comments/renames invisible) with behavior-risk flags;
   `budget` estimates executed frames/call depth/memory against
-  caller budgets. The 1.0.4 proof/replay tools: `certify` issues a
+  caller budgets. The proof/replay tools: `certify` issues a
   JSON proof certificate for a verifying program and `verify_cert`
   re-verifies + recomputes every field independently (not a
   cryptographic signature — anyone can certify a program that truly
@@ -73,19 +73,17 @@ Pmd `/api/hello` 4964 req/s vs Go `net/http` 4893 (`/health`
   wider capabilities, or higher limits); `record` executes like
   `run`, recording every capability effect in order, and `replay`
   re-runs from the recording without clock/RNG/files/FFI, failing on
-  any divergence. The 1.0.16 tools: `difftest` runs seeded
+  any divergence. The tools: `difftest` runs seeded
   generated programs against an independent oracle (native subset
   included), certificates carry `boundsEvidence` (proven-safe vs
   runtime-checked access sites), and `telemetry` counts exact
-  per-opcode/per-frame executions (opt-in, counts only). The 1.0.17
-  additions: hardware schedule hints (`schedule width 4 chunk 8192
+  per-opcode/per-frame executions (opt-in, counts only). The additions: hardware schedule hints (`schedule width 4 chunk 8192
   workers 2 align 32 locality stream fusion on` directive,
   `pmd run/build --schedule SPEC`, `PMD_SCHEDULE` override; advice
   only, bit-identical results, binary format 1.2 unchanged) and
   `autotune` (automatic hardware tuning within a time budget; every
   candidate verified against a scalar oracle before it can win,
-  winner cached per CPU + compiler version + workload size). The
-  1.0.18 addition: versioned memory ownership for owned `vec<f64>`
+  winner cached per CPU + compiler version + workload size). Versioned memory ownership for owned `vec<f64>`
   buffers in main code — `own NAME vec_f64 COUNT gen KIND [PARAM]`
   declares a buffer, `%s = own_snapshot NAME` takes an immutable
   snapshot plus generation token, `%n = own_mutate %token %vec`
@@ -101,7 +99,7 @@ Pmd `/api/hello` 4964 req/s vs Go `net/http` 4893 (`/health`
   older verifiers, plus a flags byte on `load_arena`).
   `pmd ownership <file> [--json]` (MCP `ownership`) reports the
   static evidence without executing the program; see
-  `examples/ownership.pds`. The 1.0.19 addition: expanded SIMD
+  `examples/ownership.pds`. The addition: expanded SIMD
   operator fusion — native x86_64 fused vector chains up to
   three chained f64 binops with an optional cmp/select_zero
   filter ending in reduce_sum or a stored vector, bare
@@ -111,11 +109,11 @@ Pmd `/api/hello` 4964 req/s vs Go `net/http` 4893 (`/health`
   with identical results). No new opcodes (116), binary format
   1.2 unchanged, MCP still 20 tools, 246 tests. AArch64 NEON
   emission and the interpreter are unchanged; packed reduce_sum
-  still reassociates like before. The 1.0.20 addition:
+  still reassociates like before. The addition:
   linear-scan register allocation in native x86_64 AOT (scalar
   values in r8..r11, frame slot as spill home, PMD_REGALLOC=off
   fallback; AArch64 frame-slot unchanged). MCP still 20 tools,
-  251 tests. The 1.0.21 addition: ZoneMap block skipping in the
+  251 tests. The addition: ZoneMap block skipping in the
   interpreter (per-block min/max metadata over arena/owned
   buffers, generation-keyed cache, cmp+select_zero+reduce_sum and
   cmp+reduce_count patterns, bit-identical results,
@@ -123,7 +121,7 @@ Pmd `/api/hello` 4964 req/s vs Go `net/http` 4893 (`/health`
   build alongside the musl static one (musl cannot dlopen, so
   interpreter SQLite/FFI/TLS need the glibc build or .deb), and a
   native-compiler empty-main panic fix. MCP still 20 tools,
-  258 tests. The 1.0.22 addition: columnar execution — a
+  258 tests. The addition: columnar execution — a
   host typed-column engine over JSON/SQLite rows and arena
   buffers (f64/i64/bool/dictionary strings, validity bitmaps,
   zone-map block skipping, batched filter+aggregate,
@@ -132,7 +130,7 @@ Pmd `/api/hello` 4964 req/s vs Go `net/http` 4893 (`/health`
   costs real time: one query on fresh 1M-row data loses to
   the row scan (first-query ratio about 0.19x), break-even
   after roughly 5 repeated queries. MCP grows to 21 tools,
-  265 tests. The 1.0.23 addition: formal soundness verification
+  265 tests. The addition: formal soundness verification
   for a 21-opcode i64/bool core fragment — a typing-derivation
   proof object re-validated by an independent checker
   (`pmd formal`, MCP `formal`, certificate `formalEvidence`),
@@ -142,7 +140,7 @@ Pmd `/api/hello` 4964 req/s vs Go `net/http` 4893 (`/health`
   Definedness/dominance is required; the other 95 opcodes,
   native AOT codegen, and host memory safety are explicitly not
   covered (docs/FORMAL.md). MCP grows to 22 tools, 273 tests.
-  The 1.0.24 addition: application-hardening fixes and
+  The addition: application-hardening fixes and
   example applications (examples/apps/: REST+SQLite web app,
   CLI/JSON/FFI tools, data pipeline, each with an
   independent acceptance suite). Native x86_64 host-effect

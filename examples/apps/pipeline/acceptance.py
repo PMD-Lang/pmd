@@ -111,7 +111,7 @@ def main():
         # A derived-vector filter-reduce AFTER a ZoneMap pattern
         # must not drop the earlier site from `pmd zonemap`
         # (regression: detection once treated constant-pool
-        # indices as frame references; fixed in 1.0.24).
+        # indices as frame references; fixed).
         repro = work / "zonemap_site_drop.pds"
         repro.write_text(
             "cap stdio\narena a f64 262144 gen seq\n%v = load_arena a\n"

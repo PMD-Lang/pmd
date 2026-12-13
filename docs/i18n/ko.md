@@ -29,7 +29,7 @@ cargo build --release
 ./target/release/pmd new --lambda myfn  # AWS Lambda custom runtime scaffold
 ```
 
-**벤치마크와 AI 지원(1.0.6):** 같은 워크로드를 11개 언어로 측정(Pmd 인터프리터/네이티브, Rust, Go, C, C++, Java, Zig, Node, Deno, Bun, Python; 시작 포함 best of 5, 시작 행은 best of 20, 출력 일치 교차 확인; 전체 방법·표·한계는 `benchmarks/RESULTS.md`, `python3 benchmarks/bench.py`로 재현). 이번 측정은 1.0.6 기록과 다른, 더 바쁜 공유 호스트(AMD EPYC 9D64)에서 수행되어 절대 수치를 릴리스 간 직접 비교할 수 없다; `benchmarks/RESULTS.md`에는 같은 세션의 최적화 전후 측정도 기록되어 있다. (Details: CHANGELOG.md.)
+**벤치마크와 AI 지원:** 같은 워크로드를 11개 언어로 측정(Pmd 인터프리터/네이티브, Rust, Go, C, C++, Java, Zig, Node, Deno, Bun, Python; 시작 포함 best of 5, 시작 행은 best of 20, 출력 일치 교차 확인; 전체 방법·표·한계는 `benchmarks/RESULTS.md`, `python3 benchmarks/bench.py`로 재현). 이번 측정은 기록과 다른, 더 바쁜 공유 호스트(AMD EPYC 9D64)에서 수행되어 절대 수치를 릴리스 간 직접 비교할 수 없다; `benchmarks/RESULTS.md`에는 같은 세션의 최적화 전후 측정도 기록되어 있다. (Details: CHANGELOG.md.)
 
 | Workload | Pmd interp | Pmd native | Rust -O | Go | C -O2 | C++ -O2 | Java | Zig | Node | Deno | Bun | Python |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -56,7 +56,7 @@ cargo build --release
 
 ## 상태
 
-버전 1.0.19(9단계). 전체 사양은 SPEC.md(영어)이며, 이 페이지는 요약입니다.
+버전 1.0.25(9단계). 전체 사양은 SPEC.md(영어)이며, 이 페이지는 요약입니다.
 
 ## 알려진 제한
 
@@ -66,42 +66,42 @@ cargo build --release
 
 참고: 이 페이지는 기계 번역 요약이며 원어민 검토를 거치지 않았습니다.
 
-## 포지셔닝 (1.0.11)
+## 포지셔닝
 
 Pmd는 AI 네이티브 보안 실행 런타임을 지향합니다. 사람이 요구사항과 한계를 정하고, 에이전트가 프로그램을 만들며, 검증기가 실행 전에 확인하고, 케이퍼빌리티가 부작용을 제한합니다. WebAssembly/eBPF/LLVM IR/PCC와의 정직한 비교와 검증기 한계는 `docs/POSITIONING.md`를 보세요. 에이전트와 공정 벤치마크 하니스는 `benchmarks/agent_harness.py`와 `benchmarks/fair_vector.py`에 있으며, 시뮬레이션 에이전트 결과는 파이프라인 확인일 뿐 모델 증거가 아닙니다.
 
-## 프루프 팩 (1.0.13)
+## 프루프 팩
 
 `docs/PROOF_PACK.md`에 재현 가능한 엔드투엔드 검사를 기록했습니다: 클린 소스 빌드, Pmd가 제공하는 웹사이트, Pmd + SQLite API(`examples/proof_pack/`), 실제 HTTP 부하 테스트(`benchmarks/proof_pack.py`, 2000 요청, 동시성 16, 2026-12-12 공유 VM에서 오류 0).
 
-## Windows 수정, `.well-known`, 성능 (1.0.14)
+## Windows 수정, `.well-known`, 성능
 
 Windows PE 라이터는 이제 `write_all` 헬퍼의 `[rsp+disp]` 로컬에 SIB 바이트를 내보내고(없으면 변위가 잘못된 SIB로 디코딩됨), 코어 부분집합 팩토리얼 테스트는 점프 전에 `%one`을 정의하고 모든 호스트에서 인터프리터 출력을 단언하며, 인터프리터는 Windows에서 `LoadLibraryA`로 SQLite를 로드한다(`winsqlite3.dll`, 그다음 `sqlite3.dll`; 라이브러리가 없으면 여전히 이름 있는 오류 `libsqlite3 not found`). `pmd serve`는 첫 경로 세그먼트가 정확히 `.well-known`인 경우 제공하며(예: `/.well-known/mcp.json`), 다른 모든 점 세그먼트는 403으로 남는다. 인터프리터는 호출마다 세그먼트 이름/콜스택 항목이나 슬롯 버퍼를 할당하지 않고, dead-source 캐시를 세그먼트별로 인덱싱하며, 문자열/JSON/벡터 피연산자를 복제하지 않고 peek한다. x86_64 네이티브 코드는 모든 사용이 즉시값으로 접히는 `const_i64`의 실체화를 건너뛰고 `arg`/`arg_push`/`call`을 거쳐 인수 목록 포인터를 rax에 캐시한다. 바이너리 형식 1.2, 116 opcode, 16 MCP 도구는 그대로다. Windows 네이티브 실행은 여전히 windows-2025 CI 작업의 확인이 필요하다.
 
-## 기술 리뷰 수정 (1.0.15)
+## 기술 리뷰 수정
 
 Repair는 기본적으로 capability를 추가하지 않습니다. `--allow-capability-escalation` 또는 `--allow a,b`로 승인하고(`--deny`가 항상 우선), 모든 capability 결정은 감사 기록에 남습니다. Repair 패치는 타입을 인식하며 반환 전에 다시 어셈블해 검증합니다(i64+str의 `add_i`가 더 이상 `add_f`를 제안하지 않음). 정의되지 않은 변수는 후보가 유일하고 검증된 경우에만 자동 수정됩니다. Verifier는 정적으로 증명 가능한 배열 범위 초과 인덱스(상수 인덱스+알려진 길이, 음수 인덱스, 빈 배열)를 거부합니다. 동적 인덱스는 런타임 검사를 유지합니다. Proof certificate는 범위/TCB를 포함하며 오래된 버전, 수정된 바이트, 변경된 capability, 알 수 없는 필드, 일치하지 않는 프로그램을 거부합니다. SQLite 로더 실패는 시도한 모든 후보, OS 로더 오류, 누락된 `sqlite3_*` 심볼을 표시합니다(`PMD_SQLITE_LIBRARY`로 라이브러리 고정 가능). 시드 기반 차분/퍼즈 테스트가 인터프리터, oracle, 네이티브를 비교합니다. 정직한 한계(구문의 장황함, 대형 프로그램, 증명되지 않은 토큰 절약, 네이티브 HTTP, repair의 의도 이해)는 `docs/LIMITATIONS.md`에 문서화되어 있으며 토큰 절약 수치는 주장하지 않습니다. 바이너리 형식 1.2, 116 opcode, 16 MCP 도구는 변경 없습니다.
 
-## 차등 테스트, 경계 증거, 텔레메트리 (1.0.16)
+## 차등 테스트, 경계 증거, 텔레메트리
 
 차등 테스트 엔진(`pmd difftest`, 시드 기반 10,000개 프로그램을 oracle + 네이티브 부분집합과 비교), 증명 인증서의 정적 경계 증거(상수 + 구간 분석), 옵트인 명령어 단위 텔레메트리(`pmd telemetry`); MCP 18개 도구로 확장.
 
-## 버전 관리 메모리 소유권 (1.0.18)
+## 버전 관리 메모리 소유권
 
 메인 코드의 소유 `vec<f64>` 버퍼에 대한 버전 관리 메모리 소유권: `own NAME vec_f64 COUNT gen KIND [PARAM]`로 버퍼를 선언하고, `%s = own_snapshot NAME`으로 불변 스냅샷과 세대 토큰을 얻으며, `%n = own_mutate %token %vec`로 현재 토큰을 소비해 새 벡터를 설치하고 다음 세대를 반환합니다. 검증기는 버퍼별 현재 토큰을 추적해 오래된 토큰, 별칭 충돌, 이중 변경, 변경 후 스냅샷, 카운트 루프 내 변경, 조건부 변경 후 추가 변경, 함수 내 소유권을 거부합니다. 이전 스냅샷은 일반 벡터로 계속 읽을 수 있습니다. 런타임 세대 검사는 절대 비활성화되지 않습니다. 새 opcode 없음(116개 유지), 바이너리 형식 1.2 불변(소유 버퍼는 arena descriptor kind=1을 사용하며 구 검증기는 fail-closed로 거부하고, `load_arena` 프레임에 flags 바이트 추가). `pmd ownership <file> [--json]`와 MCP 도구 `ownership`이 증거를 보고하며 MCP는 20개 도구가 됩니다.
 
-## 확장된 SIMD 연산자 융합 (1.0.19)
+## 확장된 SIMD 연산자 융합
 
 네이티브 x86_64 융합 벡터 체인은 이제 선택적 cmp/select_zero 필터를 갖춘 최대 세 개의 연결된 f64 binop를 reduce_sum 또는 저장되는 벡터로 끝나는 형태까지, 여기에 bare filter-reduce와 binop 하나짜리 map-reduce까지 지원합니다. 독립적인 vec cmp/select/select_zero는 AVX2를 생성하고, SSE2/스칼라 폴백은 불변이며, width cap은 여전히 SSE2를 강제하고, fusion=off는 체인 융합을 비활성화하며 결과는 동일합니다. 새 opcode는 없고(116), 바이너리 형식 1.2는 불변이며, MCP는 여전히 20개 도구이고 테스트는 246개입니다. AArch64 NEON 생성과 인터프리터는 불변이며, packed reduce_sum은 이전처럼 재결합합니다.
 
-## 선형 스캔 레지스터 할당 (1.0.20)
+## 선형 스캔 레지스터 할당
 
 Native x86_64 AOT allocates scalar i64/bool/f64 values to r8..r11 by linear scan over SSA live intervals; the frame slot stays the spill home, intervals end at calls/merges/loop boundaries, and `PMD_REGALLOC=off` restores pure frame-slot emission. AArch64 and the interpreter are unchanged. No new opcodes (116), binary format 1.2 unchanged, MCP still 20 tools, 251 tests.
-ZoneMap block skipping (1.0.21): the interpreter caches per-block min/max metadata over arena/owned vec<f64> buffers (keyed by ownership generation) and skips blocks that provably cannot match cmp+select_zero+reduce_sum or cmp+reduce_count patterns; results are bit-identical, PMD_ZONEMAP=off disables it, `pmd zonemap` reports metadata. A glibc dynamic Linux build ships next to the musl static one (musl cannot dlopen, so interpreter SQLite/FFI/TLS need the glibc build or .deb), and an empty-main native-compiler panic is fixed. No new opcodes (116), binary format 1.2 unchanged, MCP still 20 tools, 258 tests.
+ZoneMap block skipping: the interpreter caches per-block min/max metadata over arena/owned vec<f64> buffers (keyed by ownership generation) and skips blocks that provably cannot match cmp+select_zero+reduce_sum or cmp+reduce_count patterns; results are bit-identical, PMD_ZONEMAP=off disables it, `pmd zonemap` reports metadata. A glibc dynamic Linux build ships next to the musl static one (musl cannot dlopen, so interpreter SQLite/FFI/TLS need the glibc build or .deb), and an empty-main native-compiler panic is fixed. No new opcodes (116), binary format 1.2 unchanged, MCP still 20 tools, 258 tests.
 
-Columnar execution (1.0.22): a host-side typed-column engine converts row-shaped data (a JSON array of objects, the `sqlite_query` shape, or a program's arena/owned buffers) into f64/i64/bool/dictionary-encoded string columns with validity bitmaps and per-block zone-map metadata; one comparison filter plus one `count`/`sum`/`min`/`max`/`avg` aggregate runs in 1024-row batches with block skipping, via `pmd columnar <file.json|file.pds> [--where col>value] [--agg sum:col] [--json]` and the MCP `columnar` tool. Nulls never match a filter and are skipped by aggregates; sums are bit-identical to a row scan; `PMD_COLUMNAR=off` is that row fallback. Conversion costs real time: at 1M rows a single query on fresh data loses to the row scan (first-query ratio about 0.19x) and the table breaks even after roughly 5 repeated queries. No new opcodes (116), binary format 1.2 unchanged, MCP grows to 21 tools, 265 tests.
-Formal soundness verification (1.0.23): a 21-opcode i64/bool core fragment carries a typing-derivation proof object that an independent checker re-derives from the program; forged, edited, resealed, stale, or wrong-program proofs are rejected. Theorem core-soundness/1: reference-semantics evaluation is never stuck — it completes or ends in a defined error (overflow, division by zero, call depth, call budget) within (call_budget + 1) * frames steps. Definedness/dominance is required; the other 95 opcodes, native AOT codegen, and host memory safety are explicitly not covered (docs/FORMAL.md). Surfaces: `pmd formal`, the MCP `formal` tool, and certificate `formalEvidence`. No new opcodes (116), binary format 1.2 unchanged, MCP grows to 22 tools, 273 tests.
+Columnar execution: a host-side typed-column engine converts row-shaped data (a JSON array of objects, the `sqlite_query` shape, or a program's arena/owned buffers) into f64/i64/bool/dictionary-encoded string columns with validity bitmaps and per-block zone-map metadata; one comparison filter plus one `count`/`sum`/`min`/`max`/`avg` aggregate runs in 1024-row batches with block skipping, via `pmd columnar <file.json|file.pds> [--where col>value] [--agg sum:col] [--json]` and the MCP `columnar` tool. Nulls never match a filter and are skipped by aggregates; sums are bit-identical to a row scan; `PMD_COLUMNAR=off` is that row fallback. Conversion costs real time: at 1M rows a single query on fresh data loses to the row scan (first-query ratio about 0.19x) and the table breaks even after roughly 5 repeated queries. No new opcodes (116), binary format 1.2 unchanged, MCP grows to 21 tools, 265 tests.
+Formal soundness verification: a 21-opcode i64/bool core fragment carries a typing-derivation proof object that an independent checker re-derives from the program; forged, edited, resealed, stale, or wrong-program proofs are rejected. Theorem core-soundness/1: reference-semantics evaluation is never stuck — it completes or ends in a defined error (overflow, division by zero, call depth, call budget) within (call_budget + 1) * frames steps. Definedness/dominance is required; the other 95 opcodes, native AOT codegen, and host memory safety are explicitly not covered (docs/FORMAL.md). Surfaces: `pmd formal`, the MCP `formal` tool, and certificate `formalEvidence`. No new opcodes (116), binary format 1.2 unchanged, MCP grows to 22 tools, 273 tests.
 
-Application hardening and example applications (1.0.24): Application-hardening fixes and example applications: native x86_64 host-effect opcodes inside functions no longer segfault (segment stack alignment), interpreter stdout streams as lines print (survives runtime errors and FFI exit, ordered against FFI write), ZoneMap site detection no longer drops prunable sites after derived-vector filter-reduce, and examples/apps adds a REST+SQLite web app, CLI/JSON/FFI tools, and a data pipeline with independent acceptance suites; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 279 tests.
+Application hardening and example applications: Application-hardening fixes and example applications: native x86_64 host-effect opcodes inside functions no longer segfault (segment stack alignment), interpreter stdout streams as lines print (survives runtime errors and FFI exit, ordered against FFI write), ZoneMap site detection no longer drops prunable sites after derived-vector filter-reduce, and examples/apps adds a REST+SQLite web app, CLI/JSON/FFI tools, and a data pipeline with independent acceptance suites; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 279 tests.
 
 Repair hardening and static SQLite (1.0.25): Repair-loop hardening measured on a 48-program broken-code corpus (oracle-judged, 54/54 with MCP parity): lane fixes apply when downstream lanes disambiguate, opcode typos apply with a clear edit-distance margin, function/label/global/arena name typos repair like value typos, bounds diagnostics classify as PMD_BOUNDS; SQLite linked statically (vendored public-domain amalgamation 3.55.0) so cap db works in musl builds, AArch64 glibc asset added; kv_store and repair_lab example apps; version-consistency audit gate; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 285 tests.

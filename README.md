@@ -106,16 +106,16 @@ Pmd removes that text layer from the machine-facing side of programming:
   instructions with scalar tails; the common
   binop/binop/cmp/select_zero/reduce_sum chain fuses into one loop with
   no intermediate vectors.
-- **Measured performance (1.0.6)** — the same workloads across
+- **Measured performance** — the same workloads across
   11 languages (Pmd interpreter/native, Rust, Go, C, C++, Java, Zig,
   Node, Deno, Bun, Python; best of five runs, process startup
   included; full tables, method, and caveats in
   [`benchmarks/RESULTS.md`](./benchmarks/RESULTS.md), summarized in
   [Benchmarks](#benchmarks) below). This run was on a different,
-  busier shared host (AMD EPYC 9D64) than the 1.0.5 record, so
+  busier shared host (AMD EPYC 9D64) than the record, so
   absolute numbers are not comparable across releases; RESULTS.md
   also records same-session before/after measurements for the
-  1.0.6 optimizations. Differences under ~20% are ties. Pmd native
+  optimizations. Differences under ~20% are ties. Pmd native
   is fastest at vector (7.5 ms), startup (0.6 ms) and array scan
   (1.3 ms), and ties Zig on file write+read (93.6 vs 94.0 ms);
   fib (8.0 ms) loses to C/C++/Zig/Rust/Go and beats
@@ -153,12 +153,12 @@ Pmd removes that text layer from the machine-facing side of programming:
   diagnostics, formatting, completion, hover, and go-to-definition,
   `pmd fmt` formats `.pds` source, and `pmd debug` is a frame-level
   debugger.
-- **Agent analysis tools (1.0.3)** — four machine-readable answers about
+- **Agent analysis tools** — four machine-readable answers about
   a program, as CLI subcommands and MCP tools, none of which executes
   the program: `pmd repair` returns a structured diagnostic plus
   concrete patches for a broken program and applies the safe ones
   (unambiguous, verified opcode/value typo) in a loop until it
-  verifies — repair never adds a capability by default (1.0.15):
+  verifies — repair never adds a capability by default:
   approve escalation with `--allow-capability-escalation` or
   `--allow a,b` (`--deny` always wins), every capability decision
   is in the audit trail, and patches are type-aware and verified
@@ -171,7 +171,7 @@ Pmd removes that text layer from the machine-facing side of programming:
   `pmd budget` estimates executed frames (constant loops folded),
   call depth/calls, and arena memory against caller-supplied budgets.
   All four support `--json` and CI exit codes.
-- **Proof certificates and deterministic replay (1.0.4)** — two ways to
+- **Proof certificates and deterministic replay** — two ways to
   hand someone evidence about a program instead of asking them to trust
   you. `pmd certify <file> [--out FILE] [--json]` issues a JSON proof
   certificate (`pmd-proof-certificate/1`, default `<file>.cert.json`) for
@@ -205,7 +205,7 @@ Pmd removes that text layer from the machine-facing side of programming:
   data effects returned (file contents, FFI results), so treat it as
   sensitively as the data the program touched. All four are also MCP
   tools (`certify`, `verify_cert`, `record`, `replay`).
-- **Differential testing, bounds evidence, telemetry (1.0.16)** —
+- **Differential testing, bounds evidence, telemetry** —
   `pmd difftest [--seed N] [--count N] [--native N] [--json]` generates
   seeded programs (i64 arithmetic, mixed f64/string/array/JSON, control
   flow, expected-error) and compares interpreter and native AOT against
@@ -216,7 +216,7 @@ Pmd removes that text layer from the machine-facing side of programming:
   `verify-cert`); `pmd telemetry <file>` runs with opt-in exact
   per-opcode/per-frame execution counts. All three are also MCP tools
   (`difftest`, `telemetry`).
-- **Hardware schedule hints + automatic tuning (1.0.17)** — an
+- **Hardware schedule hints + automatic tuning** — an
   optional top-level `schedule width 4 chunk 8192 workers 2 align 32
   locality stream fusion on` directive (also `pmd run/build
   --schedule SPEC`, `PMD_SCHEDULE` host override) advises vector
@@ -229,7 +229,7 @@ Pmd removes that text layer from the machine-facing side of programming:
   verifies each against a scalar oracle, caches the winner per
   CPU + compiler version + workload size, and reports median,
   spread, speedup, tuning cost, and break-even runs.
-- **Versioned memory ownership (1.0.18)** — owned `vec<f64>`
+- **Versioned memory ownership** — owned `vec<f64>`
   buffers in main code with generation tokens: `own NAME vec_f64
   COUNT gen KIND [PARAM]` declares a buffer, `%s = own_snapshot
   NAME` takes an immutable snapshot plus token, and `%n =
@@ -247,7 +247,7 @@ Pmd removes that text layer from the machine-facing side of programming:
   [--json]` (MCP `ownership`) reports the static evidence;
   `examples/ownership.pds` is runnable. Scope is `vec<f64>`
   main-code buffers only, not the whole heap.
-- **Expanded SIMD operator fusion (1.0.19)** — native x86_64
+- **Expanded SIMD operator fusion** — native x86_64
   fused vector chains now cover up to three chained f64 binops
   with an optional cmp/select_zero filter, ending in reduce_sum
   or a stored vector, plus bare filter-reduce and one-binop
@@ -272,7 +272,7 @@ Pmd removes that text layer from the machine-facing side of programming:
   derived-vector filter-reduce follows it. No new opcodes
   (116), binary format 1.2 unchanged, MCP still 22 tools,
   285 tests.
-- **Formal soundness verification (1.0.23)** — a 21-opcode
+- **Formal soundness verification** — a 21-opcode
   i64/bool core fragment (`const_i64`, `const_bool`, `param`,
   `arg`, `arg_push`, `call`, `return`, `add_i`, `sub_i`, `mul_i`,
   `div_i`, `cmp_gt_i`, `cmp_lt_i`, `cmp_eq_i`, `select`,
@@ -293,9 +293,9 @@ Pmd removes that text layer from the machine-facing side of programming:
   explicitly not covered; see `docs/FORMAL.md`. No new opcodes
   (116), binary format 1.2 unchanged, MCP grows to 22 tools,
   273 tests.
-- **Columnar execution (1.0.22)** — a host-side typed-column engine converts row-shaped data (a JSON array of objects, the `sqlite_query` shape, or a program's arena/owned buffers) into f64/i64/bool/dictionary-encoded string columns with validity bitmaps and per-block zone-map metadata; one comparison filter plus one `count`/`sum`/`min`/`max`/`avg` aggregate runs in 1024-row batches with block skipping, via `pmd columnar <file.json|file.pds> [--where col>value] [--agg sum:col] [--json]` and the MCP `columnar` tool. Nulls never match a filter and are skipped by aggregates; sums are bit-identical to a row scan; `PMD_COLUMNAR=off` is that row fallback. Conversion costs real time: at 1M rows a single query on fresh data loses to the row scan (first-query ratio about 0.19x) and the table breaks even after roughly 5 repeated queries (see `benchmarks/RESULTS.md`). No new opcodes (116), binary format 1.2 unchanged, MCP grows to 21 tools, 265 tests.
-- **ZoneMap block skipping (1.0.21)** — the interpreter caches per-block min/max metadata over arena/owned `vec<f64>` buffers (keyed by ownership generation) and skips blocks that provably cannot match a cmp+select_zero+reduce_sum or cmp+reduce_count pattern; results are bit-identical, `PMD_ZONEMAP=off` disables it, `pmd zonemap` reports the metadata. Also: a glibc dynamic Linux build next to the musl static one (musl cannot dlopen, so interpreter SQLite/FFI/TLS need glibc/.deb) and a native-compiler empty-main panic fix. No new opcodes (116), binary format 1.2 unchanged, MCP still 20 tools, 258 tests.
-- **Linear-scan register allocation (1.0.20)** — native x86_64
+- **Columnar execution** — a host-side typed-column engine converts row-shaped data (a JSON array of objects, the `sqlite_query` shape, or a program's arena/owned buffers) into f64/i64/bool/dictionary-encoded string columns with validity bitmaps and per-block zone-map metadata; one comparison filter plus one `count`/`sum`/`min`/`max`/`avg` aggregate runs in 1024-row batches with block skipping, via `pmd columnar <file.json|file.pds> [--where col>value] [--agg sum:col] [--json]` and the MCP `columnar` tool. Nulls never match a filter and are skipped by aggregates; sums are bit-identical to a row scan; `PMD_COLUMNAR=off` is that row fallback. Conversion costs real time: at 1M rows a single query on fresh data loses to the row scan (first-query ratio about 0.19x) and the table breaks even after roughly 5 repeated queries (see `benchmarks/RESULTS.md`). No new opcodes (116), binary format 1.2 unchanged, MCP grows to 21 tools, 265 tests.
+- **ZoneMap block skipping** — the interpreter caches per-block min/max metadata over arena/owned `vec<f64>` buffers (keyed by ownership generation) and skips blocks that provably cannot match a cmp+select_zero+reduce_sum or cmp+reduce_count pattern; results are bit-identical, `PMD_ZONEMAP=off` disables it, `pmd zonemap` reports the metadata. Also: a glibc dynamic Linux build next to the musl static one (musl cannot dlopen, so interpreter SQLite/FFI/TLS need glibc/.deb) and a native-compiler empty-main panic fix. No new opcodes (116), binary format 1.2 unchanged, MCP still 20 tools, 258 tests.
+- **Linear-scan register allocation** — native x86_64
   AOT allocates scalar i64/bool/f64 values to r8..r11 by linear
   scan over SSA live intervals; the frame slot stays the spill
   home, intervals end at calls/merges/loop boundaries, and
@@ -308,14 +308,13 @@ Pmd removes that text layer from the machine-facing side of programming:
 
 ## Benchmarks
 
-Recorded 2026-12-12 for Pmd 1.0.6 on a shared AMD EPYC 9D64 VM
+Recorded 2026-12-12 for Pmd on a shared AMD EPYC 9D64 VM
 (4 vCPU, 7.8 GiB, Ubuntu 24.04.5): best of 5 runs including process
 startup (startup row best of 20), outputs cross-checked equal
 across implementations, differences under ~20% are ties. This host
-was different and busier than the 1.0.5 record's (EPYC 9D25), so
+was different and busier than the  record's (EPYC 9D25), so
 absolute numbers are not comparable across releases; the
-same-session before/after table in RESULTS.md is the 1.0.6
-optimization evidence. Versions:
+same-session before/after table in RESULTS.md is the optimization evidence. Versions:
 rustc 1.100.1 (`-O`), Go 1.27.5, gcc/g++ 13.3.0 (`-O2`), OpenJDK
 25.0.5.1, Zig 0.17.1 (ReleaseFast), Node v24.22.1, Deno 2.9.9,
 Bun 1.4.4, Python 3.12.3. Full method, HTTP/verifier/compile
@@ -353,11 +352,11 @@ JVM startup and JIT warmup. Why fib/strings/JSON/arrays still
 trail parts of the native group: fib is a frame-dispatch call
 sequence with no register allocation across calls; native strings
 go through the embedded runtime's allocation-per-operation model;
-JSON still allocates a node per value (1.0.6 removed string copies
+JSON still allocates a node per value (removed string copies
 and depth walks, not nodes); arrays still heap-allocate past 16
 elements and copy when the source is still live.
 
-1.0.6 optimizations, measured before/after in the same session
+optimizations, measured before/after in the same session
 (Pmd-only, best of 9, startup best of 20; full table in
 RESULTS.md): vector native 220.5 → 7.8 ms (AVX2 runtime dispatch
 with SSE2 fallback, fused binop/binop/cmp/select_zero/reduce_sum
@@ -691,27 +690,26 @@ registry, a web server, TLS proxy samples, and a Lambda function.
 an AI agent use the whole toolchain natively. It exposes **22 tools** —
 `check`, `run`, `inspect`, `fmt`, `decompile`, `new` (scaffold a
 hello/web/lambda project), `benchmark` (time interpreter vs native),
-`explain` (explain a program or an error), and the 1.0.3 agent analysis
+`explain` (explain a program or an error), and the agent analysis
 tools `repair` (diagnostic + machine-readable patches, safe fixes
 applied in a loop), `audit` (declared vs used capabilities, effect
 sites, allow/deny policy verdict), `diff` (semantic diff by canonical
 fingerprint), and `budget` (static executed-frame/call/memory estimate
 against caller budgets) — none of the four executes the analyzed
-program — and the 1.0.4 proof/replay tools `certify` (issue a JSON
+program — and the proof/replay tools `certify` (issue a JSON
 proof certificate), `verify_cert` (recompute and check one
 independently), `record` (run, recording every capability effect), and
 `replay` (deterministic re-run from a recording, touching nothing
-outside), the 1.0.16 tools `difftest` (seeded differential
+outside), the tools `difftest` (seeded differential
 testing against an independent oracle, native subset included) and
 `telemetry` (opt-in per-instruction execution counts), and the
-1.0.17 tool `autotune` (automatic hardware tuning: schedule
+the `autotune` tool (automatic hardware tuning: schedule
 candidates measured on this CPU, each verified against a scalar
-oracle before it can win), and the 1.0.18 tool `ownership`
+oracle before it can win), and the tool `ownership`
 (static versioned-ownership evidence for owned `vec<f64>`
-buffers, analysis only), the 1.0.22 tool `columnar`
+buffers, analysis only), the tool `columnar`
 (columnar filter+aggregate over JSON/SQLite rows or arena
-buffers, executes the query, never the program), and the 1.0.23
-tool `formal` (formal soundness verification for the 21-opcode
+buffers, executes the query, never the program), and the tool `formal` (formal soundness verification for the 21-opcode
 core fragment, proof generation and independent checking,
 never executes the interpreter); **resources** that ground the
 agent before it writes code (`pmd://spec`, `pmd://readme`,
@@ -860,8 +858,8 @@ Redistributions must preserve the attribution notice in
 | 1.0.9 | macOS HTTP fix (blocking sockets); FFI on Windows; Windows Lambda `bootstrap.cmd`. |
 | 1.0.8 | CI fix: clippy clean on ARM/macOS/Windows (x86_64-Linux test helpers cfg-gated). |
 | 1.0.7 | Windows/macOS backends (59-opcode core), SQLite opcodes (116 total), WebSocket echo, TLS termination. |
-| 1.0.6 | Vector/JSON/small-array performance: AVX2 dispatch and loop fusion, zero-copy JSON strings, in-place arrays. |
-| 1.0.5 | 11-language benchmarks and HTTP comparison with Go; file I/O, array scan and fib performance fixes. |
+| | Vector/JSON/small-array performance: AVX2 dispatch and loop fusion, zero-copy JSON strings, in-place arrays. |
+|  | 11-language benchmarks and HTTP comparison with Go; file I/O, array scan and fib performance fixes. |
 | 1.0.4 | Proof certificates (`certify`/`verify-cert`) and deterministic record/replay; MCP grows to 16 tools. |
 | 1.0.3 | Agent analysis tools: `repair`, `audit`, `diff`, `budget` (CLI + MCP). |
 

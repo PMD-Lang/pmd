@@ -1,4 +1,4 @@
-# Data pipeline + analysis tools (Pmd 1.0.24)
+# Data pipeline + analysis tools (Pmd 1.0.25)
 
 Acceptance app exercising the vector/ZoneMap/columnar/autotune/
 certify/formal/ownership/telemetry/difftest surface and native AOT,
@@ -81,7 +81,7 @@ where the fused chain still scans everything).
    `pipeline_sorted.pds` is reported `not_in_core_fragment`
    ("arena buffers are outside the core fragment"), as documented.
 
-Fixed in 1.0.24: a derived-vector filter-reduce written after a
+Fixed: a derived-vector filter-reduce written after a
 ZoneMap pattern no longer drops the earlier site from `pmd zonemap`
 (pattern detection treated constant-pool indices as frame
 references); the acceptance suite pins the site in both orders.
