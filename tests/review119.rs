@@ -5,11 +5,14 @@
 //! output to the interpreter, with fusion on, fusion off, and
 //! the SSE2 width cap. AArch64 compiles (NEON paths unchanged).
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use std::path::PathBuf;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use std::process::Command;
 
 use pmd::{assemble, compile_aot, run, AotTarget, Program, ScheduleHint};
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn temp_dir(name: &str) -> PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
