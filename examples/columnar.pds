@@ -1,0 +1,14 @@
+# Columnar execution (1.0.22): this program's arena buffer is
+# column a0 for `pmd columnar examples/columnar.pds --where a0>65000
+# --agg sum:a0` (batch/workers come from the schedule hint# zone-map
+# block skipping prunes the sorted blocks that cannot match).
+# Running it directly prints the same filter-reduce sum.
+cap stdio
+schedule chunk 1024 workers 2
+arena a f64 65536 gen seq
+%v = load_arena a
+%t = const_f64 65000
+%m = cmp_gt_f %v %t
+%s = select_zero %m %v
+%r = reduce_sum %s
+%p = print_f %r

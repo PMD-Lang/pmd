@@ -459,6 +459,7 @@ fn mcp_protocol_and_tools() {
             "difftest",
             "autotune",
             "ownership",
+            "columnar",
             "telemetry"
         ]
     );

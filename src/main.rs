@@ -94,6 +94,15 @@ fn usage() -> ! {
                              metadata for arena/owned buffers and
                              prunable filter/reduce sites (static
                              analysis only, does not run)
+  pmd columnar <file.json|file.pds> [--json]
+               [--where col>value] [--agg count|sum:col|min:col|max:col|avg:col]
+               [--batch N] [--workers N] [--no-zonemap]
+                             columnar execution: JSON/SQLite rows
+                             (or a program's arena buffers as f64
+                             columns a0, a1, ...) converted to typed
+                             columns, then filter+aggregate in
+                             batches with zone-map block skipping;
+                             PMD_COLUMNAR=off runs the row fallback
   pmd telemetry <file> [--json]
                              run with opt-in per-instruction
                              telemetry: exact execution counts per
@@ -367,6 +376,7 @@ fn main() {
             "autotune" => cmd_autotune(&args[1..]),
             "ownership" => cmd_ownership(&args[1..]),
             "zonemap" => cmd_zonemap(&args[1..]),
+            "columnar" => cmd_columnar(&args[1..]),
             "debug" => cmd_debug(&args[1..], false),
             "trace" => cmd_debug(&args[1..], true),
             "mcp" => {
@@ -624,6 +634,191 @@ fn cmd_zonemap(args: &[String]) -> Result<(), String> {
         print!("{}", report.to_text());
     }
     Ok(())
+}
+
+/// `pmd columnar <file.json|file.pds> [--json] [--where SPEC]
+/// [--agg SPEC] [--batch N] [--workers N] [--no-zonemap]`:
+/// columnar execution (1.0.22, see `pmd::columnar`). A `.json` file
+/// is an array of row objects (the `sqlite_query` shape); a
+/// `.pds`/`.pd` program contributes its arena/owned buffers as
+/// `f64` columns `a0`, `a1`, ... and its schedule hint sets
+/// batch/workers. Without `--agg`, reports the schema plus
+/// count/sum/min/max/avg for every numeric column. Executes the
+/// query; does not execute the program. `PMD_COLUMNAR=off` runs
+/// the row-wise fallback with identical results.
+fn cmd_columnar(args: &[String]) -> Result<(), String> {
+    let mut json = false;
+    let mut input: Option<PathBuf> = None;
+    let mut where_spec: Option<String> = None;
+    let mut agg_spec: Option<String> = None;
+    let mut batch: Option<usize> = None;
+    let mut workers: Option<usize> = None;
+    let mut zonemap = true;
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        let mut value = |name: &str| -> Result<String, String> {
+            i += 1;
+            args.get(i)
+                .cloned()
+                .ok_or_else(|| format!("columnar: {name} needs a value"))
+        };
+        match a.as_str() {
+            "--json" => json = true,
+            "--text" => json = false,
+            "--no-zonemap" => zonemap = false,
+            "--where" => where_spec = Some(value("--where")?),
+            "--agg" => agg_spec = Some(value("--agg")?),
+            "--batch" => {
+                batch = Some(
+                    value("--batch")?
+                        .parse()
+                        .map_err(|_| "columnar: --batch needs a positive integer".to_string())?,
+                )
+            }
+            "--workers" => {
+                workers = Some(
+                    value("--workers")?
+                        .parse()
+                        .map_err(|_| "columnar: --workers needs a positive integer".to_string())?,
+                )
+            }
+            _ if a.starts_with("--where=") => where_spec = Some(a["--where=".len()..].into()),
+            _ if a.starts_with("--agg=") => agg_spec = Some(a["--agg=".len()..].into()),
+            _ if a.starts_with('-') => return Err(format!("unknown columnar option {a}")),
+            _ if input.is_none() => input = Some(PathBuf::from(a)),
+            _ => return Err(format!("unexpected argument {a}")),
+        }
+        i += 1;
+    }
+    let path = input.ok_or(
+        "usage: pmd columnar <file.json|file.pds> [--json] [--where col>value] [--agg sum:col]",
+    )?;
+    let filter = where_spec
+        .as_deref()
+        .map(pmd::parse_filter_spec)
+        .transpose()?;
+    let is_json = path.extension().is_some_and(|e| e == "json");
+    let mut config = pmd::ColumnarConfig::from_env();
+    config.zonemap = zonemap;
+    // (schema, queries) where each query is (filter, aggregate, result).
+    let (schema, queries) = if is_json {
+        let text = fs::read_to_string(&path)
+            .map_err(|e| format!("columnar: cannot read {}: {e}", path.display()))?;
+        let rows = pmd::parse_json(&text)?;
+        if let Some(b) = batch {
+            config.batch_size = b.max(1);
+        }
+        if let Some(w) = workers {
+            config.workers = w.max(1);
+        }
+        if config.enabled {
+            let table = pmd::ColumnTable::from_json_rows(&rows)?;
+            let queries = columnar_queries(&table, filter.as_ref(), agg_spec.as_deref(), &config)?;
+            (table.schema_json(), queries)
+        } else {
+            let agg = match &agg_spec {
+                Some(spec) => pmd::parse_aggregate_spec(spec)?,
+                None => pmd::Aggregate::Count,
+            };
+            let result = pmd::query_json_rows(&rows, filter.as_ref(), &agg)?;
+            (
+                pmd::JsonValue::Obj(vec![(
+                    "rows".into(),
+                    pmd::JsonValue::Num(match &rows {
+                        pmd::JsonValue::Arr(items) => items.len() as f64,
+                        _ => 0.0,
+                    }),
+                )]),
+                vec![(filter.clone(), agg, result)],
+            )
+        }
+    } else {
+        let prog = load(&path)?;
+        let hinted = pmd::ColumnarConfig::from_schedule(&prog.schedule);
+        config.batch_size = batch.unwrap_or(hinted.batch_size).max(1);
+        config.workers = workers.unwrap_or(hinted.workers).max(1);
+        let table = pmd::ColumnTable::from_program_arenas(&prog);
+        let queries = columnar_queries(&table, filter.as_ref(), agg_spec.as_deref(), &config)?;
+        (table.schema_json(), queries)
+    };
+    if json {
+        let document = pmd::JsonValue::Obj(vec![
+            ("ok".to_string(), pmd::JsonValue::Bool(true)),
+            (
+                "columnar".to_string(),
+                pmd::JsonValue::Obj(vec![
+                    ("schema".into(), schema),
+                    (
+                        "queries".into(),
+                        pmd::JsonValue::Arr(
+                            queries
+                                .iter()
+                                .map(|(f, a, r)| pmd::columnar::query_json(f.as_ref(), a, r))
+                                .collect(),
+                        ),
+                    ),
+                ]),
+            ),
+        ]);
+        println!("{}", pmd::stringify_json(&document)?);
+    } else {
+        if let pmd::JsonValue::Obj(fields) = &schema {
+            if let Some(pmd::JsonValue::Num(rows)) =
+                fields.iter().find(|(k, _)| k == "rows").map(|(_, v)| v)
+            {
+                println!("columnar: {} row(s)", *rows as usize);
+            }
+            if let Some(pmd::JsonValue::Arr(cols)) =
+                fields.iter().find(|(k, _)| k == "columns").map(|(_, v)| v)
+            {
+                for col in cols {
+                    if let (Some(pmd::JsonValue::Str(name)), Some(pmd::JsonValue::Str(ty))) =
+                        (col.get("name"), col.get("type"))
+                    {
+                        println!("  column {name} {ty}");
+                    }
+                }
+            }
+        }
+        for (f, a, r) in &queries {
+            print!("{}", pmd::columnar::query_text(f.as_ref(), a, r));
+        }
+    }
+    Ok(())
+}
+
+fn columnar_queries(
+    table: &pmd::ColumnTable,
+    filter: Option<&pmd::Filter>,
+    agg_spec: Option<&str>,
+    config: &pmd::ColumnarConfig,
+) -> Result<Vec<(Option<pmd::Filter>, pmd::Aggregate, pmd::QueryResult)>, String> {
+    let aggregates: Vec<pmd::Aggregate> = match agg_spec {
+        Some(spec) => vec![pmd::parse_aggregate_spec(spec)?],
+        None => {
+            let mut all = vec![pmd::Aggregate::Count];
+            for name in table.column_names() {
+                if matches!(
+                    table.column_type(name),
+                    Some(pmd::ColumnType::F64 | pmd::ColumnType::I64)
+                ) {
+                    all.push(pmd::Aggregate::Sum(name.to_string()));
+                    all.push(pmd::Aggregate::Min(name.to_string()));
+                    all.push(pmd::Aggregate::Max(name.to_string()));
+                    all.push(pmd::Aggregate::Avg(name.to_string()));
+                }
+            }
+            all
+        }
+    };
+    aggregates
+        .into_iter()
+        .map(|agg| {
+            let result = table.query_with_config(filter, &agg, config)?;
+            Ok((filter.cloned(), agg, result))
+        })
+        .collect()
 }
 
 /// `pmd telemetry <file> [--json]`: run with opt-in

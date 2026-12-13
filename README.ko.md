@@ -13,7 +13,7 @@
 **Pmd는 AI 에이전트가 작성하고, 검증하고, 실행하도록 설계된 바이너리 프로그래밍 언어입니다.** 프로그램은 고정 16바이트 명령 프레임의 그래프입니다. 정적 검증기가 실행 전에 구조, 경계, 타입, 호출 제한, 권한 부여를 검사하며, 기호 어셈블리 형식(`.pds`) 덕분에 사람과 에이전트 모두 읽기 쉽습니다.
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.21](https://img.shields.io/badge/Version-1.0.21-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.22](https://img.shields.io/badge/Version-1.0.22-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -27,9 +27,10 @@
 - 외부 크레이트 없음. 빌드에는 Cargo만 필요
 - **확장된 SIMD 연산자 융합 (1.0.19)** — 네이티브 x86_64 융합 벡터 체인은 이제 선택적 cmp/select_zero 필터를 갖춘 최대 세 개의 연결된 f64 binop를 reduce_sum 또는 저장되는 벡터로 끝나는 형태까지, 여기에 bare filter-reduce와 binop 하나짜리 map-reduce까지 지원합니다; 독립적인 vec cmp/select/select_zero는 AVX2를 생성합니다(SSE2/스칼라 폴백 불변, width cap은 여전히 SSE2를 강제하고, fusion=off는 체인 융합을 비활성화하며 결과는 동일합니다). 새 opcode 없음(116), 바이너리 형식 1.2 불변, MCP는 여전히 20개 도구, 246개 테스트. AArch64 NEON 생성과 인터프리터는 불변이며, packed reduce_sum은 이전처럼 재결합합니다.
 - **선형 스캔 레지스터 할당 (1.0.20)** — 네이티브 x86_64 AOT는 SSA 라이브 구간 선형 스캔으로 스칼라 i64/bool/f64를 r8..r11에 할당합니다. 프레임 슬롯이 스필 홈, 구간은 호출/병합/루프 경계에서 종료, `PMD_REGALLOC=off`는 순수 프레임 슬롯 방출 복원. AArch64와 인터프리터 변경 없음. 새 opcode 없음 (116), 바이너리 형식 1.2 변경 없음, MCP 20개 도구, 251개 테스트.
+- **컬럼형 실행 (1.0.22)** — 호스트 측 타입 컬럼 엔진이 행 형태 데이터(JSON 객체 배열, `sqlite_query` 형태, 또는 프로그램의 arena/owned 버퍼)를 유효성 비트맵과 블록별 zone-map 메타데이터를 갖춘 f64/i64/bool/사전 인코딩 문자열 컬럼으로 변환합니다. 비교 필터 하나와 `count`/`sum`/`min`/`max`/`avg` 집계 하나를 1024행 배치로 블록 건너뛰기와 함께 실행하며, `pmd columnar`와 MCP `columnar` 도구로 사용합니다. null은 필터와 절대 일치하지 않고 집계에서 건너뛰며, 합계는 행 스캔과 비트 단위로 동일하고 `PMD_COLUMNAR=off`가 그 행 폴백입니다. 변환에는 실제 시간이 듭니다: 100만 행에서는 새 데이터에 대한 단일 쿼리가 행 스캔에 지고(첫 쿼리 비율 약 0.19x), 약 5회 반복 쿼리 후 손익분기점에 도달합니다. 새 opcode 없음(116), 바이너리 형식 1.2 불변, MCP 21개 도구로 확장, 265개 테스트.
 - **ZoneMap 블록 건너뛰기 (1.0.21)** — 인터프리터가 arena/owned `vec<f64>` 버퍼의 블록별 min/max 메타데이터를 캐시하고(소유권 generation 기준), cmp+select_zero+reduce_sum 또는 cmp+reduce_count 패턴과 일치할 수 없는 블록을 건너뜁니다. 결과는 비트 단위로 동일하고 `PMD_ZONEMAP=off`로 끌 수 있으며 `pmd zonemap`이 메타데이터를 보고합니다. musl 정적 빌드 옆에 glibc 동적 Linux 빌드 추가(musl은 dlopen 불가라 인터프리터 SQLite/FFI/TLS에는 glibc/.deb 필요), 네이티브 컴파일러 빈 main 패닉 수정. 새 opcode 없음(116), 바이너리 형식 1.2 불변, MCP 20개 도구, 258개 테스트.
 
-**벤치마크와 AI 지원(1.0.6):** 같은 워크로드를 11개 언어로 측정(Pmd 인터프리터/네이티브, Rust, Go, C, C++, Java, Zig, Node, Deno, Bun, Python; 시작 포함 best of 5, 시작 행은 best of 20, 출력 일치 교차 확인; 전체 방법·표·한계는 `benchmarks/RESULTS.md`, `python3 benchmarks/bench.py`로 재현). 이번 측정은 1.0.6 기록과 다른, 더 바쁜 공유 호스트(AMD EPYC 9D64)에서 수행되어 절대 수치를 릴리스 간 직접 비교할 수 없다; `benchmarks/RESULTS.md`에는 같은 세션의 최적화 전후 측정도 기록되어 있다. ~20% 미만 차이는 동률로 본다. Pmd 네이티브는 vector(7.5 ms), 시작(0.6 ms), 배열 스캔(1.3 ms)에서 가장 빠르고 파일 쓰기+읽기는 Zig와 동률(93.6 대 94.0 ms)이다; fib(8.0 ms)는 C/C++/Zig/Rust/Go에 지고 Bun/Java/Node/Deno/Python을 이긴다; 문자열(18.8 ms)은 Go/C/Zig/Bun에 지고 Rust/C++/Java/Node/Deno/Python을 이긴다; JSON(201.5 ms)은 Go/Zig/Java/Node/Deno/Python을 이기고 Bun과 수작업 Rust/C/C++ 파서에 진다(동일 조건 아님 — RESULTS.md 참조); arrays(7.1 ms)는 Rust/Go/C/Zig에 진다. 단일 keep-alive 연결 HTTP: Pmd `/api/hello` 4964 req/s 대 Go `net/http` 4893(`/health` 5790 대 4996, `/` 3713 대 4649). 검증기는 100k 프레임 프로그램을 171.4 ms에 검사했다. MCP 서버는 구조화 진단(안정적인 오류 코드, 프레임/줄 위치, 수정 힌트)과 함께 **20개 도구** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`, `difftest`, `telemetry`, `autotune`, `ownership`)를 제공하고, AI 에이전트용 `llms.txt`, `llms-full.txt`, `AGENTS.md`, 실행 가능한 `examples/agent/` 프로그램도 갖춘다.
+**벤치마크와 AI 지원(1.0.6):** 같은 워크로드를 11개 언어로 측정(Pmd 인터프리터/네이티브, Rust, Go, C, C++, Java, Zig, Node, Deno, Bun, Python; 시작 포함 best of 5, 시작 행은 best of 20, 출력 일치 교차 확인; 전체 방법·표·한계는 `benchmarks/RESULTS.md`, `python3 benchmarks/bench.py`로 재현). 이번 측정은 1.0.6 기록과 다른, 더 바쁜 공유 호스트(AMD EPYC 9D64)에서 수행되어 절대 수치를 릴리스 간 직접 비교할 수 없다; `benchmarks/RESULTS.md`에는 같은 세션의 최적화 전후 측정도 기록되어 있다. ~20% 미만 차이는 동률로 본다. Pmd 네이티브는 vector(7.5 ms), 시작(0.6 ms), 배열 스캔(1.3 ms)에서 가장 빠르고 파일 쓰기+읽기는 Zig와 동률(93.6 대 94.0 ms)이다; fib(8.0 ms)는 C/C++/Zig/Rust/Go에 지고 Bun/Java/Node/Deno/Python을 이긴다; 문자열(18.8 ms)은 Go/C/Zig/Bun에 지고 Rust/C++/Java/Node/Deno/Python을 이긴다; JSON(201.5 ms)은 Go/Zig/Java/Node/Deno/Python을 이기고 Bun과 수작업 Rust/C/C++ 파서에 진다(동일 조건 아님 — RESULTS.md 참조); arrays(7.1 ms)는 Rust/Go/C/Zig에 진다. 단일 keep-alive 연결 HTTP: Pmd `/api/hello` 4964 req/s 대 Go `net/http` 4893(`/health` 5790 대 4996, `/` 3713 대 4649). 검증기는 100k 프레임 프로그램을 171.4 ms에 검사했다. MCP 서버는 구조화 진단(안정적인 오류 코드, 프레임/줄 위치, 수정 힌트)과 함께 **20개 도구** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`, `difftest`, `telemetry`, `autotune`, `ownership`, `columnar`)를 제공하고, AI 에이전트용 `llms.txt`, `llms-full.txt`, `AGENTS.md`, 실행 가능한 `examples/agent/` 프로그램도 갖춘다.
 
 | Workload | Pmd interp | Pmd native | Rust -O | Go | C -O2 | C++ -O2 | Java | Zig | Node | Deno | Bun | Python |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -46,6 +47,7 @@
 
 | 버전 | 주요 변경 사항 |
 |---|---|
+| 1.0.22 | Columnar execution: host typed-column engine over JSON/SQLite rows and arena buffers (f64/i64/bool/dictionary strings, validity bitmaps, zone-map block skipping, batched filter+aggregate, bit-identical sums, PMD_COLUMNAR=off row fallback; conversion cost and ~5-query break-even at 1M rows measured); no new opcodes, binary format 1.2 unchanged, MCP grows to 21 tools, 265 tests. |
 | 1.0.21 | ZoneMap block skipping (interpreter min/max metadata, generation-keyed, bit-identical, PMD_ZONEMAP=off); glibc dynamic Linux build + .deb Depends (musl dlopen limitation documented); empty-main AOT panic fix; no new opcodes, binary format 1.2 unchanged, MCP 20 tools, 258 tests. |
 | 1.0.20 | Linear-scan register allocation (native x86_64, r8..r11, PMD_REGALLOC=off fallback); MCP 20, 251. |
 | 1.0.19 | 확장된 SIMD 연산자 융합: 네이티브 x86_64 융합 체인은 최대 세 개의 binop와 선택적 cmp/select_zero 필터를 갖추고 reduce_sum 또는 벡터 결과로 끝나며, bare filter-reduce, map-reduce, 독립 AVX2 cmp/select/select_zero 포함; 융합 꼬리의 -0.0 수정; 새 opcode 없음, 바이너리 형식 1.2 불변, MCP 20개 도구, 246개 테스트. |
@@ -70,7 +72,7 @@
 
 ## 설치
 
-[GitHub Releases](https://github.com/PMD-Lang/pmd/releases)에서 Pmd 1.0.21을 내려받으세요. Linux x86_64·AArch64 tarball과 Debian 패키지가 있으며 `SHA256SUMS`로 검증할 수 있습니다.
+[GitHub Releases](https://github.com/PMD-Lang/pmd/releases)에서 Pmd 1.0.22을 내려받으세요. Linux x86_64·AArch64 tarball과 Debian 패키지가 있으며 `SHA256SUMS`로 검증할 수 있습니다.
 
 ```sh
 ./install.sh
@@ -80,6 +82,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-현재 안정 버전은 1.0.21입니다. 전체 사양은 [SPEC.md](SPEC.md)(영어)를 참고하세요. 이 페이지는 요약입니다.
+현재 안정 버전은 1.0.22입니다. 전체 사양은 [SPEC.md](SPEC.md)(영어)를 참고하세요. 이 페이지는 요약입니다.
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

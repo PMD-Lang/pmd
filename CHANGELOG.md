@@ -7,6 +7,63 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 for the toolchain. The `.pd` binary format is versioned separately; see
 `SPEC.md`.
 
+## [1.0.22] - 2026-12-13
+
+Columnar execution. Binary format 1.2 and the 116-opcode set are
+unchanged: there is no new opcode and native AOT is unchanged.
+MCP grows from 20 to 21 tools.
+
+### Added
+
+- **Columnar execution**: a host-side typed-column engine converts
+  row-shaped data — a JSON array of objects (the shape
+  `sqlite_query` returns) or a program's arena/owned buffers —
+  into `f64`/`i64`/`bool`/dictionary-encoded string columns with a
+  validity bitmap per column and per-block zone-map metadata on
+  numeric columns. A query is one optional comparison filter
+  (`>`, `<`, `==`, `>=`, `<=`, `!=`; `bool` and string columns
+  support only `==`/`!=`) plus one aggregate (`count`, `sum`,
+  `min`, `max`, `avg`), executed in 1024-row batches; blocks
+  whose metadata proves the filter cannot match are skipped.
+  Missing keys and JSON `null` are null: a null never satisfies a
+  filter (including `!=`) and is skipped by aggregates. A column
+  mixing non-null JSON types, or holding nested arrays/objects,
+  is rejected at conversion. `sum`/`avg` accumulate matched
+  non-null values sequentially in original row order,
+  bit-identical to a row scan for every batch size and worker
+  count; NaN never matches `>`/`<`/`==`/`>=`/`<=`, always
+  matches `!=`, propagates into `sum`/`avg`, and is ignored by
+  `min`/`max`; `i64` sums accumulate in `i128` and error past
+  the `i64` range. Surfaces: the host Rust API
+  (`ColumnTable::from_json_rows`, `from_sqlite_rows`,
+  `from_program_arenas`, typed `add_*_column` builders),
+  `pmd columnar <file.json|file.pds> [--where col>value]
+  [--agg sum:col] [--json]`, and the MCP `columnar` tool
+  (21 tools total). A program's schedule hint sets batch size
+  and worker cap. `PMD_COLUMNAR=off` selects the row-wise
+  fallback with identical results. Examples:
+  `examples/columnar.json`, `examples/columnar.pds`. There is no
+  interpreter peephole; see SPEC.md section 25.
+
+### Measured
+
+- Same-session, shared AMD EPYC VM, host-kernel measurement,
+  median of 15 at 1M four-column JSON rows, outputs identical,
+  against the built-in row-wise scan over the same JSON values
+  (not an external engine): conversion costs about 156-162 ms,
+  so a single query on fresh data loses to the row scan
+  (first-query ratio about 0.19x at ~1% selectivity) and the
+  table breaks even after roughly 5 repeated queries at 1M rows;
+  it never pays at 100 rows. Query-only ratios (conversion
+  excluded): sorted 1M at ~1% selectivity 1797x (966/977 blocks
+  skipped), ~50% 49x; unsorted 1M 21-27x with 0 blocks skipped;
+  dictionary string filter 4.07x. Full table and attribution in
+  `benchmarks/RESULTS.md`.
+- Focused regression gate against a same-session 1.0.21
+  baseline: no workload regressed beyond shared-host noise.
+  Verification: difftest seed 20261213 passes 10,000/10,000 +
+  200 native; 265 tests.
+
 ## [1.0.21] - 2026-12-13
 
 ZoneMap block skipping, packaging fix, and a native-compiler panic

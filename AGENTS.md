@@ -1,6 +1,6 @@
 # AGENTS.md — writing Pmd as an AI agent
 
-Pmd 1.0.21 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
+Pmd 1.0.22 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
 language designed for AI agents to write software in. This file is the short
 operating manual for writing correct `.pds` programs. The full
 reference is `llms-full.txt`; the specification is `SPEC.md`; runnable
@@ -237,6 +237,28 @@ CLI subcommands with `--json`, and MCP tools of the same names:
 - Packaging: the musl static tarball cannot dlopen, so interpreter
   SQLite/FFI/TLS fail there with "Dynamic loading not supported".
   Use the `-glibc` tarball or the `.deb` for those features.
+
+## Columnar execution (1.0.22)
+
+- Host-side typed-column engine over row-shaped data: JSON array
+  of objects (the `sqlite_query` shape) or a program's
+  arena/owned buffers (f64 columns `a0`, `a1`, ...) convert to
+  f64/i64/bool/dictionary-encoded string columns with validity
+  bitmaps and per-column zone-map blocks. One comparison filter
+  plus one `count`/`sum`/`min`/`max`/`avg` aggregate runs in
+  1024-row batches with block skipping.
+- `pmd columnar <file.json|file.pds> [--where col>value]
+  [--agg sum:col] [--json]` and MCP `columnar` (21 tools total)
+  execute the query (never the program; a program's schedule
+  hint sets batch/workers). Examples: `examples/columnar.json`,
+  `examples/columnar.pds`.
+- Nulls (missing key or JSON null) never match a filter and are
+  skipped by aggregates; mixed-type/nested columns are rejected
+  at conversion. Sums accumulate in original row order,
+  bit-identical to a row scan; `PMD_COLUMNAR=off` is that row
+  fallback. Conversion costs real time — a single query on
+  fresh data loses to the row scan; reuse the table. No new
+  opcodes (116), binary format 1.2, native AOT unchanged.
 
 ## Performance (1.0.6)
 

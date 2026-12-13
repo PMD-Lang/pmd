@@ -620,3 +620,59 @@ the same machine/toolchain, interleaved, best/median of 15, ms):
 No workload regressed beyond shared-host noise. Verification:
 difftest seed 20261213, 10,000/10,000 + 200 native, 842 ms;
 258 tests.
+
+## 1.0.22 Columnar execution (2026-12-13)
+
+Same-session, shared AMD EPYC VM, host-kernel measurement
+(`cargo run --release --example columnar_bench`, median of 15
+repetitions at 1M rows, 51 below). Rows are four-column JSON
+objects (`id`, `x`, `name`, `active`); the row baseline is the
+built-in row-wise scan over the same JSON values
+(`PMD_COLUMNAR=off` path), not an external engine. Outputs
+identical in every row. "Query ratio" excludes conversion;
+"first-query ratio" includes it, which is the honest number for
+one-shot use:
+
+| Workload | Convert ms | Columnar query ms | Row query ms | Query ratio | First-query ratio (incl. convert) | Blocks skipped |
+|---|---:|---:|---:|---:|---:|---:|
+| sorted 1M rows, x>990000 sum(x) (~1% match) | 155.968 | 0.017 | 30.039 | 1797.13x | 0.19x | 966/977 |
+| sorted 1M rows, x>500000 sum(x) (~50% match) | 157.560 | 0.722 | 35.415 | 49.05x | 0.22x | 488/977 |
+| unsorted 1M rows, x>990000 sum(x) (~1% match) | 159.567 | 1.441 | 30.372 | 21.08x | 0.19x | 0/977 |
+| unsorted 1M rows, x>500000 sum(x) (~50% match) | 161.937 | 1.430 | 38.944 | 27.24x | 0.24x | 0/977 |
+| sorted 65536 rows, x>65000 sum(x) | 9.328 | 0.002 | 1.084 | 672.26x | 0.12x | 63/64 |
+| unsorted 100 rows, x>50 sum(x) (small) | 0.028 | 0.000 | 0.001 | 3.74x | 0.03x | 0/1 |
+| unsorted 1M rows, name==user42 count | - | 4.503 | 18.321 | 4.07x | - | 0/977 |
+| typed i64 sorted 1M, n>990000 sum(n) | - | 0.099 | - | - | - | - |
+
+Attribution, stated plainly: conversion dominates. Building the
+table from 1M JSON row objects costs about 156-162 ms, so a
+single query on fresh data loses to the row scan by about 5x;
+the table breaks even after roughly 5 repeated queries at 1M
+rows and never pays at 100 rows. The large query ratios combine
+three effects: zone-map block skipping on sorted data
+(966/977 blocks at 1% selectivity), the branchless zone-map
+kernel reused when filter and sum share a no-null f64 column,
+and simply not walking JSON objects per row. Unsorted data
+skips nothing and still gains from the latter two. Queries
+outside the branchless shape (dictionary string filter above,
+4.5 ms) run the generic batched scan and gain less. These are
+ratios against Pmd's own row scan over parsed JSON, not against
+a dedicated columnar database.
+
+Focused regression gate vs 1.0.21 (baseline built from source on
+the same machine/toolchain, interleaved, best/median of 15, ms):
+
+| Workload | Interp 1.0.21 | Interp columnar | Native 1.0.21 | Native columnar |
+|---|---:|---:|---:|---:|
+| fib(27) recursion | 202.1 (207.9) | 200.2 (207.7) | 2.9 (3.1) | 2.7 (2.8) |
+| strings slice/concat/len/index x200k | 38.1 (38.9) | 38.5 (39.2) | 6.3 (6.5) | 6.1 (6.4) |
+| json parse/get/stringify x200k | 215.0 (221.1) | 213.0 (216.4) | 75.4 (80.1) | 78.2 (84.3) |
+| vector arena 1M f64, 10 passes | 81.8 (84.9) | 83.3 (100.3) | 7.3 (7.6) | 7.0 (7.3) |
+| arrays create/set/get x200k (size 16) | 48.0 (49.1) | 47.9 (49.9) | 2.0 (2.1) | 1.7 (1.9) |
+| arrays scan get x100k (size 100k) | 10.2 (10.9) | 10.5 (10.8) | 0.9 (0.9) | 0.7 (0.8) |
+| startup (print hello) | 1.6 (1.8) | 1.7 (1.9) | 0.3 (0.4) | 0.3 (0.3) |
+
+No workload regressed beyond shared-host noise (the vector
+median is one noisy sample; best-of-15 is in line). Verification:
+difftest seed 20261213, 10,000/10,000 + 200 native, 864 ms;
+265 tests.

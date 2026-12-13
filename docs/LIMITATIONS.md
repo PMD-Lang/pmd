@@ -1,7 +1,7 @@
-# Pmd — known limitations and honest scope (1.0.20)
+# Pmd — known limitations and honest scope (1.0.22)
 
 This page states what Pmd does **not** do, or has not proven, as of
-1.0.21. It exists so nobody has to infer guarantees from marketing
+1.0.22. It exists so nobody has to infer guarantees from marketing
 copy. Items are keyed to the v1.0.13 technical review IDs
 (PMD-001..013) where applicable. The normative specification is
 `SPEC.md`; measured performance is in `benchmarks/RESULTS.md`.
@@ -144,7 +144,7 @@ CPU/RAM/I/O quotas beyond call depth/budget and loop bounds.
 Run untrusted Pmd the way you would run untrusted native code:
 in an OS-level sandbox you control.
 
-## Compiler techniques: shipped scope and remaining work (1.0.21)
+## Compiler techniques: shipped scope and remaining work (1.0.22)
 
 Shipped in 1.0.16: differential testing engine, static bounds
 evidence, per-instruction telemetry. Shipped in 1.0.17: hardware
@@ -155,6 +155,7 @@ allocation (native x86_64 scalar values in r8..r11, frame slot as
 spill home, intervals truncated at calls/merges/loop boundaries,
 PMD_REGALLOC=off fallback; AArch64 keeps frame-slot emission).
 Shipped in 1.0.21: ZoneMap block skipping (below).
+Shipped in 1.0.22: columnar execution (below).
 Honest scope of fusion: native x86_64 only — fused chains of up to
 three binops with an optional cmp/select_zero filter ending in
 reduce_sum or a vector result, bare filter-reduce, map-reduce, and
@@ -199,8 +200,23 @@ binop/binop/cmp/select_zero/reduce_sum vector chain
 (AVX2/SSE2/NEON; expanded in 1.0.19 as above), static bounds
 analysis (extended in 1.0.16), arena descriptors with generation
 kinds, copy-on-write arrays/JSON.
-Not implemented, in planned order: columnar execution (no columnar
-kernel exists) and formal soundness verification (no
+Honest scope of columnar execution (1.0.22): a host-side engine,
+not a language feature — typed columns (f64/i64/bool/
+dictionary-encoded strings, validity bitmaps, per-column
+zone-map blocks) built from JSON/SQLite row objects, program
+arena buffers, or typed host columns, queried with one
+comparison filter plus one count/sum/min/max/avg aggregate in
+1024-row batches. There are no joins, group-by, projections, or
+multi-predicate filters, no interpreter peephole, and native AOT
+is unchanged; mixed-type and nested JSON columns are rejected at
+conversion (the row path remains). Conversion of 1M four-column
+rows measured about 155-170 ms on the shared VM, so a single
+query loses to the row scan (first-query ratio about 0.2x) and
+the table pays off only across repeated queries (break-even
+roughly 5-8 queries at 1M rows; small tables never pay).
+`PMD_COLUMNAR=off` runs the row-wise fallback with identical
+results. Not implemented, in planned order: formal soundness
+verification (no
 machine-checked proof of verifier or codegen soundness exists;
 certificates state their scope and trusted computing base
 instead). No claim is made that Pmd is faster than C or Rust on

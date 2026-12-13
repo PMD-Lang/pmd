@@ -1665,3 +1665,42 @@ prunable sites without executing the program. No opcode is added
 (116), binary format 1.2 is unchanged, and MCP stays at 20 tools.
 Measured numbers, including the unsorted-data case where no block
 can be skipped, are in `benchmarks/RESULTS.md`.
+
+## 25. Columnar execution (1.0.22)
+
+The host columnar engine converts row-shaped data — a JSON array
+of objects, which is also the shape `sqlite_query` returns — into
+typed columns (`f64`, `i64`, `bool`, dictionary-encoded strings)
+with a validity bitmap per column for nulls and per-block
+zone-map metadata (§24) on numeric columns. A query is one
+optional comparison filter (`>`, `<`, `==`, `>=`, `<=`, `!=`;
+`bool` and string columns support only `==`/`!=`) plus one
+aggregate (`count`, `sum`, `min`, `max`, `avg`), executed in
+1024-row batches; blocks whose metadata proves the filter cannot
+match are skipped. Missing keys and JSON `null` are null: a null
+never satisfies a filter (including `!=`) and is skipped by
+aggregates. A column mixing non-null JSON types, or holding
+nested arrays/objects, is rejected at conversion; JSON numbers
+become `f64` columns and `i64` columns come from the typed host
+API. `sum`/`avg` accumulate matched non-null values sequentially
+in original row order, bit-identical to a row scan for every
+batch size and worker count (workers parallelize only
+`count`/`min`/`max`); a sum over only `-0.0` values is `-0.0`,
+over no values `+0.0`. NaN never matches `>`/`<`/`==`/`>=`/`<=`
+and always matches `!=`, propagates into `sum`/`avg`, and is
+ignored by `min`/`max` (empty/all-NaN `min`/`max`/`avg` is
+null); infinities participate normally; `-0.0 == 0.0`. `i64`
+sums accumulate in `i128` and error past the `i64` range.
+Surfaces: the host Rust API (`ColumnTable::from_json_rows`,
+`from_sqlite_rows`, `from_program_arenas` — each arena/owned
+buffer is one `f64` column `a0`, `a1`, ... over its
+generation-0 contents — and typed `add_*_column` builders),
+`pmd columnar <file.json|file.pds> [--where col>value]
+[--agg sum:col] [--json]`, and the MCP `columnar` tool (21 tools
+total). A program's schedule hint sets batch size (`chunk`) and
+worker cap. There is no interpreter peephole and no new opcode
+(116); binary format 1.2 is unchanged, and native AOT is
+unchanged. `PMD_COLUMNAR=off` selects the row-wise fallback with
+identical results. Conversion cost is real: measured numbers,
+including the first-query loss against the row scan and the
+repeated-query break-even, are in `benchmarks/RESULTS.md`.

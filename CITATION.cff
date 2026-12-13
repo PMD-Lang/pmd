@@ -14,7 +14,7 @@ authors:
   - family-names: "Thuong"
     given-names: "Pham Van"
     email: "thuong@pmdlang.com"
-version: "1.0.21"
+version: "1.0.22"
 date-released: "2026-12-13"
 url: "https://pmdlang.com"
 repository-code: "https://github.com/PMD-Lang/pmd"

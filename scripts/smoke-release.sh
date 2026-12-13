@@ -1,5 +1,5 @@
 #!/bin/sh
-# Smoke-test packaged release binaries (1.0.21).
+# Smoke-test packaged release binaries (1.0.22).
 #
 # Usage: scripts/smoke-release.sh [dist-dir]
 #

@@ -38,6 +38,7 @@
 
 pub mod agent;
 pub mod aot;
+pub mod columnar;
 pub mod debug;
 pub mod difftest;
 #[path = "fmt.rs"]
@@ -58,6 +59,10 @@ pub mod zonemap;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub use aot::{aot_supported_op, compile_aot, regalloc_stats, AotTarget, RegAllocStats};
+pub use columnar::{
+    parse_aggregate_spec, parse_filter_spec, query_json_rows, AggValue, Aggregate, ColumnTable,
+    ColumnType, ColumnarConfig, ColumnarStats, Filter, QueryResult, Scalar,
+};
 pub use ownership::{ownership_report, OwnedVec, OwnershipReport, OwnershipToken};
 pub use schedule::{EffectiveSchedule, Fusion, Locality, ScheduleHint};
 pub use zonemap::{zonemap_report, Predicate, ScanStats, ZoneBlock, ZoneMap, ZoneMapReport};

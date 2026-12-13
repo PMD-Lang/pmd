@@ -21,11 +21,11 @@ binary native độc lập, nhỏ gọn — không cần LLVM, không cần link
 - Website: <https://pmdlang.com>
 - Mã nguồn: <https://github.com/PMD-Lang/pmd>
 - Liên hệ: <thuong@pmdlang.com>
-- Bản phát hành hiện tại: **Pmd 1.0.21**
+- Bản phát hành hiện tại: **Pmd 1.0.22**
 - Giấy phép: **MIT OR Apache-2.0**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.21](https://img.shields.io/badge/Version-1.0.21-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.22](https://img.shields.io/badge/Version-1.0.22-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -140,10 +140,10 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
   `pmd.toml`, phiên bản đã xuất bản là bất biến, và lockfile checksum
   (`pmd.lock`) được kiểm tra bằng `pmd install --locked`.
 - **Công cụ cho agent và trình soạn thảo** — `pmd mcp` mở toolchain qua
-  Model Context Protocol với **20 tool** (`check`, `run`, `inspect`,
+  Model Context Protocol với **21 tool** (`check`, `run`, `inspect`,
   `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`,
   `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`,
-  `difftest`, `telemetry`, `autotune`, `ownership`),
+  `difftest`, `telemetry`, `autotune`, `ownership`, `columnar`),
   resources và prompts; lời gọi thất bại trả chẩn
   đoán có cấu trúc (mã lỗi ổn định, vị trí frame/dòng, gợi ý sửa).
   `llms.txt`, `llms-full.txt`, `AGENTS.md` và `examples/agent/` giúp AI
@@ -239,6 +239,7 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
   báo cáo bằng chứng tĩnh; `examples/ownership.pds` chạy được.
   Phạm vi chỉ buffer `vec<f64>` ở main code, không áp toàn heap.
 - **Hợp nhất toán tử SIMD mở rộng (1.0.20)** — chuỗi vector hợp nhất
+- **Thực thi dạng cột (columnar, 1.0.22)** — engine cột có kiểu phía host chuyển dữ liệu dạng hàng (mảng JSON các object, dạng của `sqlite_query`, hoặc buffer arena/owned của chương trình) thành cột f64/i64/bool/chuỗi mã hoá từ điển với bitmap hợp lệ và metadata zone-map theo block; một bộ lọc so sánh cộng một phép tổng hợp `count`/`sum`/`min`/`max`/`avg` chạy theo batch 1024 hàng với bỏ qua block, qua `pmd columnar` và tool MCP `columnar`. Null không bao giờ khớp bộ lọc và bị phép tổng hợp bỏ qua; tổng giống hệt từng bit so với quét hàng; `PMD_COLUMNAR=off` là fallback quét hàng đó. Chuyển đổi tốn thời gian thật: ở 1M hàng một query đơn trên dữ liệu mới thua quét hàng (tỉ lệ query đầu khoảng 0,19x) và bảng hoà vốn sau khoảng 5 query lặp lại. Không opcode mới (116), binary format 1.2 không đổi, MCP tăng lên 21 tools, 265 tests.
 - **Bỏ qua block bằng ZoneMap (1.0.21)** — interpreter cache metadata min/max theo block cho buffer arena/owned `vec<f64>` (theo generation sở hữu) và bỏ qua block chắc chắn không khớp mẫu cmp+select_zero+reduce_sum hoặc cmp+reduce_count; kết quả giống hệt từng bit, `PMD_ZONEMAP=off` tắt, `pmd zonemap` báo metadata. Kèm bản Linux glibc dynamic bên cạnh bản musl static (musl không dlopen được nên SQLite/FFI/TLS ở interpreter cần glibc/.deb) và sửa panic native compiler với main rỗng. Không opcode mới (116), binary format 1.2 không đổi, MCP vẫn 20 tools, 258 tests.
   native x86_64 nay bao phủ tối đa ba binop f64 nối chuỗi với bộ lọc
   cmp/select_zero tùy chọn, kết thúc bằng reduce_sum hoặc vector được
@@ -338,7 +339,7 @@ binary toolchain `pmd` là 3,131,864 B; build sạch toolchain
 
 ## Cài đặt
 
-> **Trạng thái:** Pmd 1.0.21 là bản phát hành ổn định hiện tại. Pmd **chưa
+> **Trạng thái:** Pmd 1.0.22 là bản phát hành ổn định hiện tại. Pmd **chưa
 > có trong kho gói Ubuntu chính thức** — `sudo apt install pmd` hiện chưa
 > dùng được. Các đường hỗ trợ là gói `.deb`, tarball phát hành, script cài
 > đặt, hoặc build từ mã nguồn bằng Cargo. Kho APT riêng và, dài hạn, đưa
@@ -348,12 +349,12 @@ binary toolchain `pmd` là 3,131,864 B; build sạch toolchain
 
 ### Ubuntu / Debian (gói `.deb`)
 
-Tải `pmd_1.0.21_amd64.deb` từ trang phát hành tại
+Tải `pmd_1.0.22_amd64.deb` từ trang phát hành tại
 <https://github.com/PMD-Lang/pmd/releases> (hoặc từ <https://pmdlang.com>),
 rồi cài bằng APT để phụ thuộc được xử lý tự động:
 
 ```bash
-sudo apt install ./pmd_1.0.21_amd64.deb
+sudo apt install ./pmd_1.0.22_amd64.deb
 pmd --version
 ```
 
@@ -363,14 +364,14 @@ việc hoặc VPS.
 ### Tarball Linux
 
 Tarball phát hành có cho `x86_64` và `AArch64`
-(`pmd-1.0.21-linux-x86_64.tar.gz`, `pmd-1.0.21-linux-aarch64.tar.gz`), kèm
+(`pmd-1.0.22-linux-x86_64.tar.gz`, `pmd-1.0.22-linux-aarch64.tar.gz`), kèm
 `SHA256SUMS` để kiểm tra. Archive giải nén thành thư mục con
-`pmd-1.0.21-linux-x86_64/` chứa binary `pmd`, các file giấy phép và script
+`pmd-1.0.22-linux-x86_64/` chứa binary `pmd`, các file giấy phép và script
 cài đặt:
 
 ```bash
-tar -xzf pmd-1.0.21-linux-x86_64.tar.gz
-cd pmd-1.0.21-linux-x86_64
+tar -xzf pmd-1.0.22-linux-x86_64.tar.gz
+cd pmd-1.0.22-linux-x86_64
 ./install.sh            # mặc định cài vào ~/.local
 pmd --version
 ```
@@ -382,8 +383,8 @@ hoặc tải archive phát hành phù hợp từ GitHub Releases:
 
 ```bash
 ./install.sh                          # từ thư mục này / tarball
-PMD_DOWNLOAD=1 ./install.sh           # tải Pmd 1.0.21 từ GitHub
-PMD_VERSION=1.0.21 PMD_DOWNLOAD=1 ./install.sh ~/.local
+PMD_DOWNLOAD=1 ./install.sh           # tải Pmd 1.0.22 từ GitHub
+PMD_VERSION=1.0.22 PMD_DOWNLOAD=1 ./install.sh ~/.local
 ```
 
 Script nằm ở [`install.sh`](./install.sh) trong repo; hãy đọc trước khi
@@ -399,7 +400,7 @@ git clone https://github.com/PMD-Lang/pmd.git
 cd pmd
 cargo build --release
 ./target/release/pmd --version
-# pmd 1.0.21
+# pmd 1.0.22
 ```
 
 Build chính Pmd chỉ cần Cargo — không có crate ngoài nào. Cài binary vào
@@ -713,7 +714,7 @@ Hướng dẫn cloud nằm trên website tại <https://pmdlang.com/cloud/>.
 
 ## Trạng thái dự án và lộ trình
 
-Pmd 1.0.21 là bản phát hành ổn định hiện tại: ngôn ngữ, bộ kiểm chứng,
+Pmd 1.0.22 là bản phát hành ổn định hiện tại: ngôn ngữ, bộ kiểm chứng,
 trình biên dịch native, framework web, runtime Lambda, quản lý gói, máy
 chủ MCP/LSP, trình định dạng và debugger đều hoàn chỉnh và đã kiểm tra —
 258 test (Linux), với CI chạy định dạng, clippy, toàn bộ bộ test và kiểm tra build
@@ -767,6 +768,7 @@ liệu trích dẫn nằm trong [`CITATION.cff`](./CITATION.cff).
 
 | Phiên bản | Điểm nổi bật |
 |---|---|
+| 1.0.22 | Columnar execution: host typed-column engine over JSON/SQLite rows and arena buffers (f64/i64/bool/dictionary strings, validity bitmaps, zone-map block skipping, batched filter+aggregate, bit-identical sums, PMD_COLUMNAR=off row fallback; conversion cost and ~5-query break-even at 1M rows measured); no new opcodes, binary format 1.2 unchanged, MCP grows to 21 tools, 265 tests. |
 | 1.0.21 | ZoneMap block skipping (interpreter min/max metadata, generation-keyed, bit-identical, PMD_ZONEMAP=off); glibc dynamic Linux build + .deb Depends (musl dlopen limitation documented); empty-main AOT panic fix; no new opcodes, binary format 1.2 unchanged, MCP 20 tools, 258 tests. |
 | 1.0.20 | Cấp phát thanh ghi linear-scan: giá trị scalar native x86_64 trong r8..r11, frame slot là spill home, bỏ store slot khi mọi use trong interval, fallback PMD_REGALLOC=off; AArch64 frame-slot không đổi; không opcode mới, binary format 1.2 không đổi, MCP 20 tool, 251 test. |
 | 1.0.20 | Hợp nhất toán tử SIMD mở rộng: chuỗi hợp nhất native x86_64 tối đa ba binop với bộ lọc cmp/select_zero tùy chọn kết thúc bằng reduce_sum hoặc kết quả vector, filter-reduce đơn thuần, map-reduce, cmp/select/select_zero độc lập AVX2; sửa -0.0 ở đuôi hợp nhất; không opcode mới, binary format 1.2 không đổi, MCP 20 tool, 246 test. |

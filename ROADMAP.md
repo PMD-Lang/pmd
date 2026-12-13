@@ -1,6 +1,6 @@
 # Pmd Roadmap
 
-This roadmap describes where Pmd Language is today (version 1.0.21,
+This roadmap describes where Pmd Language is today (version 1.0.22,
 released 2026-12-13) and what is planned next. It follows section 18 of
 [`SPEC.md`](SPEC.md), which remains the normative description of the
 format, opcodes, and verifier rules. Items below are intentions, not
@@ -8,7 +8,7 @@ release commitments; ordering may change as the design settles.
 
 ## Where Pmd is now
 
-Pmd 1.0.21 is a working language and toolchain core:
+Pmd 1.0.22 is a working language and toolchain core:
 
 - **Format and language.** The `.pd` binary format (version 1.2) with
   fixed 16-byte instruction frames, a symbolic `.pds` assembler form, and
@@ -35,14 +35,16 @@ Pmd 1.0.21 is a working language and toolchain core:
 - **Tooling.** One `pmd` binary provides the interpreter, AOT compiler,
   package manager (path, registry, and git dependencies with a checksum
   lockfile), MCP server (`pmd mcp`, stdio, with tools, resources, and
-  prompts; 20 tools including the 1.0.16 differential testing
-  engine, per-instruction telemetry, the 1.0.17 autotuner, and
-  the 1.0.18 ownership evidence tool), LSP server (diagnostics,
+  prompts; 21 tools including the 1.0.16 differential testing
+  engine, per-instruction telemetry, the 1.0.17 autotuner, the
+  1.0.18 ownership evidence tool, and the 1.0.22 columnar
+  execution tool), LSP server (diagnostics,
   formatting, completion, hover, definition), formatter, a
   frame-level debugger/tracer, proof certificates with static
   bounds evidence, and deterministic replay. Building
   Pmd itself needs only Cargo; there are no external crate dependencies.
-- **Releases.** Musl tarballs for x86_64 and AArch64, an amd64 `.deb`,
+- **Releases.** Musl tarballs for x86_64 and AArch64, a glibc dynamic
+  x86_64 tarball, an amd64 `.deb`,
   and `SHA256SUMS`, built by `scripts/package-release.sh`; `install.sh`
   installs from a tarball or from GitHub Releases
   (<https://github.com/PMD-Lang/pmd>). Documentation is available in
@@ -99,15 +101,19 @@ replacement for a mature toolchain.
   cmp/select_zero filter ending in reduce_sum or a vector
   result, bare filter-reduce, map-reduce, standalone AVX2
   cmp/select/select_zero), and linear-scan register allocation
-  shipped in 1.0.21 (native x86_64 scalar values in r8..r11,
+  shipped in 1.0.20 (native x86_64 scalar values in r8..r11,
   frame slot as spill home, PMD_REGALLOC=off fallback; adopted
   after same-session measurement, see benchmarks/RESULTS.md).
   ZoneMap block skipping shipped in 1.0.21 (interpreter
   min/max metadata over arena/owned buffers, generation-keyed
-  cache, full-scan fallback). Next, in order, each gated by
-  `pmd difftest` and same-session benchmarks: columnar execution
-  kernels, then formal soundness work on a small opcode subset
-  with an explicit trusted computing base. Neither exists today.
+  cache, full-scan fallback), and columnar execution shipped in
+  1.0.22 (host/CLI/MCP typed-column engine over JSON/SQLite rows
+  and arena buffers, batch filter+aggregate with zone-map
+  skipping, row-wise fallback; conversion cost and break-even
+  measured in benchmarks/RESULTS.md). Next, gated by
+  `pmd difftest` and same-session benchmarks: formal soundness
+  work on a small opcode subset with an explicit trusted
+  computing base. It does not exist today.
 
 - **Richer types:** generic closure signatures and generic result types,
   beyond today's fixed `fn(i64) -> i64` closures and `result_i64`.

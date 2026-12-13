@@ -84,6 +84,11 @@
 //! - `ownership` — static versioned-ownership evidence (1.0.18):
 //!   owned buffers and snapshot/mutation sites with the live-token
 //!   verdict. Analysis only; never executes the program.
+//! - `columnar` — columnar execution evidence (1.0.22): convert
+//!   JSON/SQLite rows (`json`) or a program's arena buffers
+//!   (`source`/`path`, columns `a0`, `a1`, ...) to typed columns and
+//!   run a filter+aggregate query in batches with zone-map block
+//!   skipping. Executes the query, never the program.
 //! - `telemetry` — run with opt-in per-instruction telemetry
 //!   (1.0.16): exact execution counts per opcode/frame. Counts
 //!   only; no operand values are recorded.
@@ -583,6 +588,15 @@ fn tools_list() -> JsonValue {
                 "ownership",
                 "Static versioned memory ownership evidence (1.0.18): verify the program and report owned vec<f64> buffers (declared with `own NAME vec_f64 COUNT gen KIND`) plus every own_snapshot/own_mutate site with its token frame. The verifier tracks the live generation token per buffer and rejects stale-token, alias-conflict, double-mutation, loop-carried, and conditional-merge mutation statically where provable; the runtime generation check always remains enabled. Analysis only; never executes the program.",
                 source_or_path_schema(),
+            ),
+            tool(
+                "columnar",
+                "Columnar execution (1.0.22): convert a JSON array of row objects (`json`, the sqlite_query shape) or a program's arena/owned buffers (`source`/`path`, f64 columns a0, a1, ...) into typed columns (f64/i64/bool/dictionary-encoded strings, validity bitmaps for nulls), then execute a filter+aggregate query in 1024-row batches with per-column zone-map block skipping. `where` is e.g. `score>90` or `name==ada`; `agg` is `count`, `sum:col`, `min:col`, `max:col`, or `avg:col` (default: schema plus count/sum/min/max/avg per numeric column). Sums accumulate sequentially in row order (bit-identical to a row scan); nulls never match and are skipped by aggregates; mixed-type columns are rejected. Executes the query only, never the program. PMD_COLUMNAR=off selects the row-wise fallback.",
+                program_schema(vec![
+                    ("json", prop("string", "JSON array of row objects to convert to columns. Mutually exclusive with source/path.")),
+                    ("where", prop("string", "Filter spec, e.g. `score>90`, `name==ada`, `active==true`.")),
+                    ("agg", prop("string", "Aggregate spec: count, sum:col, min:col, max:col, or avg:col.")),
+                ]),
             ),
             tool(
                 "telemetry",
@@ -1564,6 +1578,123 @@ fn ownership_tool(args: &JsonValue) -> JsonValue {
     }
 }
 
+/// `columnar`: columnar execution evidence (1.0.22, see
+/// `crate::columnar`). Executes the query, never the program.
+fn columnar_tool(args: &JsonValue) -> JsonValue {
+    let filter = match args.get("where") {
+        None => None,
+        Some(JsonValue::Str(spec)) => match crate::parse_filter_spec(spec) {
+            Ok(f) => Some(f),
+            Err(e) => return tool_error(e),
+        },
+        Some(_) => return tool_error("`where` must be a string".into()),
+    };
+    let agg_spec = match args.get("agg") {
+        None => None,
+        Some(JsonValue::Str(spec)) => Some(spec.clone()),
+        Some(_) => return tool_error("`agg` must be a string".into()),
+    };
+    let mut config = crate::ColumnarConfig::from_env();
+    let table = if let Some(json) = args.get("json") {
+        if args.get("source").is_some() || args.get("path").is_some() {
+            return tool_error("pass exactly one of `json`, `source`, and `path`".into());
+        }
+        let JsonValue::Str(text) = json else {
+            return tool_error("`json` must be a string".into());
+        };
+        if !config.enabled {
+            let rows = match crate::parse_json(text) {
+                Ok(rows) => rows,
+                Err(e) => return tool_error(e),
+            };
+            let agg = match &agg_spec {
+                Some(spec) => match crate::parse_aggregate_spec(spec) {
+                    Ok(a) => a,
+                    Err(e) => return tool_error(e),
+                },
+                None => crate::Aggregate::Count,
+            };
+            return match crate::query_json_rows(&rows, filter.as_ref(), &agg) {
+                Ok(result) => {
+                    let human = crate::columnar::query_text(filter.as_ref(), &agg, &result);
+                    let structured = obj(vec![
+                        ("ok", JsonValue::Bool(true)),
+                        (
+                            "columnar",
+                            obj(vec![(
+                                "queries",
+                                JsonValue::Arr(vec![crate::columnar::query_json(
+                                    filter.as_ref(),
+                                    &agg,
+                                    &result,
+                                )]),
+                            )]),
+                        ),
+                    ]);
+                    tool_result(structured, human, false)
+                }
+                Err(e) => tool_error(e),
+            };
+        }
+        match crate::ColumnTable::from_json_text(text) {
+            Ok(t) => t,
+            Err(e) => return tool_error(e),
+        }
+    } else {
+        let prog = match load_from_arguments(args) {
+            Ok(p) => p,
+            Err(e) => return tool_error(e),
+        };
+        let hinted = crate::ColumnarConfig::from_schedule(&prog.schedule);
+        config.batch_size = hinted.batch_size;
+        config.workers = hinted.workers;
+        crate::ColumnTable::from_program_arenas(&prog)
+    };
+    let aggregates: Vec<crate::Aggregate> = match &agg_spec {
+        Some(spec) => match crate::parse_aggregate_spec(spec) {
+            Ok(a) => vec![a],
+            Err(e) => return tool_error(e),
+        },
+        None => {
+            let mut all = vec![crate::Aggregate::Count];
+            for name in table.column_names() {
+                if matches!(
+                    table.column_type(name),
+                    Some(crate::ColumnType::F64 | crate::ColumnType::I64)
+                ) {
+                    all.push(crate::Aggregate::Sum(name.to_string()));
+                    all.push(crate::Aggregate::Min(name.to_string()));
+                    all.push(crate::Aggregate::Max(name.to_string()));
+                    all.push(crate::Aggregate::Avg(name.to_string()));
+                }
+            }
+            all
+        }
+    };
+    let mut human = table.schema_text();
+    let mut queries = Vec::new();
+    for agg in &aggregates {
+        match table.query_with_config(filter.as_ref(), agg, &config) {
+            Ok(result) => {
+                human.push_str(&crate::columnar::query_text(filter.as_ref(), agg, &result));
+                queries.push(crate::columnar::query_json(filter.as_ref(), agg, &result));
+            }
+            Err(e) => return tool_error(e),
+        }
+    }
+    let structured = obj(vec![
+        ("ok", JsonValue::Bool(true)),
+        (
+            "columnar",
+            obj(vec![
+                ("schema", table.schema_json()),
+                ("queries", JsonValue::Arr(queries)),
+            ]),
+        ),
+    ]);
+    tool_result(structured, human, false)
+}
+
 /// `telemetry`: run with opt-in per-instruction counts (1.0.16,
 /// see `crate::run_with_telemetry`).
 fn telemetry_tool(args: &JsonValue) -> JsonValue {
@@ -1795,6 +1926,7 @@ fn call_tool(name: &str, args: &JsonValue) -> Result<JsonValue, (i64, String)> {
         "telemetry" => Ok(telemetry_tool(args)),
         "autotune" => Ok(autotune_tool(args)),
         "ownership" => Ok(ownership_tool(args)),
+        "columnar" => Ok(columnar_tool(args)),
         "fmt" => {
             let source = match args.get("source") {
                 Some(JsonValue::Str(s)) => s.clone(),
@@ -1819,7 +1951,7 @@ fn call_tool(name: &str, args: &JsonValue) -> Result<JsonValue, (i64, String)> {
         other => Err((
             -32602,
             format!(
-                "unknown tool {other:?} (available: check, run, inspect, fmt, decompile, new, benchmark, explain, repair, audit, diff, budget, certify, verify_cert, record, replay, difftest, telemetry, autotune)"
+                "unknown tool {other:?} (available: check, run, inspect, fmt, decompile, new, benchmark, explain, repair, audit, diff, budget, certify, verify_cert, record, replay, difftest, telemetry, autotune, ownership, columnar)"
             ),
         )),
     }

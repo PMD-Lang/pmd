@@ -1,12 +1,12 @@
-# Instalar Pmd 1.0.21 en Ubuntu
+# Instalar Pmd 1.0.22 en Ubuntu
 
 [en](INSTALL_UBUNTU.md) · [vi](INSTALL_UBUNTU.vi.md) · [zh](INSTALL_UBUNTU.zh.md) · [ja](INSTALL_UBUNTU.ja.md) · [ko](INSTALL_UBUNTU.ko.md) · [ru](INSTALL_UBUNTU.ru.md) · [de](INSTALL_UBUNTU.de.md) · [fr](INSTALL_UBUNTU.fr.md) · **es** · [pt](INSTALL_UBUNTU.pt.md) · [it](INSTALL_UBUNTU.it.md) · [nl](INSTALL_UBUNTU.nl.md)
 
-Pmd 1.0.21 se distribuye como un único binario `pmd`. Esta guía cubre cuatro formas de instalarlo en Ubuntu (y otras distribuciones basadas en Debian): el paquete `.deb`, un tarball de la versión, el script `install.sh` incluido y la compilación desde el código fuente con Cargo.
+Pmd 1.0.22 se distribuye como un único binario `pmd`. Esta guía cubre cuatro formas de instalarlo en Ubuntu (y otras distribuciones basadas en Debian): el paquete `.deb`, un tarball de la versión, el script `install.sh` incluido y la compilación desde el código fuente con Cargo.
 
-> **Nota:** Pmd **todavía no está en los repositorios apt oficiales de Ubuntu/Debian**, por lo que `apt install pmd` no funcionará. Descarga los paquetes siguientes desde la versión de GitHub: <https://github.com/PMD-Lang/pmd/releases/tag/v1.0.21>.
+> **Nota:** Pmd **todavía no está en los repositorios apt oficiales de Ubuntu/Debian**, por lo que `apt install pmd` no funcionará. Descarga los paquetes siguientes desde la versión de GitHub: <https://github.com/PMD-Lang/pmd/releases/tag/v1.0.22>.
 
-> **glibc y musl (1.0.21):** los tarballs normales son compilaciones musl estáticas sin dlopen, así que SQLite, FFI y TLS del intérprete fallan con "Dynamic loading not supported". Usa `pmd-1.0.21-linux-x86_64-glibc.tar.gz` o el `.deb` (compilación glibc, `Depends: libc6 (>= 2.34), libsqlite3-0`) para esas funciones. AArch64 por ahora solo musl, con la misma limitación. La salida AOT nativa no se ve afectada.
+> **glibc y musl (1.0.21):** los tarballs normales son compilaciones musl estáticas sin dlopen, así que SQLite, FFI y TLS del intérprete fallan con "Dynamic loading not supported". Usa `pmd-1.0.22-linux-x86_64-glibc.tar.gz` o el `.deb` (compilación glibc, `Depends: libc6 (>= 2.34), libsqlite3-0`) para esas funciones. AArch64 por ahora solo musl, con la misma limitación. La salida AOT nativa no se ve afectada.
 
 ## Requisitos
 
@@ -16,20 +16,20 @@ Pmd 1.0.21 se distribuye como un único binario `pmd`. Esta guía cubre cuatro f
 
 ## Opción 1 — Paquete .deb (x86_64, recomendado)
 
-Descarga `pmd_1.0.21_amd64.deb` desde la versión v1.0.21 e instálalo con apt para que las dependencias se resuelvan automáticamente:
+Descarga `pmd_1.0.22_amd64.deb` desde la versión v1.0.22 e instálalo con apt para que las dependencias se resuelvan automáticamente:
 
 ```bash
-sudo apt install ./pmd_1.0.21_amd64.deb
+sudo apt install ./pmd_1.0.22_amd64.deb
 ```
 
-(Equivalente: `sudo dpkg -i pmd_1.0.21_amd64.deb`.) El binario se instala como `/usr/bin/pmd`. El `.deb` por ahora solo se publica para amd64; en arm64 usa el tarball o `install.sh` siguientes.
+(Equivalente: `sudo dpkg -i pmd_1.0.22_amd64.deb`.) El binario se instala como `/usr/bin/pmd`. El `.deb` por ahora solo se publica para amd64; en arm64 usa el tarball o `install.sh` siguientes.
 
 ## Opción 2 — Tarball de la versión (x86_64 o AArch64)
 
-Descarga el tarball de tu arquitectura — `pmd-1.0.21-linux-x86_64.tar.gz` o `pmd-1.0.21-linux-aarch64.tar.gz` —, extráelo e instala el binario:
+Descarga el tarball de tu arquitectura — `pmd-1.0.22-linux-x86_64.tar.gz` o `pmd-1.0.22-linux-aarch64.tar.gz` —, extráelo e instala el binario:
 
 ```bash
-tar -xzf pmd-1.0.21-linux-x86_64.tar.gz   # o ...-aarch64.tar.gz
+tar -xzf pmd-1.0.22-linux-x86_64.tar.gz   # o ...-aarch64.tar.gz
 sudo install -m 755 pmd /usr/local/bin/pmd
 ```
 
@@ -44,7 +44,7 @@ install -m 755 pmd ~/.local/bin/pmd
 
 La versión incluye un script `install.sh`. Por defecto instala en `$HOME/.local` (binario en `$HOME/.local/bin/pmd`); pasa un prefijo para cambiarlo, p. ej. `./install.sh /usr/local`.
 
-Descargar e instalar la versión fijada (1.0.21) desde GitHub Releases:
+Descargar e instalar la versión fijada (1.0.22) desde GitHub Releases:
 
 ```bash
 PMD_DOWNLOAD=1 ./install.sh
@@ -53,7 +53,7 @@ PMD_DOWNLOAD=1 ./install.sh
 O instalar desde un tarball ya descargado:
 
 ```bash
-PMD_TARBALL=./pmd-1.0.21-linux-x86_64.tar.gz ./install.sh
+PMD_TARBALL=./pmd-1.0.22-linux-x86_64.tar.gz ./install.sh
 ```
 
 Define `PMD_VERSION` para fijar otra versión. El script detecta x86_64 y AArch64 automáticamente y avisa si el directorio de instalación no está en tu `PATH`.
@@ -73,7 +73,7 @@ Compilar solo requiere Cargo: Pmd no tiene dependencias de crates externos. En u
 
 ```bash
 pmd --version
-# pmd 1.0.21
+# pmd 1.0.22
 ```
 
 Opcionalmente, prueba rápidamente el servidor web integrado (sirve el directorio actual junto con `/health` y `/metrics`):
