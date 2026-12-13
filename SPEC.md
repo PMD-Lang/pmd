@@ -99,8 +99,12 @@ host process's permissions.
 ### Arenas
 
 Arenas hold generated f64 columns for dataflow examples and tests:
-`zeros`, `seq` (value = index), `seq_mod p` (value = index mod p),
-`const p`. At most 16,777,216 elements per arena.
+`zeros`, `seq` (value = index), `seq_mod p` (value = index mod p,
+`p` must be positive), `const p`. The generator parameter is
+stored as i32; the assembler rejects a missing, non-numeric, or
+out-of-i32-range parameter, and the verifier rejects
+`seq_mod p` with `p <= 0` and unknown generator kinds in
+`.pd` files. At most 16,777,216 elements per arena.
 
 ## 3. Functions and segments
 
@@ -121,7 +125,11 @@ the header declares `max_call_depth` (1..=256, default 64) and
 checks the declared limits are in range; exceeding either at run time is
 a deterministic error, never a crash or hang. The interpreter runs on a
 dedicated large-stack thread so the depth limit, not the host stack, is
-what stops deep recursion.
+what stops deep recursion. Native binaries reserve a frame
+stack sized from the declared depth and the largest segment
+frame (see §9), so the same bound holds natively: deep
+recursion with many locals is a deterministic limit error
+past the declared depth, never a stack-overflow crash.
 
 Calls build an argument list with `arg` (first argument) and `arg_push`
 (subsequent arguments); the assembler emits these automatically for
@@ -191,7 +199,12 @@ Calls build an argument list with `arg` (first argument) and `arg_push`
   position. `json_get` on a missing key returns null; `json_push` /
   `json_set` treat null as an empty array / object. `json_as_*`
   conversions error on type mismatch (`json_as_i64` also requires an
-  integral, in-range number).
+  integral, in-range number). The sign of zero is preserved:
+  parsing `-0` yields negative zero and stringifying it emits
+  `-0`, in the interpreter and the native runtime. JSON numbers
+  are f64: `json_from_i64` is exact only for `|v| <= 2^53`;
+  beyond that the value rounds to the nearest f64 (documented
+  semantics, not an error — use strings for exact big integers).
 - **Time**: `time_now_ms` returns Unix epoch milliseconds; needs the
   `clock` capability.
 - **Random**: a SplitMix64 PRNG (not cryptographic). `random_seed`
@@ -385,6 +398,20 @@ would fail at runtime would be worse than a clear error. The
 GitHub Actions matrix (`.github/workflows/ci.yml`) executes these
 backends natively on `windows-2025` and `macos-15` runners, plus
 Linux x86_64 and Linux ARM64 legs.
+
+**Frame stack.** Segment frames live on a stack the native
+entry reserves for the program: main frame plus
+`max_call_depth` times the largest function frame (plus
+per-call and runtime/libc headroom), aligned to 64 KiB.
+Linux x86_64/AArch64 `mmap` it and switch the stack
+pointer before calling main; macOS ARM64 does the same
+around the dyld entry and restores the original stack
+before returning; Windows PE reserves the computed size
+in the image header. A reservation over 64 GiB is a
+deterministic compile error (reduce locals or the
+declared `limit call_depth`); an allocation failure at
+startup is a deterministic runtime error. Per-call code
+is unchanged; startup pays one extra `mmap`.
 
 ### Full coverage (116 of 116 opcodes, both Linux targets)
 
@@ -718,7 +745,12 @@ information as `(source line N)` plus a `; hint: ...` suffix.
 - `check` — assemble + verify; frame count, capabilities, function
   signatures.
 - `run` — verify and execute in the interpreter; the printed lines
-  and duration. Capabilities declared in the source gate
+  and duration. On a runtime error the lines printed before
+  the error are returned with the error (`isError: true`),
+  matching CLI stdout, telemetry, and record; analysis tools
+  (`repair`/`audit`/`diff`/`budget`/`replay`/`verify_cert`)
+  instead report `ok: false` with `isError: false`, because
+  the report itself is the result. Capabilities declared in the source gate
   file/time/random effects exactly as with `pmd run`.
 - `inspect` — counts, call limits, capabilities, function table.
 - `fmt` — format `source` (§13); formatted text + whether it changed.
@@ -1079,7 +1111,12 @@ applied patch and on the final source; every capability decision
 is recorded in the report's `auditTrail` (JSON) / audit lines
 (human), with `policyViolations` listed separately. Declaring a
 capability is not the host granting it: `audit` remains the CI
-gate for the final program. MCP `repair` takes the same policy as
+gate for the final program. Declared capabilities are read
+from the assembled program (the same source `audit` uses),
+so every `cap` spelling the assembler accepts — any
+whitespace, commas optional — is subject to the policy;
+for source that does not assemble yet, a fail-closed token
+scan applies. MCP `repair` takes the same policy as
 `allowCapabilityEscalation` / `allow` / `deny`.
 
 **Type-aware, verified patches.** Every patch is checked
@@ -1106,6 +1143,16 @@ and verified:
   applied, and no value is ever invented.
 - `add_capability` / `fix_capability_name` — only under the
   capability policy above.
+
+A conversion that changes the semantic domain is never
+safe, even when it verifies: converting an i64/f64 to `str`
+for a file path (`file_read_str`/`file_write_str`/
+`file_append_str`/`file_exists`) or SQL text
+(`sqlite_open`/`sqlite_exec`/`sqlite_query`) is suggested,
+not applied, because digits becoming a filename or query
+is a logic decision. Typo patches replace the
+opcode/operand token, never an identically spelled
+left-hand side.
 
 Everything else is a suggestion patch for the calling agent:
 `swap_lane_opcode`, `insert_conversion`, `clamp_limit`, or
@@ -1343,7 +1390,7 @@ source), the differential testing engine, bounds evidence, and
 telemetry (§19), schedule hints with automatic hardware tuning
 (§20), versioned memory ownership (§21), and expanded SIMD
 operator fusion (§22; MCP server at 22
-tools). Toolchain version 1.0.25; no external crates (git dependencies use the system git CLI;
+tools). Toolchain version 1.0.26; no external crates (git dependencies use the system git CLI;
 the embedded runtime blobs are built from `runtime/pmd_rt.rs` with
 rustc and committed; building Pmd itself needs only cargo).
 
@@ -1820,7 +1867,7 @@ codes from FFI `write(2, ...)`/`exit(code)`, stdin from
 cap); JSON input is capped at about 16 MiB. See
 `docs/LIMITATIONS.md`.
 
-## 28. Repair hardening and static SQLite (1.0.25)
+## 28. Repair hardening and static SQLite (shipped in 1.0.25)
 
 No opcode is added (116) and binary format 1.2 is unchanged.
 Repair-loop hardening measured on a 48-program broken-code corpus (oracle-judged, 54/54 with MCP parity); SQLite linked statically (vendored public-domain amalgamation 3.55.0) so cap db works in musl builds; AArch64 glibc asset; kv_store and repair_lab example apps; version-consistency audit gate; 285 tests, MCP 22 tools, 116 opcodes. Repair auto-apply rules and measured limits are in
@@ -1831,3 +1878,23 @@ Release binaries link the vendored SQLite amalgamation
 system library. FFI and TLS remain dynamic-loading features
 and fail in musl static builds with "Dynamic loading not
 supported".
+
+## 29. Correctness fixes (1.0.26)
+
+No opcode is added (116), binary format 1.2 is unchanged,
+MCP stays at 22 tools, and the test suite is 293 tests.
+Repair capability policy reads declared capabilities from
+the assembled program, so `cap` whitespace/comma variants
+cannot bypass a deny list (§16). Native binaries reserve a
+frame stack sized from the declared call depth and largest
+frame, so deep recursion with many locals cannot segfault
+(§9); an over-64-GiB reservation or allocation failure is a
+deterministic error. MCP `run` keeps partial stdout on
+runtime errors (§11). JSON `-0` keeps its sign and
+`json_from_i64` exactness is bounded by f64 (`|v| <= 2^53`,
+§5). Arena `seq_mod` requires a positive i32 modulus (§2).
+Lane conversions into a path/SQL string are suggested,
+never auto-applied, and typo repair targets the
+opcode/operand token (§16). The version audit inspects
+packaged release assets (names, packaged binary version,
+`install.sh` pin, docs, licenses, 644/755 permissions).

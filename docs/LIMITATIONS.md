@@ -1,7 +1,7 @@
-# Pmd — known limitations and honest scope (1.0.25)
+# Pmd — known limitations and honest scope (1.0.26)
 
 This page states what Pmd does **not** do, or has not proven, as of
-1.0.25. It exists so nobody has to infer guarantees from marketing
+1.0.26. It exists so nobody has to infer guarantees from marketing
 copy. Items are keyed to the technical review IDs
 (PMD-001..013) where applicable. The normative specification is
 `SPEC.md`; measured performance is in `benchmarks/RESULTS.md`.
@@ -50,7 +50,7 @@ effect still has to be measured.
 
 ## System library compatibility (PMD-001/009)
 
-Release binaries link SQLite **statically** (1.0.25: vendored
+Release binaries link SQLite **statically** (vendored
 public-domain amalgamation 3.55.0, `PMD_STATIC_SQLITE=1` at
 packaging time), so `cap db` works in every Linux flavour
 including musl static builds that cannot dlopen. Builds from
@@ -219,7 +219,7 @@ CPU/RAM/I/O quotas beyond call depth/budget and loop bounds.
 Run untrusted Pmd the way you would run untrusted native code:
 in an OS-level sandbox you control.
 
-## Compiler techniques: shipped scope and remaining work (1.0.25)
+## Compiler techniques: shipped scope and remaining work (1.0.26)
 
 Shipped in 1.0.16: differential testing engine, static bounds
 evidence, per-instruction telemetry. Shipped in 1.0.17: hardware
@@ -239,9 +239,17 @@ site detection) and complete example applications.
 Shipped in 1.0.25: repair-loop hardening measured on an
 oracle-judged broken-code corpus (docs/REPAIR.md),
 statically linked SQLite in release binaries, AArch64 glibc
-asset, kv_store/repair_lab apps, version-audit gate. Repair
-still does not fix business logic or dynamic runtime
-errors, and FFI/TLS still need dlopen (glibc build).
+asset, kv_store/repair_lab apps, version-audit gate.
+Shipped in 1.0.26: correctness fixes — repair policy from
+the assembled program, native frame stack sized from
+declared call depth, MCP run partial stdout, JSON -0
+sign, arena seq_mod validation, suggest-only
+number-to-path/SQL conversions, packaged-asset audit.
+Repair still does not fix business logic or dynamic
+runtime errors, and FFI/TLS still need dlopen (glibc
+build). Native frame-stack reservations over 64 GiB are
+a deterministic compile error; JSON numbers are f64, so
+`json_from_i64` rounds beyond `|v| <= 2^53`.
 Honest scope of fusion: native x86_64 only — fused chains of up to
 three binops with an optional cmp/select_zero filter ending in
 reduce_sum or a vector result, bare filter-reduce, map-reduce, and

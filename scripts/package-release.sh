@@ -18,7 +18,7 @@
 # suitable glibc and for native AOT output (compiled programs do
 # not depend on the toolchain's libc).
 #
-# SQLite (1.0.25): every release binary links the vendored
+# SQLite: every release binary links the vendored
 # public-domain amalgamation statically (PMD_STATIC_SQLITE=1), so
 # `cap db` works in all flavours including musl. Cross C compiler
 # selection: $PMD_SQLITE_CC_<TARGET> wins; then a target gcc
@@ -40,9 +40,18 @@ stage() {
     rm -rf "$dir"
     mkdir -p "$dir"
     cp "$bin" "$dir/pmd"
-    chmod 755 "$dir/pmd"
-    cp README.md SPEC.md CHANGELOG.md LICENSE-MIT NOTICE install.sh llms.txt llms-full.txt AGENTS.md "$dir/"
+    cp README.md SPEC.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE NOTICE install.sh llms.txt llms-full.txt AGENTS.md "$dir/"
     cp -r examples "$dir/examples"
+    # Normalize permissions (1.0.26): the source tree may carry
+    # group-only modes (0660/0770) that make docs/examples
+    # unreadable for other users once the tarball is extracted
+    # as root. Directories 755, files 644, executables 755.
+    find "$dir" -type d -exec chmod 755 {} +
+    find "$dir" -type f -exec chmod 644 {} +
+    chmod 755 "$dir/pmd" "$dir/install.sh"
+    if [ -f "$dir/examples/lambda/bootstrap" ]; then
+        chmod 755 "$dir/examples/lambda/bootstrap"
+    fi
     tar --owner=0 --group=0 --numeric-owner -czf "$DIST/$name.tar.gz" -C "$DIST" "$name"
     rm -rf "$dir"
     echo "built $DIST/$name.tar.gz"
@@ -124,7 +133,7 @@ else
     echo "note: no aarch64 glibc cross toolchain; skipping aarch64-glibc" >&2
     echo "tarball (CI builds it natively on the ARM64 runner). The" >&2
     echo "aarch64 musl build still has the FFI/TLS dlopen limitation" >&2
-    echo "documented in INSTALL_UBUNTU.md; SQLite is static since 1.0.25." >&2
+    echo "documented in INSTALL_UBUNTU.md; SQLite is linked statically." >&2
 fi
 
 # --- .deb amd64 (glibc binary: dlopen works) ---
@@ -135,8 +144,15 @@ if command -v dpkg-deb >/dev/null 2>&1; then
         "$DEBROOT/usr/share/doc/pmd" "$DEBROOT/usr/share/pmd/examples"
     cp "$X86_GLIBC_BIN" "$DEBROOT/usr/bin/pmd"
     chmod 755 "$DEBROOT/usr/bin/pmd"
-    cp README.md SPEC.md CHANGELOG.md LICENSE-MIT NOTICE llms.txt llms-full.txt AGENTS.md "$DEBROOT/usr/share/doc/pmd/"
+    cp README.md SPEC.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE NOTICE llms.txt llms-full.txt AGENTS.md "$DEBROOT/usr/share/doc/pmd/"
     cp -r examples/. "$DEBROOT/usr/share/pmd/examples/"
+    # Normalize permissions as in the tarballs (1.0.26).
+    find "$DEBROOT/usr" -type d -exec chmod 755 {} +
+    find "$DEBROOT/usr" -type f -exec chmod 644 {} +
+    chmod 755 "$DEBROOT/usr/bin/pmd"
+    if [ -f "$DEBROOT/usr/share/pmd/examples/lambda/bootstrap" ]; then
+        chmod 755 "$DEBROOT/usr/share/pmd/examples/lambda/bootstrap"
+    fi
     cat > "$DEBROOT/DEBIAN/control" <<CONTROL
 Package: pmd
 Version: $VERSION
@@ -157,7 +173,9 @@ CONTROL
     chmod 755 "$DEBROOT" "$DEBROOT/DEBIAN" "$DEBROOT/usr" "$DEBROOT/usr/bin" \
         "$DEBROOT/usr/share" "$DEBROOT/usr/share/doc" "$DEBROOT/usr/share/doc/pmd" \
         "$DEBROOT/usr/share/pmd" "$DEBROOT/usr/share/pmd/examples"
-    dpkg-deb --build --root-owner-group "$DEBROOT" \
+    # gzip member compression so scripts/audit-versions.py can
+    # inspect the packaged contents with the Python stdlib.
+    dpkg-deb --build -Zgzip --root-owner-group "$DEBROOT" \
         "$DIST/pmd_${VERSION}_amd64.deb" >/dev/null
     rm -rf "$DEBROOT"
     echo "built $DIST/pmd_${VERSION}_amd64.deb"

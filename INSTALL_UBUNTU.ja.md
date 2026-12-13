@@ -16,20 +16,20 @@ Pmd 1.0.25 は単一の `pmd` バイナリとして配布されます。この�
 
 ## 方法 1 — .deb パッケージ（x86_64、推奨）
 
-v1.0.25 リリースから `pmd_1.0.25_amd64.deb` をダウンロードし、依存関係が自動解決されるよう apt でインストールします：
+v1.0.26 リリースから `pmd_1.0.26_amd64.deb` をダウンロードし、依存関係が自動解決されるよう apt でインストールします：
 
 ```bash
-sudo apt install ./pmd_1.0.25_amd64.deb
+sudo apt install ./pmd_1.0.26_amd64.deb
 ```
 
-（同等：`sudo dpkg -i pmd_1.0.25_amd64.deb`。）バイナリは `/usr/bin/pmd` にインストールされます。`.deb` は現在 amd64 のみ公開されています。arm64 では以下の tarball か `install.sh` を使ってください。
+（同等：`sudo dpkg -i pmd_1.0.26_amd64.deb`。）バイナリは `/usr/bin/pmd` にインストールされます。`.deb` は現在 amd64 のみ公開されています。arm64 では以下の tarball か `install.sh` を使ってください。
 
 ## 方法 2 — リリース tarball（x86_64 または AArch64）
 
-アーキテクチャに合った tarball（`pmd-1.0.25-linux-x86_64.tar.gz` または `pmd-1.0.25-linux-aarch64.tar.gz`）をダウンロードし、展開してバイナリをインストールします：
+アーキテクチャに合った tarball（`pmd-1.0.26-linux-x86_64.tar.gz` または `pmd-1.0.26-linux-aarch64.tar.gz`）をダウンロードし、展開してバイナリをインストールします：
 
 ```bash
-tar -xzf pmd-1.0.25-linux-x86_64.tar.gz   # または ...-aarch64.tar.gz
+tar -xzf pmd-1.0.26-linux-x86_64.tar.gz   # または ...-aarch64.tar.gz
 sudo install -m 755 pmd /usr/local/bin/pmd
 ```
 
@@ -44,7 +44,7 @@ install -m 755 pmd ~/.local/bin/pmd
 
 リリースには `install.sh` スクリプトが同梱されています。デフォルトでは `$HOME/.local` にインストールされます（バイナリは `$HOME/.local/bin/pmd`）。プレフィックスを渡すと変更できます（例：`./install.sh /usr/local`）。
 
-GitHub Releases から固定リリース（1.0.25）をダウンロードしてインストール：
+GitHub Releases から固定リリース（1.0.26）をダウンロードしてインストール：
 
 ```bash
 PMD_DOWNLOAD=1 ./install.sh
@@ -53,7 +53,7 @@ PMD_DOWNLOAD=1 ./install.sh
 ダウンロード済みの tarball からインストール：
 
 ```bash
-PMD_TARBALL=./pmd-1.0.25-linux-x86_64.tar.gz ./install.sh
+PMD_TARBALL=./pmd-1.0.26-linux-x86_64.tar.gz ./install.sh
 ```
 
 `PMD_VERSION` を設定すると別のバージョンに固定できます。スクリプトは x86_64 と AArch64 を自動判定し、インストール先が `PATH` にない場合は警告します。

@@ -1,6 +1,6 @@
 # Pmd
 
-> Pmd (`.pd`) 1.0.25 is a general-purpose programming language designed
+> Pmd (`.pd`) 1.0.26 is a general-purpose programming language designed
 > for AI agents to write software in. Programs are fixed 16-byte
 > (128-bit) binary instruction frames in SSA form — 116 opcodes, typed
 > lanes, declared capabilities, bounded recursion — verified in a
@@ -14,7 +14,7 @@
 - Source: https://github.com/PMD-Lang/pmd
 - Contact: thuong@pmdlang.com
 - License: MIT OR Apache-2.0
-- Current release: Pmd 1.0.25
+- Current release: Pmd 1.0.26
 
 ## Performance (1.0.6 benchmarks)
 
@@ -154,7 +154,7 @@ Pmd `/api/hello` 4964 req/s vs Go `net/http` 4893 (`/health`
   config-file parameters, FFI env/stderr/exit workarounds,
   `/dev/stdin` on Linux (see docs/LIMITATIONS.md). MCP still
   22 tools, 279 tests.
-  The 1.0.25 addition: Repair-loop hardening measured on a 48-program broken-code corpus (oracle-judged, 54/54 with MCP parity); SQLite linked statically (vendored public-domain amalgamation 3.55.0) so cap db works in musl builds; AArch64 glibc asset; kv_store and repair_lab example apps; version-consistency audit gate; 285 tests, MCP 22 tools, 116 opcodes.
+  - 1.0.25: Repair-loop hardening measured on a 48-program broken-code corpus (oracle-judged, 54/54 with MCP parity); SQLite linked statically (vendored public-domain amalgamation 3.55.0) so cap db works in musl builds; AArch64 glibc asset; kv_store and repair_lab example apps; version-consistency audit gate; 293 tests, MCP 22 tools, 116 opcodes.
   Resources: `pmd://spec`, `pmd://opcodes`, `pmd://llms`,
   `pmd://llms-full`, `pmd://agents`, `pmd://examples/*`.
   Prompts: `write-program`, `review-program`, `explain-program`,

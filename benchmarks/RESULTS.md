@@ -794,3 +794,34 @@ binary grows about 1.4 MB from the SQLite amalgamation and
 runs `examples/sqlite.pds` plus the kv_store acceptance suite;
 FFI still fails there with the documented dlopen limitation.
 Difftest 10,000/10,000 + 200 native; 285 tests.
+
+## 1.0.26 Correctness fixes (2026-12-13)
+
+Repair capability policy from the assembled program, native
+frame stack sized from declared call depth, MCP run partial
+stdout, JSON -0 sign, arena seq_mod validation, suggest-only
+number-to-path/SQL conversions, packaged-asset audit;
+293 tests, MCP 22 tools, 116 opcodes. Focused regression gate
+vs the 1.0.25 glibc release binary (same machine, interleaved
+best/median of 25, outputs asserted identical; new binary
+built with PMD_STATIC_SQLITE=1 like the release assets):
+
+| Workload | Interp 1.0.25 | Interp 1.0.26 | Native 1.0.25 | Native 1.0.26 |
+|---|---:|---:|---:|---:|
+| fib(27) recursion | 199.0 (205.5) | 199.7 (205.3) | 2.9 (3.1) | 2.7 (2.9) |
+| strings slice/concat/len/index x200k | 37.9 (39.0) | 37.5 (38.6) | 6.1 (8.1) | 6.1 (7.6) |
+| json parse/get/stringify x200k | 200.8 (205.7) | 204.9 (209.8) | 75.6 (82.2) | 77.0 (80.6) |
+| vector arena 1M f64, 10 passes | 81.3 (85.4) | 79.4 (83.3) | 7.2 (7.4) | 6.8 (7.2) |
+| arrays create/set/get x200k (size 16) | 47.9 (50.0) | 47.6 (49.0) | 1.9 (2.1) | 1.8 (1.9) |
+| arrays scan get x100k (size 100k) | 10.4 (10.8) | 10.5 (10.9) | 0.7 (0.9) | 0.7 (0.8) |
+| startup (print hello) | 1.9 (2.1) | 1.9 (2.1) | 0.3 (0.5) | 0.3 (0.4) |
+
+JSON interpreter measured about 2% slower in this gate
+(best and median); the baseline itself varied 198-208 ms
+across sessions on this shared host, and every other
+workload was equal or faster, so this is within shared-host
+noise rather than a measured regression. Cold-marking the
+new repair/MCP helpers recovered most of an earlier ~5%
+JSON code-layout shift. Native startup includes the extra
+frame-stack mmap and did not regress. Difftest seed
+20261213: 10,000/10,000 + 200 native, 751 ms; 293 tests.

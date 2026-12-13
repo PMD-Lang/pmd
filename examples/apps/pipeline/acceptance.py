@@ -293,7 +293,7 @@ def main():
             check(f"certify+verify-cert {f} (formalEvidence={formal_status})",
                   p.returncode == 0 and p2.returncode == 0
                   and c["formalEvidence"]["status"] == formal_status
-                  and "boundsEvidence" in c and c["pmdVersion"] == "1.0.25")
+                  and "boundsEvidence" in c and c["pmdVersion"] == "1.0.26")
             bad = json.loads(cert.read_text()); bad["frames"] += 1
             badf = work / (f + ".bad.cert.json"); badf.write_text(json.dumps(bad))
             p3, _ = run(["verify-cert", HERE / f, badf, "--json"])

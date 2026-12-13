@@ -27,12 +27,14 @@ Failures (stale or unlabelled old-version claims):
   - any other old token in prose/docs/search indexes/llms files
 
 Usage:
-  scripts/audit-versions.py [repo ...] [--github] [--classify]
+  scripts/audit-versions.py [repo ...] [--github] [--classify] [--dist]
+  Packaged assets in <repo>/dist are always inspected when present;
+  --dist additionally fails when no assets exist.
   --github also checks public GitHub API descriptions + Latest tag.
   --classify prints per-category counts of allowed old tokens.
 Exit 1 on any violation.
 """
-import collections, json, os, re, sys, urllib.request
+import collections, io, json, os, re, sys, tarfile, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEXT_EXT = {".md", ".html", ".txt", ".json", ".toml", ".cff", ".yml",
@@ -97,7 +99,7 @@ HISTORY_LINE = [
     r"^\s*-\s+\*\*{tok}\*\*", r"^\s*-\s+{tok}\s*[:—-]",
     r"^##\s*\[{tok}\]", r"^\s*-\s+{tok}\s*/",
     r"<strong>Pmd {tok} ", r"\*\*Pmd {tok} —", r"^Pmd {tok} —",
-    r"Shipped in {tok}:", r'changelog:[^"]*1\.0\.25;[^"]*{tok}',
+    r"Shipped in {tok}:", r'changelog:[^"]*1\.0\.\d+;[^"]*{tok}',
 ]
 
 
@@ -148,7 +150,9 @@ def classify(path, text, pos, token, canon, heads):
     # page, whose meta is a history list that must lead with canon.
     for meta in re.finditer(r'<meta[^>]+content="([^"]*)"', text):
         if meta.start(1) <= pos < meta.end(1):
-            first_old = re.search(r"1\.0\.(?!25\b)\d+", meta.group(1))
+            first_old = re.search(
+                r"1\.0\.(?!" + re.escape(canon.split(".")[-1]) + r"\b)\d+",
+                meta.group(1))
             if is_changelog and 0 <= meta.group(1).find(canon) and \
                     first_old and meta.group(1).find(canon) < first_old.start():
                 return "changelog-meta"
@@ -231,6 +235,159 @@ def scan(repo, canon):
     return violations, counts
 
 
+def _asset_text_violations(asset, name, text, canon):
+    """Old-version tokens in one packaged text file, classified
+    exactly like the source tree (labelled history allowed)."""
+    out = []
+    heads = headings(text)
+    for m in TOKEN.finditer(text):
+        token = m.group(0)
+        if token == canon:
+            continue
+        if classify(name, text, m.start(), token, canon, heads):
+            continue
+        line_no = text.count("\n", 0, m.start()) + 1
+        out.append(
+            f"{asset}:{name}:{line_no}: old version {token} outside "
+            f"labelled history in packaged asset (canonical {canon})")
+    return out
+
+
+def _check_asset_members(asset, members, canon, required):
+    """members: list of (name, mode, is_dir, read_bytes_or_None)."""
+    violations = []
+    names = {name.lstrip("./") for name, _, _, _ in members}
+    for req in required:
+        if req not in names:
+            violations.append(f"{asset}: missing required file {req}")
+    for name, mode, is_dir, read in members:
+        clean = name.lstrip("./")
+        if is_dir:
+            if mode & 0o005 != 0o005:
+                violations.append(
+                    f"{asset}:{clean}: directory mode {mode:o} is not "
+                    f"world-readable/executable (expected 755)")
+            continue
+        if mode & 0o004 == 0:
+            violations.append(
+                f"{asset}:{clean}: file mode {mode:o} is not "
+                f"world-readable (expected 644 or 755)")
+        base = os.path.basename(clean)
+        if base in ("pmd", "install.sh", "bootstrap") and mode & 0o001 == 0:
+            violations.append(
+                f"{asset}:{clean}: executable mode {mode:o} lacks "
+                f"world-execute (expected 755)")
+        if read is None:
+            continue
+        data = read()
+        if base == "pmd":
+            if canon.encode() not in data:
+                violations.append(
+                    f"{asset}:{clean}: packaged binary does not contain "
+                    f"canonical version {canon} (stale dist?)")
+            continue
+        if os.path.splitext(clean)[1] in TEXT_EXT or base == "install.sh":
+            try:
+                text = data.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            if base == "install.sh" and \
+                    f"PMD_VERSION:-{canon}" not in text:
+                violations.append(
+                    f"{asset}:{clean}: install.sh default version is "
+                    f"not {canon}")
+            violations += _asset_text_violations(asset, clean, text, canon)
+    return violations
+
+
+def scan_dist(repo, canon, required=False):
+    """Gate the packaged release assets in <repo>/dist (1.0.26):
+    a stale dist/ older than HEAD, an install.sh pinning an old
+    version, docs contradicting the release, group-only file
+    permissions, or a missing LICENSE-APACHE all fail here, not
+    after publishing. No dist/ is fine for a source checkout
+    unless --dist was passed."""
+    dist = os.path.join(repo, "dist")
+    violations = []
+    assets = []
+    if os.path.isdir(dist):
+        assets = sorted(
+            os.path.join(dist, n) for n in os.listdir(dist)
+            if n.endswith(".tar.gz") or n.endswith(".deb"))
+    if not assets:
+        if required:
+            violations.append(f"{dist}: no release assets found (--dist)")
+        return violations
+    for asset in assets:
+        base = os.path.basename(asset)
+        if canon not in base:
+            violations.append(
+                f"{asset}: asset name does not contain canonical "
+                f"version {canon} (stale dist?)")
+        if asset.endswith(".tar.gz"):
+            with tarfile.open(asset, "r:gz") as tar:
+                members = []
+                for m in tar.getmembers():
+                    read = None
+                    if m.isfile():
+                        read = (lambda m=m: tar.extractfile(m).read())
+                    members.append((m.name, m.mode, m.isdir(), read))
+                # read() must run while the tar is open
+                members = [(n, mode, d, (r() if r else None))
+                           for n, mode, d, r in members]
+            root = base[: -len(".tar.gz")]
+            required_files = [
+                f"{root}/{f}" for f in (
+                    "pmd", "README.md", "SPEC.md", "CHANGELOG.md",
+                    "LICENSE-MIT", "LICENSE-APACHE", "NOTICE",
+                    "install.sh", "llms.txt", "llms-full.txt",
+                    "AGENTS.md")]
+            violations += _check_asset_members(
+                asset, [(n, mode, d, (lambda data=data: data) if data is not None else None)
+                        for n, mode, d, data in members],
+                canon, required_files)
+        else:  # .deb: ar archive with a gzip data member
+            with open(asset, "rb") as f:
+                blob = f.read()
+            if not blob.startswith(b"!<arch>\n"):
+                violations.append(f"{asset}: not an ar archive")
+                continue
+            pos, data_tar = 8, None
+            while pos + 60 <= len(blob):
+                header = blob[pos:pos + 60]
+                name = header[0:16].decode("ascii", "replace").strip()
+                size = int(header[48:58].decode("ascii").strip())
+                body = blob[pos + 60:pos + 60 + size]
+                if name.startswith("data.tar"):
+                    data_tar = body
+                pos += 60 + size + (size % 2)
+            if data_tar is None:
+                violations.append(f"{asset}: no data.tar member")
+                continue
+            try:
+                tar = tarfile.open(fileobj=io.BytesIO(data_tar), mode="r:*")
+            except Exception as e:
+                violations.append(
+                    f"{asset}: cannot read data member ({e}); package "
+                    f"with dpkg-deb -Zgzip so this gate can inspect it")
+                continue
+            with tar:
+                members = []
+                for m in tar.getmembers():
+                    data = tar.extractfile(m).read() if m.isfile() else None
+                    members.append((m.name, m.mode, m.isdir(), data))
+            required_files = ["usr/bin/pmd"] + [
+                f"usr/share/doc/pmd/{f}" for f in (
+                    "README.md", "SPEC.md", "CHANGELOG.md",
+                    "LICENSE-MIT", "LICENSE-APACHE", "NOTICE",
+                    "llms.txt", "llms-full.txt", "AGENTS.md")]
+            violations += _check_asset_members(
+                asset, [(n, mode, d, (lambda data=data: data) if data is not None else None)
+                        for n, mode, d, data in members],
+                canon, required_files)
+    return violations
+
+
 def github_check(canon):
     problems = []
     def get(url):
@@ -263,6 +420,8 @@ def main(argv):
         v, c = scan(os.path.abspath(repo), canon)
         violations += v
         counts += c
+        violations += scan_dist(os.path.abspath(repo), canon,
+                                required="--dist" in argv)
     if "--github" in argv:
         violations += github_check(canon)
     if "--classify" in argv:

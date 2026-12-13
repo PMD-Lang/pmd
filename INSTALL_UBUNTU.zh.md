@@ -16,20 +16,20 @@ Pmd 1.0.25 以单个 `pmd` 二进制文件形式分发。本指南介绍在 Ubun
 
 ## 方式 1 — .deb 软件包（x86_64，推荐）
 
-从 v1.0.25 发布页下载 `pmd_1.0.25_amd64.deb`，然后用 apt 安装以自动解决依赖：
+从 v1.0.26 发布页下载 `pmd_1.0.26_amd64.deb`，然后用 apt 安装以自动解决依赖：
 
 ```bash
-sudo apt install ./pmd_1.0.25_amd64.deb
+sudo apt install ./pmd_1.0.26_amd64.deb
 ```
 
-（等效命令：`sudo dpkg -i pmd_1.0.25_amd64.deb`。）二进制文件将安装到 `/usr/bin/pmd`。`.deb` 目前仅提供 amd64 版；arm64 请使用下面的 tarball 或 `install.sh`。
+（等效命令：`sudo dpkg -i pmd_1.0.26_amd64.deb`。）二进制文件将安装到 `/usr/bin/pmd`。`.deb` 目前仅提供 amd64 版；arm64 请使用下面的 tarball 或 `install.sh`。
 
 ## 方式 2 — 发布版 tarball（x86_64 或 AArch64）
 
-下载与你的架构匹配的 tarball——`pmd-1.0.25-linux-x86_64.tar.gz` 或 `pmd-1.0.25-linux-aarch64.tar.gz`——然后解压并安装二进制文件：
+下载与你的架构匹配的 tarball——`pmd-1.0.26-linux-x86_64.tar.gz` 或 `pmd-1.0.26-linux-aarch64.tar.gz`——然后解压并安装二进制文件：
 
 ```bash
-tar -xzf pmd-1.0.25-linux-x86_64.tar.gz   # 或 ...-aarch64.tar.gz
+tar -xzf pmd-1.0.26-linux-x86_64.tar.gz   # 或 ...-aarch64.tar.gz
 sudo install -m 755 pmd /usr/local/bin/pmd
 ```
 
@@ -44,7 +44,7 @@ install -m 755 pmd ~/.local/bin/pmd
 
 发布版附带 `install.sh` 脚本。默认安装到 `$HOME/.local`（二进制文件位于 `$HOME/.local/bin/pmd`）；传入前缀可更改位置，例如 `./install.sh /usr/local`。
 
-从 GitHub Releases 下载并安装固定的发布版（1.0.25）：
+从 GitHub Releases 下载并安装固定的发布版（1.0.26）：
 
 ```bash
 PMD_DOWNLOAD=1 ./install.sh
@@ -53,7 +53,7 @@ PMD_DOWNLOAD=1 ./install.sh
 或从已下载的 tarball 安装：
 
 ```bash
-PMD_TARBALL=./pmd-1.0.25-linux-x86_64.tar.gz ./install.sh
+PMD_TARBALL=./pmd-1.0.26-linux-x86_64.tar.gz ./install.sh
 ```
 
 设置 `PMD_VERSION` 可固定其他版本。脚本会自动检测 x86_64 与 AArch64，并在安装目录不在 `PATH` 中时给出警告。

@@ -16,20 +16,20 @@ O Pmd 1.0.25 é distribuído como um único binário `pmd`. Este guia cobre quat
 
 ## Opção 1 — Pacote .deb (x86_64, recomendado)
 
-Transfira `pmd_1.0.25_amd64.deb` da versão v1.0.25 e instale-o com o apt para resolver as dependências automaticamente:
+Transfira `pmd_1.0.26_amd64.deb` da versão v1.0.26 e instale-o com o apt para resolver as dependências automaticamente:
 
 ```bash
-sudo apt install ./pmd_1.0.25_amd64.deb
+sudo apt install ./pmd_1.0.26_amd64.deb
 ```
 
-(Equivalente: `sudo dpkg -i pmd_1.0.25_amd64.deb`.) O binário é instalado como `/usr/bin/pmd`. O `.deb` é atualmente publicado apenas para amd64; em arm64 use o tarball ou o `install.sh` abaixo.
+(Equivalente: `sudo dpkg -i pmd_1.0.26_amd64.deb`.) O binário é instalado como `/usr/bin/pmd`. O `.deb` é atualmente publicado apenas para amd64; em arm64 use o tarball ou o `install.sh` abaixo.
 
 ## Opção 2 — Tarball da versão (x86_64 ou AArch64)
 
-Transfira o tarball da sua arquitetura — `pmd-1.0.25-linux-x86_64.tar.gz` ou `pmd-1.0.25-linux-aarch64.tar.gz` —, extraia-o e instale o binário:
+Transfira o tarball da sua arquitetura — `pmd-1.0.26-linux-x86_64.tar.gz` ou `pmd-1.0.26-linux-aarch64.tar.gz` —, extraia-o e instale o binário:
 
 ```bash
-tar -xzf pmd-1.0.25-linux-x86_64.tar.gz   # ou ...-aarch64.tar.gz
+tar -xzf pmd-1.0.26-linux-x86_64.tar.gz   # ou ...-aarch64.tar.gz
 sudo install -m 755 pmd /usr/local/bin/pmd
 ```
 
@@ -44,7 +44,7 @@ install -m 755 pmd ~/.local/bin/pmd
 
 A versão inclui um script `install.sh`. Por predefinição instala em `$HOME/.local` (binário em `$HOME/.local/bin/pmd`); passe um prefixo para alterar, p. ex. `./install.sh /usr/local`.
 
-Transferir e instalar a versão fixada (1.0.25) a partir do GitHub Releases:
+Transferir e instalar a versão fixada (1.0.26) a partir do GitHub Releases:
 
 ```bash
 PMD_DOWNLOAD=1 ./install.sh
@@ -53,7 +53,7 @@ PMD_DOWNLOAD=1 ./install.sh
 Ou instalar a partir de um tarball já transferido:
 
 ```bash
-PMD_TARBALL=./pmd-1.0.25-linux-x86_64.tar.gz ./install.sh
+PMD_TARBALL=./pmd-1.0.26-linux-x86_64.tar.gz ./install.sh
 ```
 
 Defina `PMD_VERSION` para fixar outra versão. O script deteta x86_64 e AArch64 automaticamente e avisa se a pasta de instalação não estiver no seu `PATH`.

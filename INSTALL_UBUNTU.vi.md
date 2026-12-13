@@ -16,20 +16,20 @@ Pmd 1.0.25 được phân phối dưới dạng một binary duy nhất tên `pm
 
 ## Cách 1 — Gói .deb (x86_64, khuyến nghị)
 
-Tải `pmd_1.0.25_amd64.deb` từ bản phát hành v1.0.25, rồi cài bằng apt để tự xử lý phụ thuộc:
+Tải `pmd_1.0.26_amd64.deb` từ bản phát hành v1.0.26, rồi cài bằng apt để tự xử lý phụ thuộc:
 
 ```bash
-sudo apt install ./pmd_1.0.25_amd64.deb
+sudo apt install ./pmd_1.0.26_amd64.deb
 ```
 
-(Hoặc tương đương: `sudo dpkg -i pmd_1.0.25_amd64.deb`.) Binary sẽ được cài tại `/usr/bin/pmd`. Gói `.deb` hiện chỉ có cho amd64; trên arm64 hãy dùng tarball hoặc `install.sh` bên dưới.
+(Hoặc tương đương: `sudo dpkg -i pmd_1.0.26_amd64.deb`.) Binary sẽ được cài tại `/usr/bin/pmd`. Gói `.deb` hiện chỉ có cho amd64; trên arm64 hãy dùng tarball hoặc `install.sh` bên dưới.
 
 ## Cách 2 — Tarball bản phát hành (x86_64 hoặc AArch64)
 
-Tải tarball đúng kiến trúc máy của bạn — `pmd-1.0.25-linux-x86_64.tar.gz` hoặc `pmd-1.0.25-linux-aarch64.tar.gz` — rồi giải nén và cài binary:
+Tải tarball đúng kiến trúc máy của bạn — `pmd-1.0.26-linux-x86_64.tar.gz` hoặc `pmd-1.0.26-linux-aarch64.tar.gz` — rồi giải nén và cài binary:
 
 ```bash
-tar -xzf pmd-1.0.25-linux-x86_64.tar.gz   # hoặc ...-aarch64.tar.gz
+tar -xzf pmd-1.0.26-linux-x86_64.tar.gz   # hoặc ...-aarch64.tar.gz
 sudo install -m 755 pmd /usr/local/bin/pmd
 ```
 
@@ -44,7 +44,7 @@ install -m 755 pmd ~/.local/bin/pmd
 
 Bản phát hành đi kèm script `install.sh`. Mặc định script cài vào `$HOME/.local` (binary tại `$HOME/.local/bin/pmd`); truyền prefix để đổi, ví dụ `./install.sh /usr/local`.
 
-Tải và cài bản phát hành đã ghim (1.0.25) từ GitHub Releases:
+Tải và cài bản phát hành đã ghim (1.0.26) từ GitHub Releases:
 
 ```bash
 PMD_DOWNLOAD=1 ./install.sh
@@ -53,7 +53,7 @@ PMD_DOWNLOAD=1 ./install.sh
 Hoặc cài từ tarball đã tải sẵn:
 
 ```bash
-PMD_TARBALL=./pmd-1.0.25-linux-x86_64.tar.gz ./install.sh
+PMD_TARBALL=./pmd-1.0.26-linux-x86_64.tar.gz ./install.sh
 ```
 
 Đặt `PMD_VERSION` để ghim phiên bản khác. Script tự nhận diện x86_64 hay AArch64 và cảnh báo nếu thư mục cài chưa nằm trong `PATH`.

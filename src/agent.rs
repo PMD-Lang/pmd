@@ -349,16 +349,36 @@ impl RepairPolicy {
     }
 }
 
-/// Capabilities declared by top-level `cap ...` lines in source.
+/// Capabilities declared by a program, for repair policy checks.
+///
+/// The assembled [`Program`] is the authority, exactly as in
+/// `audit`: the assembler tokenizes `cap` directives on any
+/// whitespace (space, tab, vertical tab, form feed, ...) with
+/// commas optional, so a source-text scan that only recognises
+/// `cap ` plus comma-separated names can be bypassed by a denied
+/// capability written `cap\tstdio ffi` (1.0.26). When the source
+/// does not assemble yet (a broken program mid-repair), fall back
+/// to a token scan with the assembler's token boundaries —
+/// whitespace and commas — so the policy check still fails closed
+/// on a denied declaration instead of waiting for a verifying
+/// program.
+#[cold]
 fn declared_capabilities(source: &str) -> Vec<String> {
+    if let Ok(prog) = assemble(source) {
+        return cap_name_list(prog.caps);
+    }
     let mut out: Vec<String> = Vec::new();
     for line in source.lines() {
-        let line = line.split('#').next().unwrap_or("").trim();
-        if let Some(rest) = line.strip_prefix("cap ") {
-            for name in rest.split(',').map(|s| s.trim()) {
-                if cap::parse(name).is_some() && !out.iter().any(|c| c == name) {
-                    out.push(name.to_string());
-                }
+        let code = line.split('#').next().unwrap_or("");
+        let mut tokens = code
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|t| !t.is_empty());
+        if tokens.next() != Some("cap") {
+            continue;
+        }
+        for name in tokens {
+            if cap::parse(name).is_some() && !out.iter().any(|c| c == name) {
+                out.push(name.to_string());
             }
         }
     }
@@ -608,6 +628,95 @@ fn replace_token_on_line(line: &str, from: &str, to: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Identifier-token spans on one source line, skipping string
+/// literals and trailing comments (same boundaries as
+/// [`replace_token_on_line`]).
+#[cold]
+fn token_spans(line: &str) -> Vec<(usize, usize)> {
+    let bytes = line.as_bytes();
+    let mut spans = Vec::new();
+    let mut start = 0;
+    while start < bytes.len() {
+        let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        if is_ident(bytes[start]) {
+            let mut end = start;
+            while end < bytes.len() && is_ident(bytes[end]) {
+                end += 1;
+            }
+            spans.push((start, end));
+            start = end;
+        } else if bytes[start] == b'"' {
+            start += 1;
+            while start < bytes.len() && bytes[start] != b'"' {
+                if bytes[start] == b'\\' {
+                    start += 1;
+                }
+                start += 1;
+            }
+            start += 1;
+        } else if bytes[start] == b'#' {
+            break;
+        } else {
+            start += 1;
+        }
+    }
+    spans
+}
+
+/// Replace the opcode token of a `%lhs = opcode operands` line.
+/// Position matters (1.0.26): when the LHS name is spelled like
+/// the typo (`%prnt_i = prnt_i %x`), replacing the first matching
+/// token rewrites the LHS and leaves the broken opcode in place.
+#[cold]
+fn replace_opcode_token(line: &str, from: &str, to: &str) -> Option<String> {
+    let spans = token_spans(line);
+    // The opcode is the first token after the `=` that separates
+    // the LHS; string literals cannot contain that `=` here
+    // because token_spans already skipped them, and the first
+    // `=` byte outside a string is the assignment.
+    let eq = line.bytes().position(|b| b == b'=')?;
+    let (start, end) = spans.iter().copied().find(|(start, _)| *start > eq)?;
+    if &line[start..end] != from {
+        return None;
+    }
+    Some(format!("{}{}{}", &line[..start], to, &line[end..]))
+}
+
+/// Replace every operand token equal to `from` on a
+/// `%lhs = opcode operands` line — never the LHS and never the
+/// opcode (1.0.26: `%cout = print_i %cout` must fix the operand,
+/// not rename the result). Falls back to the first-token replace
+/// for lines without an assignment (directives).
+#[cold]
+fn replace_operand_token(line: &str, from: &str, to: &str) -> Option<String> {
+    let spans = token_spans(line);
+    let Some(eq) = line.bytes().position(|b| b == b'=') else {
+        return replace_token_on_line(line, from, to);
+    };
+    let opcode_end = spans
+        .iter()
+        .copied()
+        .find(|(start, _)| *start > eq)
+        .map(|(_, end)| end)?;
+    let mut out = String::with_capacity(line.len());
+    let mut cursor = 0;
+    let mut replaced = false;
+    for (start, end) in spans {
+        if start < opcode_end || &line[start..end] != from {
+            continue;
+        }
+        out.push_str(&line[cursor..start]);
+        out.push_str(to);
+        cursor = end;
+        replaced = true;
+    }
+    if !replaced {
+        return None;
+    }
+    out.push_str(&line[cursor..]);
+    Some(out)
 }
 
 fn source_line(source: &str, line: usize) -> Option<String> {
@@ -988,7 +1097,7 @@ fn patches_for(
             if let Some(old) = source_line(source, line) {
                 let mut verified_candidates: Vec<(Patch, String)> = Vec::new();
                 for (candidate, dist) in candidates.iter().take(6) {
-                    if let Some(new) = replace_token_on_line(&old, name, candidate) {
+                    if let Some(new) = replace_opcode_token(&old, name, candidate) {
                         let patched = with_replaced_line(source, line, &new);
                         if patch_verified(&patched, diag) {
                             verified_candidates.push((
@@ -1140,7 +1249,7 @@ fn patches_for(
             if !got.is_empty() && got.iter().all(|g| g == sibling_lane) {
                 if let Some(line) = diag.line {
                     if let Some(old) = source_line(source, line) {
-                        if let Some(new) = replace_token_on_line(&old, op_name, sibling) {
+                        if let Some(new) = replace_opcode_token(&old, op_name, sibling) {
                             let patched = with_replaced_line(source, line, &new);
                             if patch_verified(&patched, diag) {
                                 lane_candidates.push((
@@ -1177,6 +1286,26 @@ fn patches_for(
                         let mut new_operands = operands.clone();
                         let mut convertible = true;
                         let mut total = true;
+                        // Converting a number to a path/SQL string
+                        // changes the semantic domain: the digits
+                        // becoming a filename or a query is a
+                        // guess about intent, not a typo fix, so
+                        // it is suggested, never auto-applied
+                        // (1.0.26).
+                        let domain_change = matches!(
+                            opcode.as_str(),
+                            "file_read_str"
+                                | "file_write_str"
+                                | "file_append_str"
+                                | "file_exists"
+                                | "sqlite_open"
+                                | "sqlite_exec"
+                                | "sqlite_query"
+                        ) && want == "str"
+                            && got.iter().any(|g| g == "i64" || g == "f64");
+                        if domain_change {
+                            total = false;
+                        }
                         let mut converted: Vec<String> = Vec::new();
                         for (i, got_lane) in got.iter().enumerate() {
                             if got_lane == want {
@@ -1228,8 +1357,16 @@ fn patches_for(
                                         kind: "insert_conversion",
                                         description: format!(
                                             "convert {} explicitly before this line \
-                                         (Pmd has no implicit conversion; verified)",
-                                            converted.join(", ")
+                                         (Pmd has no implicit conversion; verified){}",
+                                            converted.join(", "),
+                                            if domain_change {
+                                                "; not applied: converting a number to a \
+                                                 path/SQL string changes the semantic \
+                                                 domain, so repair suggests rather than \
+                                                 guesses intent"
+                                            } else {
+                                                ""
+                                            }
                                         ),
                                         line: Some(line),
                                         before: Some(old),
@@ -1310,7 +1447,7 @@ fn patches_for(
                 if dist <= 3 {
                     if let Some(old) = source_line(source, line) {
                         if unique {
-                            if let Some(new) = replace_token_on_line(&old, name, candidate) {
+                            if let Some(new) = replace_operand_token(&old, name, candidate) {
                                 let patched = with_replaced_line(source, line, &new);
                                 let verified = patch_verified(&patched, diag);
                                 let apply = dist <= 2 && verified;
@@ -1350,7 +1487,7 @@ fn patches_for(
                                 .take(4)
                                 .collect();
                             for candidate in tied {
-                                if let Some(new) = replace_token_on_line(&old, name, candidate) {
+                                if let Some(new) = replace_operand_token(&old, name, candidate) {
                                     let patched = with_replaced_line(source, line, &new);
                                     patches.push(Patch {
                                         kind: "fix_value_name",
@@ -1435,14 +1572,36 @@ fn patches_for(
                 }
             }
         }
-        // Use site: first line using the unknown name as a token
-        // that is not its own (nonexistent) declaration.
+        // Use site: first line using the unknown name in operand
+        // position (after the opcode), not as an LHS name that
+        // happens to share the spelling and not as its own
+        // (nonexistent) declaration (1.0.26).
         let use_line = source.lines().position(|line| {
             let code = line.split('#').next().unwrap_or("");
-            code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                .any(|t| t == name)
-                && !code.trim_start().starts_with(&format!("fn {name}"))
-                && !code.trim_start().starts_with(&format!("label {name}"))
+            if code.trim_start().starts_with(&format!("fn {name}"))
+                || code.trim_start().starts_with(&format!("label {name}"))
+            {
+                return false;
+            }
+            match code.bytes().position(|b| b == b'=') {
+                Some(eq) => {
+                    let spans = token_spans(code);
+                    let opcode_end = spans
+                        .iter()
+                        .copied()
+                        .find(|(start, _)| *start > eq)
+                        .map(|(_, end)| end);
+                    match opcode_end {
+                        Some(opcode_end) => spans.iter().any(|(start, end)| {
+                            *start >= opcode_end && &code[*start..*end] == name
+                        }),
+                        None => false,
+                    }
+                }
+                None => code
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .any(|t| t == name),
+            }
         });
         let candidates: Vec<&str> = declared.iter().map(|d| d.as_str()).collect();
         if let (Some((candidate, dist, unique)), Some(idx)) = (closest(name, &candidates), use_line)
@@ -1451,7 +1610,7 @@ fn patches_for(
             if dist <= 3 {
                 if let Some(old) = source_line(source, line) {
                     if unique {
-                        if let Some(new) = replace_token_on_line(&old, name, candidate) {
+                        if let Some(new) = replace_operand_token(&old, name, candidate) {
                             let patched = with_replaced_line(source, line, &new);
                             let verified = patch_verified(&patched, diag);
                             let apply = dist <= 2 && verified;
@@ -1485,7 +1644,7 @@ fn patches_for(
                             .take(4)
                             .collect();
                         for candidate in tied {
-                            if let Some(new) = replace_token_on_line(&old, name, candidate) {
+                            if let Some(new) = replace_operand_token(&old, name, candidate) {
                                 let patched = with_replaced_line(source, line, &new);
                                 patches.push(Patch {
                                     kind,

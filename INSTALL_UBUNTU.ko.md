@@ -16,20 +16,20 @@ Pmd 1.0.25은 단일 `pmd` 바이너리로 배포됩니다. 이 가이드에서�
 
 ## 방법 1 — .deb 패키지(x86_64, 권장)
 
-v1.0.25 릴리스에서 `pmd_1.0.25_amd64.deb`를 다운로드한 뒤, 의존성이 자동 해결되도록 apt로 설치합니다:
+v1.0.26 릴리스에서 `pmd_1.0.26_amd64.deb`를 다운로드한 뒤, 의존성이 자동 해결되도록 apt로 설치합니다:
 
 ```bash
-sudo apt install ./pmd_1.0.25_amd64.deb
+sudo apt install ./pmd_1.0.26_amd64.deb
 ```
 
-(동등한 명령: `sudo dpkg -i pmd_1.0.25_amd64.deb`.) 바이너리는 `/usr/bin/pmd`에 설치됩니다. `.deb`는 현재 amd64용만 제공되며, arm64에서는 아래 tarball이나 `install.sh`를 사용하세요.
+(동등한 명령: `sudo dpkg -i pmd_1.0.26_amd64.deb`.) 바이너리는 `/usr/bin/pmd`에 설치됩니다. `.deb`는 현재 amd64용만 제공되며, arm64에서는 아래 tarball이나 `install.sh`를 사용하세요.
 
 ## 방법 2 — 릴리스 tarball(x86_64 또는 AArch64)
 
-아키텍처에 맞는 tarball(`pmd-1.0.25-linux-x86_64.tar.gz` 또는 `pmd-1.0.25-linux-aarch64.tar.gz`)을 다운로드한 뒤 압축을 풀고 바이너리를 설치합니다:
+아키텍처에 맞는 tarball(`pmd-1.0.26-linux-x86_64.tar.gz` 또는 `pmd-1.0.26-linux-aarch64.tar.gz`)을 다운로드한 뒤 압축을 풀고 바이너리를 설치합니다:
 
 ```bash
-tar -xzf pmd-1.0.25-linux-x86_64.tar.gz   # 또는 ...-aarch64.tar.gz
+tar -xzf pmd-1.0.26-linux-x86_64.tar.gz   # 또는 ...-aarch64.tar.gz
 sudo install -m 755 pmd /usr/local/bin/pmd
 ```
 
@@ -44,7 +44,7 @@ install -m 755 pmd ~/.local/bin/pmd
 
 릴리스에는 `install.sh` 스크립트가 포함되어 있습니다. 기본적으로 `$HOME/.local`에 설치되며(바이너리는 `$HOME/.local/bin/pmd`), 접두사를 전달하면 변경할 수 있습니다(예: `./install.sh /usr/local`).
 
-GitHub Releases에서 고정된 릴리스(1.0.25)를 다운로드해 설치:
+GitHub Releases에서 고정된 릴리스(1.0.26)를 다운로드해 설치:
 
 ```bash
 PMD_DOWNLOAD=1 ./install.sh
@@ -53,7 +53,7 @@ PMD_DOWNLOAD=1 ./install.sh
 이미 다운로드한 tarball에서 설치:
 
 ```bash
-PMD_TARBALL=./pmd-1.0.25-linux-x86_64.tar.gz ./install.sh
+PMD_TARBALL=./pmd-1.0.26-linux-x86_64.tar.gz ./install.sh
 ```
 
 `PMD_VERSION`을 설정하면 다른 버전으로 고정할 수 있습니다. 스크립트는 x86_64와 AArch64를 자동 감지하고, 설치 디렉터리가 `PATH`에 없으면 경고합니다.

@@ -1390,6 +1390,11 @@ impl<'a> JsonParser<'a> {
             if text.starts_with('-') {
                 v = -v;
             }
+            // Preserve the IEEE sign of `-0` (1.0.26), matching
+            // the interpreter's JSON parser.
+            if v == 0 && text.starts_with('-') {
+                return Ok(json_node(self.rt, jtag::NUM, (-0.0f64).to_bits(), 0));
+            }
             return Ok(json_node(self.rt, jtag::NUM, (v as f64).to_bits(), 0));
         }
         let v: f64 = text.parse().map_err(|_| self.err("invalid number"))?;
@@ -1462,7 +1467,9 @@ fn write_json(rt: &Rt, node: *const u64, out: &mut Buf) {
                 if !x.is_finite() {
                     rt.fail(format_args!("json stringify error: non-finite number"));
                 }
-                if x.abs() < 1e15 && x == (x as i64) as f64 {
+                if x == 0.0 && x.is_sign_negative() {
+                    out.push(b"-0");
+                } else if x.abs() < 1e15 && x == (x as i64) as f64 {
                     out.push_i64(x as i64);
                 } else {
                     let _ = write!(out, "{x}");
@@ -2236,7 +2243,9 @@ fn exec_sqlite_op(rt: &Rt, opcode: u64) {
                                         "sqlite_query: non-finite float value"
                                     ));
                                 }
-                                if x.abs() < 1e15 && x == (x as i64) as f64 {
+                                if x == 0.0 && x.is_sign_negative() {
+                                    let _ = write!(out, "-0");
+                                } else if x.abs() < 1e15 && x == (x as i64) as f64 {
                                     let _ = write!(out, "{}", x as i64);
                                 } else {
                                     let _ = write!(out, "{x}");

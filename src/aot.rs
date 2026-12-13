@@ -534,6 +534,19 @@ struct Plan {
     /// reloads the slot. Empty on AArch64 / PMD_REGALLOC=off.
     reg_alloc: HashMap<usize, u8>,
     reg_until: HashMap<usize, usize>,
+    /// Bytes of native stack the entry point reserves for segment
+    /// frames (1.0.26): main frame + `max_call_depth` copies of
+    /// the largest function frame + host-call headroom. Segment
+    /// frames live on the native stack, so a function with many
+    /// locals recursing to the declared depth overflowed the
+    /// default 8 MiB process stack and segfaulted where the
+    /// interpreter (large-stack thread) succeeded. The native
+    /// entry now switches to (Linux/macOS) or reserves (Windows
+    /// PE header) a stack sized from the program's own declared
+    /// limits, so the depth limit — not the host stack — is what
+    /// bounds recursion, with a deterministic allocation error
+    /// if the reservation itself fails.
+    frame_stack_size: u64,
     /// Allocated frames whose every use is inside the interval:
     /// the slot store itself is elided (validity byte still set).
     reg_no_store: std::collections::HashSet<usize>,
@@ -1319,6 +1332,38 @@ fn build_plan(prog: &Program, target: AotTarget) -> Result<Plan, String> {
                 RegAllocStats::default(),
             )
         };
+    // Native frame-stack reservation (1.0.26, see Plan field).
+    let frame_stack_size = {
+        let main_frame = segments.last().map(|seg| seg.frame_size()).unwrap_or(0);
+        let max_fn_frame = segments[..segments.len().saturating_sub(1)]
+            .iter()
+            .map(|seg| seg.frame_size())
+            .max()
+            .unwrap_or(0);
+        if main_frame < 0 || max_fn_frame < 0 {
+            return Err(
+                "native compilation: a segment is too large for frame-slot addressing; \
+                 split the function or reduce locals"
+                    .into(),
+            );
+        }
+        // Per-call overhead: return address, saved frame/base
+        // registers, alignment gap. Headroom covers the embedded
+        // runtime, libc/FFI/SQLite calls, and signal delivery at
+        // maximum depth.
+        let per_call = max_fn_frame as u64 + 64;
+        let total = main_frame as u64 + per_call * prog.max_call_depth as u64 + 16 * 1024 * 1024;
+        let total = align_up(total as usize, 65536) as u64;
+        if total > 64 * 1024 * 1024 * 1024 {
+            return Err(format!(
+                "native compilation: declared call depth {} with {}-byte function \
+                 frames needs a {total}-byte native frame stack (limit 64 GiB); \
+                 reduce locals or `limit call_depth`",
+                prog.max_call_depth, max_fn_frame
+            ));
+        }
+        total
+    };
     let mut plan = Plan {
         lanes,
         segments,
@@ -1348,6 +1393,7 @@ fn build_plan(prog: &Program, target: AotTarget) -> Result<Plan, String> {
         reg_until,
         reg_no_store,
         reg_stats,
+        frame_stack_size,
     };
     // Conservative: any a/b/imm field that names an earlier frame of
     // the segment and is not proven computed keeps validity bytes
@@ -1798,7 +1844,12 @@ const PE_TEXT_RVA: usize = 0x1000;
 const PE_HEADER_SIZE: usize = 0x400;
 const PE_IMPORT_OFF: usize = 0x900; // in .data
 
-fn build_pe(code: &mut Code, data_label: u32, import_labels: &[u32; 4]) -> Vec<u8> {
+fn build_pe(
+    code: &mut Code,
+    data_label: u32,
+    import_labels: &[u32; 4],
+    frame_stack_size: u64,
+) -> Vec<u8> {
     let text_len = code.bytes.len();
     let data_rva = align_up(PE_TEXT_RVA + text_len, 0x1000);
     let data_file_off = align_up(PE_HEADER_SIZE + text_len, 0x200);
@@ -1888,7 +1939,10 @@ fn build_pe(code: &mut Code, data_label: u32, import_labels: &[u32; 4]) -> Vec<u
     out[opt + 60..opt + 64].copy_from_slice(&(PE_HEADER_SIZE as u32).to_le_bytes());
     out[opt + 68..opt + 70].copy_from_slice(&3u16.to_le_bytes()); // console
     out[opt + 70..opt + 72].copy_from_slice(&0x8100u16.to_le_bytes()); // NX + TS aware
-    out[opt + 72..opt + 80].copy_from_slice(&(64u64 << 20).to_le_bytes()); // stack reserve
+                                                                       // Stack reserve covers the declared frame stack (1.0.26),
+                                                                       // at least the historical 64 MiB.
+    let stack_reserve = frame_stack_size.max(64u64 << 20);
+    out[opt + 72..opt + 80].copy_from_slice(&stack_reserve.to_le_bytes()); // stack reserve
     out[opt + 80..opt + 88].copy_from_slice(&(1u64 << 20).to_le_bytes()); // stack commit
     out[opt + 88..opt + 96].copy_from_slice(&(1u64 << 20).to_le_bytes()); // heap reserve
     out[opt + 96..opt + 104].copy_from_slice(&(64u64 << 10).to_le_bytes()); // heap commit
@@ -2417,7 +2471,12 @@ mod x86 {
         }
         cx.emit_stubs();
         cx.pool.append_strings(&mut cx.code);
-        build_pe(&mut cx.code, cx.data_label, &cx.imports)
+        build_pe(
+            &mut cx.code,
+            cx.data_label,
+            &cx.imports,
+            plan.frame_stack_size,
+        )
     }
 
     struct Cx<'a> {
@@ -3139,6 +3198,32 @@ mod x86 {
             self.code.fixup(self.data_label, FixKind::X86Rel32);
             self.code.emit_u32(0); // mov [rip+heap_end], rcx
             self.emit_globals_init();
+            // Frame stack (1.0.26): mmap a stack sized from the
+            // program's declared call depth and largest segment
+            // frame, and switch to it before running main, so
+            // deep recursion with many locals hits the declared
+            // depth limit instead of overflowing the default
+            // process stack. One extra mmap at startup; per-call
+            // code is unchanged.
+            self.mov_imm64(RAX, 9); // mmap
+            self.xor_rr(RDI, RDI);
+            self.mov_imm64(RSI, self.plan.frame_stack_size);
+            self.mov_imm64(RDX, 3); // PROT_READ|PROT_WRITE
+            self.mov_imm64(10, 0x22); // MAP_PRIVATE|MAP_ANONYMOUS
+            self.mov_imm64(8, u64::MAX); // -1
+            self.xor_rr(9, 9);
+            self.code.emit(&[0x0f, 0x05]); // syscall
+            let stack_fail =
+                self.fail("pmd runtime error: cannot allocate frame stack (mmap failed)\n".into());
+            self.test_rr(RAX, RAX);
+            self.jcc(CC_E, stack_fail);
+            self.cmp_imm(RAX, -4096);
+            self.jcc(CC_A, stack_fail);
+            // rsp = stack top (16-byte aligned; the segment
+            // prologue re-aligns, so parity is unchanged).
+            self.mov_rr(RSP, RAX);
+            self.mov_imm64(RCX, self.plan.frame_stack_size);
+            self.add_rr(RSP, RCX);
             self.xor_rr(RDI, RDI); // no argument list for main
             self.xor_rr(RSI, RSI); // no captures for main
             let main = self.main_label();
@@ -6508,6 +6593,24 @@ mod arm {
                 self.insn(0x9100_0000 | ((val as u32) << 10) | (src << 5) | dst);
             } else if val >= 0 && val % 4096 == 0 && val / 4096 < 4096 {
                 self.insn(0x9140_0000 | (((val / 4096) as u32) << 10) | (src << 5) | dst);
+            } else if dst == SP || src == SP {
+                // Shifted-register ADD encodes Rd/Rn=31 as XZR,
+                // not SP, so a large frame adjustment on SP must
+                // go through a scratch register (1.0.26: segment
+                // frames over ~4 KiB took this path).
+                assert!(dst != 16 && src != 16, "add_imm scratch conflict");
+                if src == SP {
+                    self.add_imm(17, SP, 0);
+                } else {
+                    self.mov_reg(17, src);
+                }
+                self.mov_imm(16, val as u64);
+                self.add_reg(17, 17, 16);
+                if dst == SP {
+                    self.add_imm(SP, 17, 0);
+                } else {
+                    self.mov_reg(dst, 17);
+                }
             } else {
                 assert!(dst != 16 && src != 16, "add_imm scratch conflict");
                 self.mov_imm(16, val as u64);
@@ -6519,6 +6622,22 @@ mod arm {
                 self.insn(0xd100_0000 | ((val as u32) << 10) | (src << 5) | dst);
             } else if val >= 0 && val % 4096 == 0 && val / 4096 < 4096 {
                 self.insn(0xd140_0000 | (((val / 4096) as u32) << 10) | (src << 5) | dst);
+            } else if dst == SP || src == SP {
+                // See add_imm: shifted-register SUB Rd/Rn=31 is
+                // XZR, not SP (1.0.26).
+                assert!(dst != 16 && src != 16, "sub_imm scratch conflict");
+                if src == SP {
+                    self.add_imm(17, SP, 0);
+                } else {
+                    self.mov_reg(17, src);
+                }
+                self.mov_imm(16, val as u64);
+                self.sub_reg(17, 17, 16);
+                if dst == SP {
+                    self.add_imm(SP, 17, 0);
+                } else {
+                    self.mov_reg(dst, 17);
+                }
             } else {
                 assert!(dst != 16 && src != 16, "sub_imm scratch conflict");
                 self.mov_imm(16, val as u64);
@@ -6745,10 +6864,30 @@ mod arm {
             self.mov_imm(25, HEAP_SIZE);
             self.add_reg(25, 25, 0);
             self.emit_globals_init();
+            // Frame stack (1.0.26): _mmap a stack sized from the
+            // declared call depth and largest segment frame,
+            // switch SP to it for main, and restore dyld's stack
+            // (saved in x28, itself saved above) before returning.
+            self.add_imm(28, SP, 0);
+            self.mov_imm(0, 0);
+            self.mov_imm(1, self.plan.frame_stack_size);
+            self.mov_imm(2, 3);
+            self.mov_imm(3, 0x1002);
+            self.mov_imm(4, u64::MAX);
+            self.mov_imm(5, 0);
+            self.call_import(0); // _mmap
+            let stack_fail =
+                self.fail("pmd runtime error: cannot allocate frame stack (mmap failed)\n".into());
+            self.cbz(0, stack_fail);
+            self.mov_imm(16, u64::MAX); // MAP_FAILED
+            self.cmp_reg(0, 16);
+            self.bcond(EQ, stack_fail);
+            self.add_imm(SP, 0, self.plan.frame_stack_size as i64);
             self.mov_imm(0, 0);
             self.mov_imm(1, 0);
             let main = self.seg_entry_labels[self.plan.segments.len() - 1];
             self.bl(main);
+            self.add_imm(SP, 28, 0); // back to dyld's stack
             self.mov_imm(0, 0);
             for (a, b) in [(27, 28), (25, 26), (23, 24), (21, 22), (19, 20)] {
                 // ldp x{a},x{b},[sp],#16
@@ -6792,6 +6931,24 @@ mod arm {
             self.mov_imm(8, 233); // madvise
             self.svc();
             self.emit_globals_init();
+            // Frame stack (1.0.26): mmap a stack sized from the
+            // declared call depth and largest segment frame and
+            // switch SP to it, as on x86_64.
+            self.mov_imm(0, 0);
+            self.mov_imm(1, self.plan.frame_stack_size);
+            self.mov_imm(2, 3);
+            self.mov_imm(3, 0x22);
+            self.mov_imm(4, u64::MAX);
+            self.mov_imm(5, 0);
+            self.mov_imm(8, 222); // mmap
+            self.svc();
+            let stack_fail =
+                self.fail("pmd runtime error: cannot allocate frame stack (mmap failed)\n".into());
+            self.cbz(0, stack_fail);
+            self.mov_imm(16, (-4096i64) as u64);
+            self.cmp_reg(0, 16);
+            self.bcond(HI, stack_fail);
+            self.add_imm(SP, 0, self.plan.frame_stack_size as i64);
             self.mov_imm(0, 0); // no argument list for main
             self.mov_imm(1, 0); // no captures for main
             let main = self.seg_entry_labels[self.plan.segments.len() - 1];

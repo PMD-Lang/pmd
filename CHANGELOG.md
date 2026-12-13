@@ -7,6 +7,112 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 for the toolchain. The `.pd` binary format is versioned separately; see
 `SPEC.md`.
 
+## [Unreleased]
+
+## [1.0.26] - 2026-12-13
+
+Correctness fixes from adversarial review of the previous
+release. No opcode is added (116), binary format 1.2 is
+unchanged, and MCP stays at 22 tools; the test suite grows
+to 293 tests.
+
+### Fixed
+
+- **Repair capability-policy bypass.** The repair policy read
+  declared capabilities with a text scan that only recognised
+  `cap ` followed by comma-separated names, while the
+  assembler tokenises `cap` on any whitespace with commas
+  optional. A program declaring a denied capability as
+  `cap\tstdio ffi` (tab, vertical tab, form feed, or no
+  comma) therefore repaired with `ok: true` under
+  `--deny ffi`, in both the CLI and MCP, even though `audit`
+  caught it. Declared capabilities are now read from the
+  assembled program, exactly as audit does (with a
+  fail-closed token scan only for source that does not
+  assemble yet). Deny still wins over allow/escalation, and
+  `--write` never writes a policy-violating program.
+- **Native stack overflow on deep recursion with many
+  locals.** A function with about 8,000 locals recursing to
+  depth 63 (or 2,000 locals at depth 255) segfaulted
+  natively while the interpreter ran it correctly, because
+  segment frames lived on the default process stack. The
+  native entry now reserves a frame stack sized from the
+  program's declared call depth and largest frame (plus
+  runtime headroom): Linux x86_64/AArch64 switch to an
+  `mmap`ed stack, macOS ARM64 does the same around the
+  dyld entry, and Windows PE reserves the computed size.
+  If the reservation would exceed 64 GiB or cannot be
+  allocated, the failure is a deterministic compile/runtime
+  error, never a crash. Results are unchanged; the only
+  cost is one extra `mmap` at native startup.
+- **Packaging.** Release assets are rebuilt from the tagged
+  tree and the version audit now inspects the packaged
+  assets themselves: asset names and the packaged binary
+  must carry the canonical version, `install.sh` must pin
+  it, docs inside the asset must not contradict the
+  release, `LICENSE-APACHE` ships beside `LICENSE-MIT` and
+  `NOTICE`, and file permissions are normalised to 644/755
+  (docs/examples were group-only 0660/0770). The `.deb` is
+  built with gzip data so the audit can read it.
+- **MCP `run` partial stdout.** A runtime error after some
+  printed lines dropped those lines; `run` now returns the
+  lines printed before the error together with the error
+  (`isError: true`), matching the CLI, telemetry, and
+  record. Analysis tools (`repair`, `audit`, `diff`,
+  `budget`, `replay`, `verify_cert`) keep reporting
+  `ok: false` with `isError: false`, because the report is
+  the successful result.
+- **JSON `-0` sign.** Parsing `"-0"` produced `+0` and
+  stringifying `-0.0` produced `0`, in the interpreter and
+  the native runtime; the IEEE sign is now preserved
+  (`-0` round-trips). `json_from_i64` keeps its existing
+  semantics by design: JSON numbers are f64, so values are
+  exact only up to `|v| <= 2^53` and round to the nearest
+  f64 beyond that; this is now documented in SPEC/AGENTS
+  instead of changing behaviour.
+- **Arena generator validation.** `gen seq_mod 0` and
+  negative moduli were silently accepted (generating
+  zeros); the assembler now rejects `seq_mod <= 0` and the
+  verifier rejects it in hand-crafted `.pd` files. A
+  generator parameter outside i32 range (or not a number)
+  now says so instead of claiming the parameter is
+  missing.
+- **Repair suggestions.** A lane conversion that changes
+  the semantic domain — an i64/f64 converted to `str` for
+  a file path (`file_read_str`, `file_write_str`,
+  `file_append_str`, `file_exists`) or SQL text
+  (`sqlite_open`, `sqlite_exec`, `sqlite_query`) — is now
+  suggested, never auto-applied: digits becoming a filename
+  or query is a logic decision. Typo repair now replaces
+  the opcode/operand token, not an identically spelled
+  left-hand side (`%prnt_i = prnt_i %x` repairs the opcode
+  and keeps the name).
+
+### Documentation
+
+- Website `llms.txt` / `llms-full.txt` no longer describe
+  repair as applying a missing-capability fix: adding a
+  capability needs explicit approval and deny wins.
+  `.well-known/mcp.json` has a valid cargo install command
+  and lists all 18 resources the server actually serves.
+  A mislabelled history paragraph (application hardening
+  was tagged with the wrong version/test count) is
+  corrected.
+
+## [1.0.25] - 2026-12-13
+
+- **Repair-loop hardening, statically linked SQLite, and two
+  more example applications**: Repair-loop hardening measured on a 48-program broken-code corpus (oracle-judged, 54/54 with MCP parity): lane fixes apply when downstream lanes disambiguate, opcode typos apply with a clear edit-distance margin, function/label/global/arena name typos repair like value typos, bounds diagnostics classify as PMD_BOUNDS; SQLite linked statically (vendored public-domain amalgamation 3.55.0) so cap db works in musl builds, AArch64 glibc asset added; kv_store and repair_lab example apps; version-consistency audit gate; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 285 tests.
+  Measured: repair corpus 54/54 (48 broken programs + 6 MCP
+  parity, oracle-judged; 38/48 before the new rules); musl
+  static binary runs `examples/sqlite.pds` and the kv_store
+  acceptance suite, FFI still fails there with the documented
+  dlopen limitation; binary size grows about 1.4 MB from the
+  amalgamation; focused regression gate vs 1.0.24 with no
+  workload regressed beyond shared-host noise (a `#[cold]`
+  diagnostic classifier restored JSON interpreter parity);
+  difftest 10,000/10,000 + 200 native; tests 279 → 285.
+
 ## [1.0.24] - 2026-12-13
 
 Application-hardening fixes found by building complete example
@@ -919,22 +1025,6 @@ Binary format 1.2, 116 opcodes, and 16 MCP tools are unchanged.
 - `.pd` binary format version 1.2 unchanged; MCP stays at 16 tools.
   Benchmark record remains the 1.0.6 measurement in
   `benchmarks/RESULTS.md` (no new numbers claimed for 1.0.7).
-
-## [Unreleased]
-
-## [1.0.25] - 2026-12-13
-
-- **Repair-loop hardening, statically linked SQLite, and two
-  more example applications**: Repair-loop hardening measured on a 48-program broken-code corpus (oracle-judged, 54/54 with MCP parity): lane fixes apply when downstream lanes disambiguate, opcode typos apply with a clear edit-distance margin, function/label/global/arena name typos repair like value typos, bounds diagnostics classify as PMD_BOUNDS; SQLite linked statically (vendored public-domain amalgamation 3.55.0) so cap db works in musl builds, AArch64 glibc asset added; kv_store and repair_lab example apps; version-consistency audit gate; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 285 tests.
-  Measured: repair corpus 54/54 (48 broken programs + 6 MCP
-  parity, oracle-judged; 38/48 before the new rules); musl
-  static binary runs `examples/sqlite.pds` and the kv_store
-  acceptance suite, FFI still fails there with the documented
-  dlopen limitation; binary size grows about 1.4 MB from the
-  amalgamation; focused regression gate vs 1.0.24 with no
-  workload regressed beyond shared-host noise (a `#[cold]`
-  diagnostic classifier restored JSON interpreter parity);
-  difftest 10,000/10,000 + 200 native; tests 279 → 285.
 
 ## [1.0.6] - 2026-12-12
 

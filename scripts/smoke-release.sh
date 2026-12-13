@@ -1,5 +1,5 @@
 #!/bin/sh
-# Smoke-test packaged release binaries (1.0.25).
+# Smoke-test packaged release binaries.
 #
 # Usage: scripts/smoke-release.sh [dist-dir]
 #
@@ -7,7 +7,7 @@
 # it and run the packaged binary against examples/sqlite.pds and
 # examples/ffi.pds:
 #   - sqlite.pds must pass in every flavour (SQLite is linked
-#     statically since 1.0.25);
+#     statically);
 #   - ffi.pds must pass in the glibc build (dlopen works) and
 #     fail in the musl build with the documented "Dynamic
 #     loading not supported" limitation, not crash.
@@ -63,6 +63,22 @@ for tarball in "$DIST"/pmd-"$VERSION"-linux-"$ARCH"*.tar.gz; do
     mkdir -p "$TMP/$name"
     tar -xzf "$tarball" -C "$TMP/$name"
     bin=$(find "$TMP/$name" -maxdepth 2 -name pmd -type f | head -n 1)
+    root=$(dirname "$bin")
+    # Packaged-content gate (1.0.26): both licences present,
+    # install.sh default version matches, docs readable.
+    for f in LICENSE-MIT LICENSE-APACHE NOTICE install.sh README.md SPEC.md CHANGELOG.md llms.txt llms-full.txt AGENTS.md; do
+        if [ ! -f "$root/$f" ]; then
+            echo "FAIL $name: missing $f in tarball"; fail=1
+        fi
+    done
+    if ! grep -q "PMD_VERSION:-$VERSION" "$root/install.sh"; then
+        echo "FAIL $name: install.sh default version != $VERSION"; fail=1
+    fi
+    # Permission gate: no group-only/world-unreadable entries.
+    if tar -tzvf "$tarball" | grep -E '^[-d][rwx-]{6}---' >/dev/null; then
+        echo "FAIL $name: tarball contains entries unreadable by others"; fail=1
+        tar -tzvf "$tarball" | grep -E '^[-d][rwx-]{6}---' | head -5
+    fi
     case "$name" in
         *-glibc) check "$name" "$bin" glibc ;;
         *) check "$name" "$bin" musl ;;
@@ -78,6 +94,15 @@ if [ "$ARCH" = x86_64 ] && [ -f "$deb" ] && command -v dpkg-deb >/dev/null 2>&1;
     esac
     mkdir -p "$TMP/deb"
     dpkg-deb -x "$deb" "$TMP/deb"
+    for f in LICENSE-MIT LICENSE-APACHE NOTICE README.md SPEC.md CHANGELOG.md llms.txt llms-full.txt AGENTS.md; do
+        if [ ! -f "$TMP/deb/usr/share/doc/pmd/$f" ]; then
+            echo "FAIL deb: missing usr/share/doc/pmd/$f"; fail=1
+        fi
+    done
+    if dpkg-deb -c "$deb" | grep -E '^[-d][rwx-]{6}---' >/dev/null; then
+        echo "FAIL deb: contains entries unreadable by others"; fail=1
+        dpkg-deb -c "$deb" | grep -E '^[-d][rwx-]{6}---' | head -5
+    fi
     check "deb" "$TMP/deb/usr/bin/pmd" glibc
 fi
 

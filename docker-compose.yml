@@ -6,7 +6,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: pmd:1.0.25
+    image: pmd:1.0.26
     container_name: pmd
     ports:
       - "8080:8080"

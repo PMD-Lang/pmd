@@ -22,6 +22,13 @@
 //!   prompt templates.
 //!
 //! Tool failures are results with `isError: true` (the MCP
+//! convention), with one deliberate split (1.0.26): execution
+//! tools (`run`, `record`, `telemetry`) set `isError: true` on a
+//! runtime error but keep the lines printed before it, while
+//! analysis tools (`repair`, `audit`, `diff`, `budget`,
+//! `replay`, `verify_cert`) return their report with `ok: false`
+//! and `isError: false` — the report is the result, not a tool
+//! failure.
 //! convention); protocol failures (unknown method/tool/prompt,
 //! malformed JSON) are JSON-RPC errors with the standard codes, and
 //! an unknown resource URI is `-32002` (resource not found).
@@ -279,7 +286,7 @@ fn tools_list() -> JsonValue {
             ),
             tool(
                 "run",
-                "Verify and execute a Pmd program in the interpreter. Returns the lines it prints. Capabilities declared in the source (stdio, fs_read, fs_write, clock, random) gate its effects, as with `pmd run`.",
+                "Verify and execute a Pmd program in the interpreter. Returns the lines it prints; on a runtime error the lines printed before the error are kept (structuredContent lines + error + diagnostic, isError true), matching CLI streamed stdout and the telemetry/record tools. Capabilities declared in the source gate its effects, as with `pmd run`.",
                 source_or_path_schema(),
             ),
             tool(
@@ -1514,7 +1521,12 @@ fn record_tool(args: &JsonValue) -> JsonValue {
             ),
         ]),
         human,
-        false,
+        // Execution tools (run/record/telemetry) report a runtime
+        // error as isError true while keeping partial lines;
+        // analysis tools (repair/audit/diff/budget/replay) return
+        // their report with ok:false and isError false, because
+        // the report itself is the successful result (1.0.26).
+        run.error.is_some(),
     )
 }
 
@@ -1943,7 +1955,8 @@ fn call_tool(name: &str, args: &JsonValue) -> Result<JsonValue, (i64, String)> {
                 },
                 "run" => {
                     let start = Instant::now();
-                    match run(&prog) {
+                    let captured = crate::run_capturing(&prog);
+                    match captured.result {
                         Ok(out) => {
                             let human = out.lines.join("\n");
                             Ok(tool_result(
@@ -1966,7 +1979,45 @@ fn call_tool(name: &str, args: &JsonValue) -> Result<JsonValue, (i64, String)> {
                                 false,
                             ))
                         }
-                        Err(e) => Ok(tool_error(e)),
+                        Err(e) => {
+                            // Keep partial stdout (1.0.26), like
+                            // telemetry/record and the CLI: lines
+                            // printed before the error are in
+                            // structuredContent and the human text,
+                            // with isError true.
+                            let diag = diagnose_error(&e);
+                            let mut fields = vec![
+                                ("ok", JsonValue::Bool(false)),
+                                (
+                                    "lines",
+                                    JsonValue::Arr(
+                                        captured.lines.iter().cloned().map(text).collect(),
+                                    ),
+                                ),
+                                ("error", text(e.clone())),
+                                ("code", text(diag.code)),
+                            ];
+                            if let Some(frame) = diag.frame {
+                                fields.push(("frame", JsonValue::Num(frame as f64)));
+                            }
+                            if let Some(line) = diag.line {
+                                fields.push(("line", JsonValue::Num(line as f64)));
+                            }
+                            if let Some(hint) = &diag.hint {
+                                fields.push(("hint", text(hint.clone())));
+                            }
+                            fields.push(("diagnostic", diagnostic_json(&diag)));
+                            fields.push((
+                                "durationMs",
+                                JsonValue::Num(start.elapsed().as_secs_f64() * 1000.0),
+                            ));
+                            let human = if captured.lines.is_empty() {
+                                e.clone()
+                            } else {
+                                format!("{}\n{e}", captured.lines.join("\n"))
+                            };
+                            Ok(tool_result(obj(fields), human, true))
+                        }
                     }
                 }
                 "decompile" => {
@@ -2529,6 +2580,7 @@ fn initialize_result(params: &JsonValue) -> JsonValue {
 
 /// Handle one JSON-RPC message. Returns the response line to write, or
 /// `None` for notifications. Batch arrays are handled element-wise.
+#[cold]
 pub fn handle_message(line: &str) -> Option<String> {
     let line = line.trim();
     if line.is_empty() {

@@ -1740,6 +1740,18 @@ fn verify_inner(prog: &Program) -> Result<(Vec<Lane>, BoundsEvidence), String> {
         }
     }
     for (i, a) in prog.arenas.iter().enumerate() {
+        // Fail closed on generator descriptors the assembler would
+        // never emit (1.0.26): a hand-crafted .pd with seq_mod
+        // parameter <= 0 previously generated zeros silently.
+        if a.gen > 3 {
+            return Err(format!("arena {i}: unknown generator {}", a.gen));
+        }
+        if a.gen == 2 && a.gen_param <= 0 {
+            return Err(format!(
+                "arena {i}: seq_mod parameter must be positive, got {}",
+                a.gen_param
+            ));
+        }
         if a.count > MAX_ARENA_ELEMENTS {
             return Err(format!(
                 "arena {i}: element count {} exceeds limit",
@@ -3313,6 +3325,12 @@ impl<'a> JsonParser<'a> {
                 v = v * 10 + (b - b'0') as i64;
             }
             if text.starts_with('-') {
+                // Preserve the IEEE sign of zero (1.0.26): `-0`
+                // is a valid JSON number distinct from `0` as an
+                // f64, and the fast path must not erase it.
+                if v == 0 {
+                    return Ok(JsonValue::Num(-0.0));
+                }
                 v = -v;
             }
             return Ok(JsonValue::Num(v as f64));
@@ -3389,7 +3407,12 @@ fn write_json(v: &JsonValue, out: &mut String) -> Result<(), String> {
             }
             use std::fmt::Write as _;
             if *x == x.trunc() && x.abs() < 1e15 {
-                let _ = write!(out, "{}", *x as i64);
+                if *x == 0.0 && x.is_sign_negative() {
+                    // `-0.0 as i64` is 0; keep the sign (1.0.26).
+                    out.push_str("-0");
+                } else {
+                    let _ = write!(out, "{}", *x as i64);
+                }
             } else {
                 let _ = write!(out, "{x}");
             }
@@ -3863,20 +3886,31 @@ fn assemble_inner(source: &str) -> Result<Program, String> {
             let (gen, param) = match parts[4].as_str() {
                 "zeros" => (0u8, 0i32),
                 "seq" => (1u8, 0i32),
-                "seq_mod" => (
-                    2u8,
-                    parts
-                        .get(5)
-                        .and_then(|s| s.parse().ok())
-                        .ok_or_else(|| format!("line {line}: seq_mod needs a parameter"))?,
-                ),
-                "const" => (
-                    3u8,
-                    parts
-                        .get(5)
-                        .and_then(|s| s.parse().ok())
-                        .ok_or_else(|| format!("line {line}: const needs a parameter"))?,
-                ),
+                "seq_mod" | "const" => {
+                    // The generator parameter is stored as an i32
+                    // in the binary format; say so instead of
+                    // claiming the parameter is missing when it is
+                    // present but out of range (1.0.26).
+                    let kind = parts[4].as_str();
+                    let raw = parts.get(5).ok_or_else(|| {
+                        format!("line {line}: arena gen {kind} needs an i32 parameter")
+                    })?;
+                    let param: i32 = raw.parse().map_err(|_| {
+                        format!(
+                            "line {line}: arena gen {kind} parameter {raw:?} is not an \
+                             i32 ({}..={}); the generator parameter is stored as i32",
+                            i32::MIN,
+                            i32::MAX
+                        )
+                    })?;
+                    if kind == "seq_mod" && param <= 0 {
+                        return Err(format!(
+                            "line {line}: arena gen seq_mod parameter must be positive \
+                             (value = index mod p), got {param}"
+                        ));
+                    }
+                    (if kind == "seq_mod" { 2u8 } else { 3u8 }, param)
+                }
                 other => return Err(format!("line {line}: unknown arena generator {other}")),
             };
             arenas.insert(parts[0].clone(), prog.arenas.len() as i32);
@@ -7691,17 +7725,46 @@ pub fn run_with_schedule_streaming(
     run_impl(prog, Some(over), Some(sink))
 }
 
+/// Result of a run that keeps the lines printed before a runtime
+/// error (1.0.26): the MCP `run` tool reports them exactly as the
+/// CLI's streamed stdout, telemetry, and record already did,
+/// instead of discarding partial output on failure.
+#[derive(Clone, Debug)]
+pub struct CapturedRun {
+    /// Every line printed, including those before `error`.
+    pub lines: Vec<String>,
+    /// The run output on success, or the runtime/verify error.
+    pub result: Result<RunOutput, String>,
+}
+
+/// Like [`run`], but partial output survives a runtime error.
+#[cold]
+pub fn run_capturing(prog: &Program) -> CapturedRun {
+    let (lines, result) = run_impl_capturing(prog, None, None);
+    CapturedRun { lines, result }
+}
+
 fn run_impl(
     prog: &Program,
     schedule_over: Option<Option<&ScheduleHint>>,
     sink: Option<OutputSink>,
 ) -> Result<RunOutput, String> {
-    verify(prog)?;
+    run_impl_capturing(prog, schedule_over, sink).1
+}
+
+fn run_impl_capturing(
+    prog: &Program,
+    schedule_over: Option<Option<&ScheduleHint>>,
+    sink: Option<OutputSink>,
+) -> (Vec<String>, Result<RunOutput, String>) {
+    if let Err(e) = verify(prog) {
+        return (Vec::new(), Err(e));
+    }
     let schedule = schedule_over.map(|over| match over {
         Some(h) => prog.schedule.overlay(h).effective(),
         None => ScheduleHint::default().effective(),
     });
-    std::thread::scope(|scope| {
+    let result = std::thread::scope(|scope| {
         let handle = std::thread::Builder::new()
             .name("pmd-interpreter".to_string())
             .stack_size(256 * 1024 * 1024)
@@ -7711,14 +7774,20 @@ fn run_impl(
                     exec.schedule = schedule;
                 }
                 exec.out_sink = sink;
-                exec.exec_segment(prog.main_entry, prog.frames.len(), &[], &[], 0)?;
-                Ok(exec.out)
+                match exec.exec_segment(prog.main_entry, prog.frames.len(), &[], &[], 0) {
+                    Ok(_) => Ok(exec.out),
+                    Err(e) => Err((exec.out.lines.clone(), e)),
+                }
             })
-            .map_err(|e| format!("cannot spawn interpreter thread: {e}"))?;
+            .map_err(|e| (Vec::new(), format!("cannot spawn interpreter thread: {e}")))?;
         handle
             .join()
-            .map_err(|_| "interpreter thread panicked".to_string())?
-    })
+            .map_err(|_| (Vec::new(), "interpreter thread panicked".to_string()))?
+    });
+    match result {
+        Ok(out) => (out.lines.clone(), Ok(out)),
+        Err((lines, e)) => (lines, Err(e)),
+    }
 }
 
 /// Like `run`, but `hook` is called before every frame executes

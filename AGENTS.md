@@ -1,6 +1,6 @@
 # AGENTS.md — writing Pmd as an AI agent
 
-Pmd 1.0.25 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
+Pmd 1.0.26 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
 language designed for AI agents to write software in. This file is the short
 operating manual for writing correct `.pds` programs. The full
 reference is `llms-full.txt`; the specification is `SPEC.md`; runnable
@@ -235,7 +235,7 @@ CLI subcommands with `--json`, and MCP tools of the same names:
   prunable sites without running the program. Example:
   `examples/zonemap.pds`. Native AOT is unchanged; no new opcodes
   (116), binary format 1.2, MCP still 20 tools.
-- Packaging (updated in 1.0.25): SQLite is linked statically in
+- Packaging: SQLite is linked statically in
   release binaries, so `cap db` works in musl builds; the musl
   static tarball still cannot dlopen, so interpreter FFI/TLS fail
   there with "Dynamic loading not supported" — use a `-glibc`
@@ -278,7 +278,7 @@ fixed-name config file for parameters, FFI
 `file_read_str "/dev/stdin"` (Linux only, UTF-8, 16 MiB
 cap) for stdin. See `examples/apps/cli_tools/`.
 
-## Repair hardening and static SQLite (1.0.25)
+## Repair hardening and static SQLite (shipped in 1.0.25)
 
 - `pmd repair` / MCP `repair` auto-apply only unambiguous
   verified fixes: unique close name typos (value, function,
@@ -520,3 +520,33 @@ line, and end with `; hint: ...`. MCP failures also carry a stable
   interpreter loads `winsqlite3.dll`/`sqlite3.dll`). `pmd serve`
   serves a first path segment of exactly `.well-known`
   (e.g. `/.well-known/mcp.json`); other dotfiles stay 403.
+
+## Correctness fixes (1.0.26)
+
+- Repair capability policy reads declared capabilities from
+  the assembled program: `cap` with tabs/vertical tabs/form
+  feeds or without commas is still subject to `--deny`
+  (deny wins; `--write` never writes a violating program).
+- Native binaries reserve a frame stack sized from the
+  declared `limit call_depth` and the largest function
+  frame, so deep recursion with many locals (8,000 locals
+  at depth 63, 2,000 at depth 255) runs like the
+  interpreter instead of segfaulting; a reservation over
+  64 GiB or an allocation failure is a deterministic error.
+- MCP `run` keeps the lines printed before a runtime error
+  (`lines` + `error`, `isError: true`), matching CLI
+  stdout, telemetry, and record. Analysis tools report
+  `ok: false` with `isError: false`.
+- JSON `-0` keeps its sign end to end. `json_from_i64` is
+  exact only for `|v| <= 2^53`; larger values round to the
+  nearest f64 (JSON numbers are f64) — use strings for
+  exact big integers.
+- Arena `gen seq_mod p` requires `p > 0`; generator
+  parameters are i32 and out-of-range values are reported
+  as such.
+- Repair never auto-applies a number-to-string conversion
+  for a file path or SQL text (semantic-domain change);
+  it suggests it. Typo repair rewrites the opcode/operand
+  token, not an identically spelled left-hand side.
+- MCP still 22 tools, 293 tests, 116 opcodes, binary
+  format 1.2.
