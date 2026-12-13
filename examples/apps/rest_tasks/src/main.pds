@@ -1,0 +1,771 @@
+# rest_tasks — REST API + SQLite + static web app, written in Pmd.
+#
+#   pmd serve . --port 8080        (from this directory)
+#
+# API (all /api/* routes need header  x-api-token: demo-token
+#      or  Authorization: Bearer demo-token ; demo credential only):
+#   GET    /api/tasks?limit=50&offset=0   list, paginated
+#   POST   /api/tasks                     {"title":"...","done":false}
+#   GET    /api/tasks/<id>
+#   PUT    /api/tasks/<id>                {"title":"...","done":true}
+#   PATCH  /api/tasks/<id>                {"title":"..."} and/or {"done":true}
+#   DELETE /api/tasks/<id>
+# Everything else falls through to static files in public/.
+#
+# The SQLite file `rest_tasks.db` is created in the server's working
+# directory. There are no prepared statements in Pmd, so values reach
+# SQL only after validation: ids/limit/offset are digits-only integers
+# re-rendered from i64, done is 0/1 from a JSON bool, and title is
+# escaped by doubling single quotes (the SQLite string-literal rule;
+# backslash and semicolon are inert inside a quoted literal).
+cap net, stdio, db
+limit call_depth 256
+limit call_budget 100000
+
+fn error_resp(str, str) -> str {
+  %code = param 0
+  %msg = param 1
+  %head = const_str "\napplication/json; charset=utf-8\n{\"error\":\""
+  %h1 = str_concat %code %head
+  %h2 = str_concat %h1 %msg
+  %tail = const_str "\"}"
+  %resp = str_concat %h2 %tail
+  %out = return %resp
+}
+
+fn ok_resp(str, str) -> str {
+  %code = param 0
+  %body = param 1
+  %head = const_str "\napplication/json; charset=utf-8\n"
+  %h1 = str_concat %code %head
+  %resp = str_concat %h1 %body
+  %out = return %resp
+}
+
+fn open_db() -> i64 {
+  %path = const_str "rest_tasks.db"
+  %db = sqlite_open %path
+  %wal = const_str "PRAGMA journal_mode=WAL"
+  %nw = sqlite_exec %db %wal
+  %busy = const_str "PRAGMA busy_timeout=10000"
+  %nb = sqlite_exec %db %busy
+  %ddl = const_str "CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0)"
+  %n0 = sqlite_exec %db %ddl
+  %out = return %db
+}
+
+# Double every single quote: the only escaping a SQLite string
+# literal needs. Slices land on the ASCII quote, so UTF-8 titles
+# stay on char boundaries.
+fn escape_sql(str) -> str {
+  %s = param 0
+  %quote = const_str "'"
+  %idx = str_index_of %s %quote
+  %neg = const_i64 -1
+  %found = cmp_gt_i %idx %neg
+  %j = jump_if_false %found plain
+  %zero = const_i64 0
+  %head = str_slice %s %zero %idx
+  %one = const_i64 1
+  %after = add_i %idx %one
+  %len = str_len %s
+  %tail = str_slice %s %after %len
+  %tail_esc = call escape_sql %tail
+  %two_quotes = const_str "''"
+  %h1 = str_concat %head %two_quotes
+  %resp = str_concat %h1 %tail_esc
+  %out = return %resp
+  label plain:
+  %out2 = return %s
+}
+
+fn starts_digit(str) -> bool {
+  %s = param 0
+  %d0 = const_str "0"
+  %b0 = str_starts_with %s %d0
+  %d1 = const_str "1"
+  %b1 = str_starts_with %s %d1
+  %d2 = const_str "2"
+  %b2 = str_starts_with %s %d2
+  %d3 = const_str "3"
+  %b3 = str_starts_with %s %d3
+  %d4 = const_str "4"
+  %b4 = str_starts_with %s %d4
+  %d5 = const_str "5"
+  %b5 = str_starts_with %s %d5
+  %d6 = const_str "6"
+  %b6 = str_starts_with %s %d6
+  %d7 = const_str "7"
+  %b7 = str_starts_with %s %d7
+  %d8 = const_str "8"
+  %b8 = str_starts_with %s %d8
+  %d9 = const_str "9"
+  %b9 = str_starts_with %s %d9
+  %o1 = or_bool %b0 %b1
+  %o2 = or_bool %o1 %b2
+  %o3 = or_bool %o2 %b3
+  %o4 = or_bool %o3 %b4
+  %o5 = or_bool %o4 %b5
+  %o6 = or_bool %o5 %b6
+  %o7 = or_bool %o6 %b7
+  %o8 = or_bool %o7 %b8
+  %o9 = or_bool %o8 %b9
+  %out = return %o9
+}
+
+fn all_digits(str) -> bool {
+  %s = param 0
+  %len = str_len %s
+  %zero = const_i64 0
+  %nonempty = cmp_gt_i %len %zero
+  %j0 = jump_if_false %nonempty no
+  %first = call starts_digit %s
+  %j1 = jump_if_false %first no
+  %one = const_i64 1
+  %more = cmp_gt_i %len %one
+  %j2 = jump_if_false %more yes
+  %rest = str_slice %s %one %len
+  %rest_ok = call all_digits %rest
+  %out = return %rest_ok
+  label yes:
+  %t = const_bool true
+  %out2 = return %t
+  label no:
+  %f = const_bool false
+  %out3 = return %f
+}
+
+fn has_non_ws(str) -> bool {
+  %s = param 0
+  %len = str_len %s
+  %zero = const_i64 0
+  %nonempty = cmp_gt_i %len %zero
+  %j0 = jump_if_false %nonempty no
+  %sp = const_str " "
+  %is_sp = str_starts_with %s %sp
+  %tab = const_str "\t"
+  %is_tab = str_starts_with %s %tab
+  %nl = const_str "\n"
+  %is_nl = str_starts_with %s %nl
+  %cr = const_str "\r"
+  %is_cr = str_starts_with %s %cr
+  %w1 = or_bool %is_sp %is_tab
+  %w2 = or_bool %w1 %is_nl
+  %is_ws = or_bool %w2 %is_cr
+  %j1 = jump_if_false %is_ws yes
+  %one = const_i64 1
+  %rest = str_slice %s %one %len
+  %rest_ok = call has_non_ws %rest
+  %out = return %rest_ok
+  label yes:
+  %t = const_bool true
+  %out2 = return %t
+  label no:
+  %f = const_bool false
+  %out3 = return %f
+}
+
+# Headers arrive as lower-cased "name: value" lines. Match the whole
+# line (followed by a newline, or at the very end) so a token with a
+# suffix such as demo-tokenXYZ does not pass.
+fn auth_ok(str) -> bool {
+  %headers = param 0
+  %line1 = const_str "x-api-token: demo-token"
+  %line1_nl = const_str "x-api-token: demo-token\n"
+  %line1_crlf = const_str "x-api-token: demo-token\r\n"
+  %a1 = str_contains %headers %line1_nl
+  %a2 = str_contains %headers %line1_crlf
+  %a3 = str_ends_with %headers %line1
+  %line2 = const_str "authorization: Bearer demo-token"
+  %line2_nl = const_str "authorization: Bearer demo-token\n"
+  %line2_crlf = const_str "authorization: Bearer demo-token\r\n"
+  %b1 = str_contains %headers %line2_nl
+  %b2 = str_contains %headers %line2_crlf
+  %b3 = str_ends_with %headers %line2
+  %o1 = or_bool %a1 %a2
+  %o2 = or_bool %o1 %a3
+  %o3 = or_bool %o2 %b1
+  %o4 = or_bool %o3 %b2
+  %o5 = or_bool %o4 %b3
+  %out = return %o5
+}
+
+# Value of &name= in the raw query, or "MISSING" when absent.
+fn query_param(str, str) -> str {
+  %query = param 0
+  %needle = param 1
+  %amp = const_str "&"
+  %hay = str_concat %amp %query
+  %idx = str_index_of %hay %needle
+  %neg = const_i64 -1
+  %found = cmp_gt_i %idx %neg
+  %j = jump_if_false %found missing
+  %needle_len = str_len %needle
+  %start = add_i %idx %needle_len
+  %hay_len = str_len %hay
+  %rest = str_slice %hay %start %hay_len
+  %amp_idx = str_index_of %rest %amp
+  %has_amp = cmp_gt_i %amp_idx %neg
+  %j2 = jump_if_false %has_amp whole
+  %zero = const_i64 0
+  %value = str_slice %rest %zero %amp_idx
+  %out = return %value
+  label whole:
+  %out2 = return %rest
+  label missing:
+  %m = const_str "MISSING"
+  %out3 = return %m
+}
+
+# -1 = invalid; otherwise the limit (default 50, range 1..100).
+fn limit_val(str) -> i64 {
+  %query = param 0
+  %needle = const_str "&limit="
+  %raw = call query_param %query %needle
+  %missing = const_str "MISSING"
+  %is_missing = str_eq %raw %missing
+  %j0 = jump_if_false %is_missing check
+  %def = const_i64 50
+  %out0 = return %def
+  label check:
+  %digits = call all_digits %raw
+  %len = str_len %raw
+  %max_len = const_i64 9
+  %short = cmp_lt_i %len %max_len
+  %ok1 = and_bool %digits %short
+  %j1 = jump_if_false %ok1 invalid
+  %n = str_to_i64 %raw
+  %zero = const_i64 0
+  %ge_one = cmp_gt_i %n %zero
+  %max = const_i64 101
+  %le_hundred = cmp_lt_i %n %max
+  %in_range = and_bool %ge_one %le_hundred
+  %j2 = jump_if_false %in_range invalid
+  %out = return %n
+  label invalid:
+  %neg = const_i64 -1
+  %out2 = return %neg
+}
+
+fn offset_val(str) -> i64 {
+  %query = param 0
+  %needle = const_str "&offset="
+  %raw = call query_param %query %needle
+  %missing = const_str "MISSING"
+  %is_missing = str_eq %raw %missing
+  %j0 = jump_if_false %is_missing check
+  %def = const_i64 0
+  %out0 = return %def
+  label check:
+  %digits = call all_digits %raw
+  %len = str_len %raw
+  %max_len = const_i64 9
+  %short = cmp_lt_i %len %max_len
+  %ok1 = and_bool %digits %short
+  %j1 = jump_if_false %ok1 invalid
+  %n = str_to_i64 %raw
+  %out = return %n
+  label invalid:
+  %neg = const_i64 -1
+  %out2 = return %neg
+}
+
+fn field_type(str, str) -> str {
+  %body = param 0
+  %key = param 1
+  %doc = json_parse %body
+  %value = json_get %doc %key
+  %t = json_type %value
+  %out = return %t
+}
+
+fn get_title(str) -> str {
+  %body = param 0
+  %doc = json_parse %body
+  %key = const_str "title"
+  %value = json_get %doc %key
+  %t = json_type %value
+  %string_type = const_str "string"
+  %is_string = str_eq %t %string_type
+  %fallback_s = const_str ""
+  %fallback = json_from_str %fallback_s
+  %safe = select %is_string %value %fallback
+  %title = json_as_str %safe
+  %out = return %title
+}
+
+fn get_done_i(str) -> i64 {
+  %body = param 0
+  %doc = json_parse %body
+  %key = const_str "done"
+  %value = json_get %doc %key
+  %t = json_type %value
+  %bool_type = const_str "bool"
+  %is_bool = str_eq %t %bool_type
+  %fallback_b = const_bool false
+  %fallback = json_from_bool %fallback_b
+  %safe = select %is_bool %value %fallback
+  %done = json_as_bool %safe
+  %one = const_i64 1
+  %zero = const_i64 0
+  %done_i = select %done %one %zero
+  %out = return %done_i
+}
+
+# Returns "" when the body is acceptable for mode create|put|patch,
+# otherwise a client-facing error message (no double quotes inside).
+fn validate_body(str, str) -> str {
+  %body = param 0
+  %mode = param 1
+  %len = str_len %body
+  %max_body = const_i64 4096
+  %size_ok = cmp_lt_i %len %max_body
+  %j_size = jump_if_false %size_ok e_size
+  %valid = json_valid %body
+  %j_valid = jump_if_false %valid e_json
+  %doc = json_parse %body
+  %doc_type = json_type %doc
+  %object_type = const_str "object"
+  %is_object = str_eq %doc_type %object_type
+  %j_obj = jump_if_false %is_object e_object
+  %title_key = const_str "title"
+  %title_json = json_get %doc %title_key
+  %title_type = json_type %title_json
+  %null_type = const_str "null"
+  %title_missing = str_eq %title_type %null_type
+  %done_key = const_str "done"
+  %done_json = json_get %doc %done_key
+  %done_type = json_type %done_json
+  %done_missing = str_eq %done_type %null_type
+  %patch = const_str "patch"
+  %is_patch = str_eq %mode %patch
+  %put = const_str "put"
+  %is_put = str_eq %mode %put
+  %both_missing = and_bool %title_missing %done_missing
+  %patch_empty = and_bool %is_patch %both_missing
+  %patch_ok = not_bool %patch_empty
+  %j_patch = jump_if_false %patch_ok e_patch_empty
+  %need_title = not_bool %is_patch
+  %title_required_bad = and_bool %need_title %title_missing
+  %title_req_ok = not_bool %title_required_bad
+  %j_treq = jump_if_false %title_req_ok e_title_required
+  %done_required_bad = and_bool %is_put %done_missing
+  %done_req_ok = not_bool %done_required_bad
+  %j_dreq = jump_if_false %done_req_ok e_done_required
+  %string_type = const_str "string"
+  %title_is_string = str_eq %title_type %string_type
+  %title_type_ok = or_bool %title_missing %title_is_string
+  %j_ttype = jump_if_false %title_type_ok e_title_type
+  %bool_type = const_str "bool"
+  %done_is_bool = str_eq %done_type %bool_type
+  %done_type_ok = or_bool %done_missing %done_is_bool
+  %j_dtype = jump_if_false %done_type_ok e_done_type
+  %j_no_title = jump_if_false %title_is_string ok
+  %title = json_as_str %title_json
+  %title_len = str_len %title
+  %one = const_i64 1
+  %zero_v = const_i64 0
+  %nonempty = cmp_gt_i %title_len %zero_v
+  %j_empty = jump_if_false %nonempty e_title_empty
+  %max_title = const_i64 121
+  %short_enough = cmp_lt_i %title_len %max_title
+  %j_long = jump_if_false %short_enough e_title_long
+  %has_text = call has_non_ws %title
+  %j_ws = jump_if_false %has_text e_title_empty
+  %nul = const_str "\0"
+  %has_nul = str_contains %title %nul
+  %nul_ok = not_bool %has_nul
+  %j_nul = jump_if_false %nul_ok e_title_chars
+  label ok:
+  %empty = const_str ""
+  %out = return %empty
+  label e_size:
+  %m1 = const_str "request body too large"
+  %out1 = return %m1
+  label e_json:
+  %m2 = const_str "request body is not valid JSON"
+  %out2 = return %m2
+  label e_object:
+  %m3 = const_str "request body must be a JSON object"
+  %out3 = return %m3
+  label e_patch_empty:
+  %m4 = const_str "patch must include title and/or done"
+  %out4 = return %m4
+  label e_title_required:
+  %m5 = const_str "title is required"
+  %out5 = return %m5
+  label e_done_required:
+  %m6 = const_str "done is required for PUT"
+  %out6 = return %m6
+  label e_title_type:
+  %m7 = const_str "title must be a string"
+  %out7 = return %m7
+  label e_done_type:
+  %m8 = const_str "done must be a boolean"
+  %out8 = return %m8
+  label e_title_empty:
+  %m9 = const_str "title must not be empty"
+  %out9 = return %m9
+  label e_title_long:
+  %m10 = const_str "title must be at most 120 bytes"
+  %out10 = return %m10
+  label e_title_chars:
+  %m11 = const_str "title must not contain NUL"
+  %out11 = return %m11
+}
+
+fn xform_task(json) -> json {
+  %row = param 0
+  %id_key = const_str "id"
+  %id_json = json_get %row %id_key
+  %id = json_as_i64 %id_json
+  %title_key = const_str "title"
+  %title_json = json_get %row %title_key
+  %title = json_as_str %title_json
+  %done_key = const_str "done"
+  %done_json = json_get %row %done_key
+  %done_i = json_as_i64 %done_json
+  %one = const_i64 1
+  %done = cmp_eq_i %done_i %one
+  %empty = json_null
+  %id_v = json_from_i64 %id
+  %o1 = json_set %empty %id_key %id_v
+  %title_v = json_from_str %title
+  %o2 = json_set %o1 %title_key %title_v
+  %done_v = json_from_bool %done
+  %o3 = json_set %o2 %done_key %done_v
+  %out = return %o3
+}
+
+fn build_list(json, i64, json) -> json {
+  %doc = param 0
+  %idx = param 1
+  %acc = param 2
+  %len = json_len %doc
+  %more = cmp_lt_i %idx %len
+  %j = jump_if_false %more finish
+  %row = json_at %doc %idx
+  %task = call xform_task %row
+  %acc2 = json_push %acc %task
+  %one = const_i64 1
+  %next = add_i %idx %one
+  %rest = call build_list %doc %next %acc2
+  %out = return %rest
+  label finish:
+  %out2 = return %acc
+}
+
+# rows is a non-empty JSON array string from sqlite_query.
+fn row_resp(str, str) -> str {
+  %code = param 0
+  %rows = param 1
+  %doc = json_parse %rows
+  %zero = const_i64 0
+  %row = json_at %doc %zero
+  %task = call xform_task %row
+  %empty = json_null
+  %task_key = const_str "task"
+  %obj = json_set %empty %task_key %task
+  %body = json_stringify %obj
+  %resp = call ok_resp %code %body
+  %out = return %resp
+}
+
+fn not_found() -> str {
+  %code = const_str "404"
+  %msg = const_str "not found"
+  %resp = call error_resp %code %msg
+  %out = return %resp
+}
+
+fn list_tasks(str) -> str {
+  %query = param 0
+  %limit = call limit_val %query
+  %zero = const_i64 0
+  %limit_ok = cmp_gt_i %limit %zero
+  %j_limit = jump_if_false %limit_ok e_limit
+  %offset = call offset_val %query
+  %neg = const_i64 -1
+  %offset_ok = cmp_gt_i %offset %neg
+  %j_offset = jump_if_false %offset_ok e_offset
+  %db = call open_db
+  %limit_s = i64_to_str %limit
+  %offset_s = i64_to_str %offset
+  %sql_a = const_str "SELECT id, title, done FROM tasks ORDER BY id LIMIT "
+  %sql_b = str_concat %sql_a %limit_s
+  %sql_c = const_str " OFFSET "
+  %sql_d = str_concat %sql_b %sql_c
+  %sql = str_concat %sql_d %offset_s
+  %rows = sqlite_query %db %sql
+  %count_q = const_str "SELECT COUNT(*) AS n FROM tasks"
+  %count_rows = sqlite_query %db %count_q
+  %closed = sqlite_close %db
+  %count_doc = json_parse %count_rows
+  %count_row = json_at %count_doc %zero
+  %n_key = const_str "n"
+  %n_json = json_get %count_row %n_key
+  %total = json_as_i64 %n_json
+  %doc = json_parse %rows
+  %empty_arr_s = const_str "[]"
+  %empty_arr = json_parse %empty_arr_s
+  %tasks = call build_list %doc %zero %empty_arr
+  %empty = json_null
+  %tasks_key = const_str "tasks"
+  %o1 = json_set %empty %tasks_key %tasks
+  %total_key = const_str "total"
+  %total_v = json_from_i64 %total
+  %o2 = json_set %o1 %total_key %total_v
+  %limit_key = const_str "limit"
+  %limit_v = json_from_i64 %limit
+  %o3 = json_set %o2 %limit_key %limit_v
+  %offset_key = const_str "offset"
+  %offset_v = json_from_i64 %offset
+  %o4 = json_set %o3 %offset_key %offset_v
+  %body = json_stringify %o4
+  %code = const_str "200"
+  %resp = call ok_resp %code %body
+  %out = return %resp
+  label e_limit:
+  %c1 = const_str "400"
+  %m1 = const_str "limit must be an integer between 1 and 100"
+  %r1 = call error_resp %c1 %m1
+  %out1 = return %r1
+  label e_offset:
+  %c2 = const_str "400"
+  %m2 = const_str "offset must be a non-negative integer"
+  %r2 = call error_resp %c2 %m2
+  %out2 = return %r2
+}
+
+fn get_task(i64) -> str {
+  %id = param 0
+  %db = call open_db
+  %id_s = i64_to_str %id
+  %sql_a = const_str "SELECT id, title, done FROM tasks WHERE id = "
+  %sql = str_concat %sql_a %id_s
+  %rows = sqlite_query %db %sql
+  %closed = sqlite_close %db
+  %empty_rows = const_str "[]"
+  %is_empty = str_eq %rows %empty_rows
+  %j = jump_if_false %is_empty found
+  %resp404 = call not_found
+  %out404 = return %resp404
+  label found:
+  %code = const_str "200"
+  %resp = call row_resp %code %rows
+  %out = return %resp
+}
+
+fn create_task(str) -> str {
+  %body = param 0
+  %mode = const_str "create"
+  %msg = call validate_body %body %mode
+  %msg_len = str_len %msg
+  %zero = const_i64 0
+  %msg_empty = cmp_eq_i %msg_len %zero
+  %j = jump_if_false %msg_empty bad
+  %title = call get_title %body
+  %esc = call escape_sql %title
+  %done_i = call get_done_i %body
+  %done_s = i64_to_str %done_i
+  %db = call open_db
+  %sql_a = const_str "INSERT INTO tasks (title, done) VALUES ('"
+  %sql_b = str_concat %sql_a %esc
+  %sql_c = const_str "', "
+  %sql_d = str_concat %sql_b %sql_c
+  %sql_e = str_concat %sql_d %done_s
+  %sql_f = const_str ") RETURNING id, title, done"
+  %sql = str_concat %sql_e %sql_f
+  %rows = sqlite_query %db %sql
+  %closed = sqlite_close %db
+  %code = const_str "201"
+  %resp = call row_resp %code %rows
+  %out = return %resp
+  label bad:
+  %c1 = const_str "400"
+  %r1 = call error_resp %c1 %msg
+  %out1 = return %r1
+}
+
+fn update_task(i64, str, bool) -> str {
+  %id = param 0
+  %body = param 1
+  %is_put = param 2
+  %put_mode = const_str "put"
+  %patch_mode = const_str "patch"
+  %mode = select %is_put %put_mode %patch_mode
+  %msg = call validate_body %body %mode
+  %msg_len = str_len %msg
+  %zero = const_i64 0
+  %msg_empty = cmp_eq_i %msg_len %zero
+  %j = jump_if_false %msg_empty bad
+  %title_key = const_str "title"
+  %title_type = call field_type %body %title_key
+  %null_type = const_str "null"
+  %title_missing = str_eq %title_type %null_type
+  %has_title = not_bool %title_missing
+  %done_key = const_str "done"
+  %done_type = call field_type %body %done_key
+  %done_missing = str_eq %done_type %null_type
+  %has_done = not_bool %done_missing
+  %title = call get_title %body
+  %esc = call escape_sql %title
+  %done_i = call get_done_i %body
+  %done_s = i64_to_str %done_i
+  %set_title_a = const_str "title = '"
+  %set_title_b = str_concat %set_title_a %esc
+  %quote = const_str "'"
+  %set_title_full = str_concat %set_title_b %quote
+  %empty = const_str ""
+  %set_title = select %has_title %set_title_full %empty
+  %comma_done_a = const_str ", done = "
+  %comma_done = str_concat %comma_done_a %done_s
+  %plain_done_a = const_str "done = "
+  %plain_done = str_concat %plain_done_a %done_s
+  %done_clause = select %has_title %comma_done %plain_done
+  %set_done = select %has_done %done_clause %empty
+  %set_clause = str_concat %set_title %set_done
+  %id_s = i64_to_str %id
+  %db = call open_db
+  %sql_a = const_str "UPDATE tasks SET "
+  %sql_b = str_concat %sql_a %set_clause
+  %sql_c = const_str " WHERE id = "
+  %sql_d = str_concat %sql_b %sql_c
+  %sql_e = str_concat %sql_d %id_s
+  %sql_f = const_str " RETURNING id, title, done"
+  %sql = str_concat %sql_e %sql_f
+  %rows = sqlite_query %db %sql
+  %closed = sqlite_close %db
+  %empty_rows = const_str "[]"
+  %is_empty = str_eq %rows %empty_rows
+  %j2 = jump_if_false %is_empty found
+  %resp404 = call not_found
+  %out404 = return %resp404
+  label found:
+  %code = const_str "200"
+  %resp = call row_resp %code %rows
+  %out = return %resp
+  label bad:
+  %c1 = const_str "400"
+  %r1 = call error_resp %c1 %msg
+  %out1 = return %r1
+}
+
+fn delete_task(i64) -> str {
+  %id = param 0
+  %db = call open_db
+  %id_s = i64_to_str %id
+  %sql_a = const_str "DELETE FROM tasks WHERE id = "
+  %sql_b = str_concat %sql_a %id_s
+  %sql_c = const_str " RETURNING id"
+  %sql = str_concat %sql_b %sql_c
+  %rows = sqlite_query %db %sql
+  %closed = sqlite_close %db
+  %empty_rows = const_str "[]"
+  %is_empty = str_eq %rows %empty_rows
+  %j = jump_if_false %is_empty found
+  %resp404 = call not_found
+  %out404 = return %resp404
+  label found:
+  %body_a = const_str "{\"deleted\":true,\"id\":"
+  %body_b = str_concat %body_a %id_s
+  %close_brace = const_str "}"
+  %body = str_concat %body_b %close_brace
+  %code = const_str "200"
+  %resp = call ok_resp %code %body
+  %out = return %resp
+}
+
+fn handle(str, str, str, str, str) -> str {
+  %method = param 0
+  %path = param 1
+  %query = param 2
+  %body = param 3
+  %headers = param 4
+  %get = const_str "GET"
+  %is_get = str_eq %method %get
+  %post = const_str "POST"
+  %is_post = str_eq %method %post
+  %put = const_str "PUT"
+  %is_put = str_eq %method %put
+  %patch = const_str "PATCH"
+  %is_patch = str_eq %method %patch
+  %delete = const_str "DELETE"
+  %is_delete = str_eq %method %delete
+  %api_prefix = const_str "/api/"
+  %is_api = str_starts_with %path %api_prefix
+  %j_api = jump_if_false %is_api static_or_405
+  %authed = call auth_ok %headers
+  %j_auth = jump_if_false %authed unauthorized
+  %tasks_path = const_str "/api/tasks"
+  %is_tasks = str_eq %path %tasks_path
+  %j_tasks = jump_if_false %is_tasks check_item
+  %j_list = jump_if_false %is_get check_create
+  %list = call list_tasks %query
+  %out_list = return %list
+  label check_create:
+  %j_create = jump_if_false %is_post collection_405
+  %created = call create_task %body
+  %out_created = return %created
+  label collection_405:
+  %c405 = const_str "405"
+  %m405 = const_str "method not allowed on /api/tasks; use GET or POST"
+  %r405 = call error_resp %c405 %m405
+  %out405 = return %r405
+  label check_item:
+  %item_prefix = const_str "/api/tasks/"
+  %is_item = str_starts_with %path %item_prefix
+  %j_item = jump_if_false %is_item api_404
+  %path_len = str_len %path
+  %prefix_len = const_i64 11
+  %id_str = str_slice %path %prefix_len %path_len
+  %id_digits = call all_digits %id_str
+  %id_len = str_len %id_str
+  %max_id_len = const_i64 19
+  %id_short = cmp_lt_i %id_len %max_id_len
+  %id_ok = and_bool %id_digits %id_short
+  %j_id = jump_if_false %id_ok api_404
+  %id = str_to_i64 %id_str
+  %j_get = jump_if_false %is_get check_put
+  %got = call get_task %id
+  %out_got = return %got
+  label check_put:
+  %j_put = jump_if_false %is_put check_patch
+  %t = const_bool true
+  %updated = call update_task %id %body %t
+  %out_put = return %updated
+  label check_patch:
+  %j_patch = jump_if_false %is_patch check_delete
+  %f = const_bool false
+  %patched = call update_task %id %body %f
+  %out_patch = return %patched
+  label check_delete:
+  %j_delete = jump_if_false %is_delete item_405
+  %deleted = call delete_task %id
+  %out_delete = return %deleted
+  label item_405:
+  %ci405 = const_str "405"
+  %mi405 = const_str "method not allowed on /api/tasks/<id>; use GET, PUT, PATCH or DELETE"
+  %ri405 = call error_resp %ci405 %mi405
+  %out_i405 = return %ri405
+  label api_404:
+  %resp404 = call not_found
+  %out404 = return %resp404
+  label unauthorized:
+  %c401 = const_str "401"
+  %m401 = const_str "missing or invalid api token"
+  %r401 = call error_resp %c401 %m401
+  %out401 = return %r401
+  label static_or_405:
+  %j_static = jump_if_false %is_get static_405
+  %pass_resp = const_str "0\ntext/plain; charset=utf-8\n"
+  %out_pass = return %pass_resp
+  label static_405:
+  %cs405 = const_str "405"
+  %ms405 = const_str "method not allowed"
+  %rs405 = call error_resp %cs405 %ms405
+  %out_s405 = return %rs405
+}
+
+%hint = const_str "rest_tasks handler. Start the server with: pmd serve . --port 8080"
+%printed = print_str %hint

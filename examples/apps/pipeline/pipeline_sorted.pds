@@ -1,0 +1,34 @@
+# Data pipeline over a sorted arena column: values 0..262143.
+# Computed first: fused 3-binop map + filter-reduce,
+#   ((x*2)+3)*0.5 = x+1.5 kept where x+1.5 > 200000.5 (x > 199999).
+# Then ZoneMap filter-reduce (cmp + select_zero + reduce_sum,
+# x > 200000) and filter-count (cmp + reduce_count, x > 250000).
+# The fused chain is written first for readability; since 1.0.24
+# the ZoneMap sites are detected regardless of pattern order.
+# All values are exact binary fractions, so interpreter, native AOT,
+# ZoneMap on/off and fusion on/off must agree bit-for-bit.
+# Prints: zonemap sum, zonemap count, fused sum.
+cap stdio
+schedule chunk 8192 workers 2 fusion on
+arena a f64 262144 gen seq
+%v = load_arena a
+%two = const_f64 2
+%three = const_f64 3
+%half = const_f64 0.5
+%t3 = const_f64 200000.5
+%a = mul_f %v %two
+%b = add_f %a %three
+%c = mul_f %b %half
+%m3 = cmp_gt_f %c %t3
+%s3 = select_zero %m3 %c
+%r3 = reduce_sum %s3
+%t1 = const_f64 200000
+%m1 = cmp_gt_f %v %t1
+%s1 = select_zero %m1 %v
+%r1 = reduce_sum %s1
+%t2 = const_f64 250000
+%m2 = cmp_gt_f %v %t2
+%c2 = reduce_count %m2
+%p1 = print_f %r1
+%p2 = print_i %c2
+%p3 = print_f %r3

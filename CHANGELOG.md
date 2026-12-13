@@ -7,6 +7,77 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 for the toolchain. The `.pd` binary format is versioned separately; see
 `SPEC.md`.
 
+## [1.0.24] - 2026-12-13
+
+Application-hardening fixes found by building complete example
+applications, plus those applications in `examples/apps/`.
+Binary format 1.2 and the 116-opcode set are unchanged: there
+is no new opcode and program semantics do not change. MCP
+stays at 22 tools.
+
+### Fixed
+
+- **Native x86_64 segfault for host-effect opcodes inside a
+  function.** `file_exists`, `file_read_str`, `ffi_call_*`,
+  `time_now_ms` (and the other embedded-runtime opcodes) inside
+  a `fn` crashed the native binary with SIGSEGV when the call
+  depth was even; the interpreter was correct, and one more
+  nesting level worked again. Root cause: segment prologues did
+  not align the stack, so the embedded runtime (compiled SysV
+  code with aligned SSE) was entered on the wrong stack parity
+  depending on call depth. The prologue now aligns `rsp` so
+  every segment runs at the same parity at any depth
+  (recursion included). AArch64 was unaffected (its stack stays
+  16-byte aligned). Regression tests cover the host-op matrix
+  inside functions at even/odd/recursive depths, interpreter
+  vs native, register allocation on and off.
+- **Interpreter stdout loss and reordering.** Printed lines
+  were collected and only emitted by `pmd run` after a
+  successful run, so output was lost when a runtime error or
+  an FFI `exit` ended the program and reordered after direct
+  FFI `write` output; native binaries print immediately.
+  `pmd run` now streams each line (write + flush) as it
+  executes — the library exposes `run_streaming` /
+  `run_with_schedule_streaming` with an `OutputSink` — so
+  stdout survives errors and FFI exit and stays in program
+  order, matching native byte-for-byte.
+- **ZoneMap site dropped by a later derived-vector
+  filter-reduce.** Pattern detection treated every frame's
+  `imm` field as a frame reference, so a later constant whose
+  pool index numerically equalled an intermediate frame made
+  `pmd zonemap` drop the earlier prunable site and its block
+  skipping (results stayed correct). Detection now counts
+  only fields that actually hold frame indices for each
+  opcode (plus jump/loop targets); sites are reported and
+  used regardless of pattern order.
+
+### Added
+
+- **Example applications** (`examples/apps/`): `rest_tasks`
+  (REST API + SQLite + static web UI, handler in Pmd),
+  `cli_tools` (config-file CLI, JSON/file processing, FFI
+  env/stderr/exit-code tools), and `pipeline` (SIMD fusion,
+  ZoneMap, columnar, autotune, certify/formal, ownership,
+  telemetry, difftest). Each has an independent Python
+  acceptance suite with an oracle and interpreter/native
+  parity checks: 62 checks, 60 cases / 417 checks, and 76
+  checks respectively, all passing on 1.0.24.
+- Interpreter dead-source (take) analysis now uses a bitmap
+  instead of a hash set for its per-frame check.
+
+### Measured
+
+- Focused regression gate against a same-session 1.0.23
+  baseline built from source (interleaved, best/median of 15,
+  ms; outputs asserted identical): no workload regressed
+  beyond shared-host noise. The ZoneMap repro (sorted arena,
+  derived filter-reduce after the pattern) now reports its
+  site and runs 7.0 ms with skipping vs 8.2 ms with
+  `PMD_ZONEMAP=off` (best of 15, whole CLI invocation).
+  Verification: difftest seed 20261213 passes 10,000/10,000 +
+  200 native; 279 tests. Full table in
+  `benchmarks/RESULTS.md`.
+
 ## [1.0.23] - 2026-12-13
 
 Formal soundness verification for a core opcode fragment.

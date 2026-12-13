@@ -1,0 +1,23 @@
+# Versioned-ownership pipeline: owned buffer 0..65535, snapshot,
+# mutate to x+10 (consuming the live token), then ZoneMap
+# filter-reduce + filter-count on the new generation. The old
+# snapshot stays readable; its total is printed last-but-one.
+# Line 1: sum of (x+10) where x+10 > 65000.  Line 2: old total.
+# Line 3: count of (x+10) > 65500.
+cap stdio
+own buf vec_f64 65536 gen seq
+%snap = own_snapshot buf
+%ten = const_f64 10
+%next = add_f %snap %ten
+%tok2 = own_mutate %snap %next
+%t1 = const_f64 65000
+%m1 = cmp_gt_f %tok2 %t1
+%s1 = select_zero %m1 %tok2
+%r1 = reduce_sum %s1
+%old = reduce_sum %snap
+%t2 = const_f64 65500
+%m2 = cmp_gt_f %tok2 %t2
+%c2 = reduce_count %m2
+%p1 = print_f %r1
+%p2 = print_f %old
+%p3 = print_i %c2

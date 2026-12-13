@@ -4931,6 +4931,7 @@ pub(crate) fn step_limit_unreachable(prog: &Program) -> bool {
     total <= MAX_STEPS as u128
 }
 
+#[inline]
 fn get(slots: &[Option<Value>], seg_start: usize, idx: i32, pc: usize) -> Result<Value, String> {
     if idx < seg_start as i32 {
         return Err(format!("frame {pc}: value %{idx} is outside this segment"));
@@ -5055,6 +5056,7 @@ fn as_json(v: Value, pc: usize) -> Result<Arc<JsonValue>, String> {
 /// Move a slot value out, leaving the slot empty. Only used where
 /// dead-source analysis proved the slot is never read again on any
 /// path that does not first redefine it (1.0.6).
+#[inline]
 fn take_slot(
     slots: &mut [Option<Value>],
     seg_start: usize,
@@ -5083,7 +5085,7 @@ fn last_shares(last: &Option<Value>, v: &Value) -> bool {
 }
 
 /// Which frame fields hold slot operands (a, b, imm).
-fn operand_fields(op: Op) -> (bool, bool, bool) {
+pub(crate) fn operand_fields(op: Op) -> (bool, bool, bool) {
     match op {
         Op::ConstF64
         | Op::ConstI64
@@ -5169,6 +5171,11 @@ pub const DEBUG_QUIT: &str = "debugger quit";
 /// A per-frame debug hook (see `run_with_debug_hook`).
 pub type DebugHook = Box<dyn FnMut(&DebugEvent) -> DebugAction + Send>;
 
+/// A streaming sink for printed lines (see `run_streaming`):
+/// called with each line as the print opcode executes, before
+/// execution continues. Returning `Err` fails the print frame.
+pub type OutputSink = Box<dyn FnMut(&str) -> Result<(), String> + Send>;
+
 /// One frame about to execute, handed to a debug hook (Phase 8).
 /// Slots are the current segment's SSA values (`slots[i]` is frame
 /// `segment_start + i`, `None` until computed).
@@ -5195,7 +5202,7 @@ pub struct DebugEvent<'a> {
 /// Per-segment dead-source cache, indexed by segment start:
 /// `(segment end, candidate frames)`; `None` candidates means the
 /// segment has none (see `Executor::take_cache`).
-type TakeCache = Vec<Option<(usize, Option<Arc<HashSet<usize>>>)>>;
+type TakeCache = Vec<Option<(usize, Option<Arc<Vec<bool>>>)>>;
 
 struct Executor<'a, const TELEMETRY: bool> {
     prog: &'a Program,
@@ -5260,6 +5267,13 @@ struct Executor<'a, const TELEMETRY: bool> {
     /// Cache of prunable pattern sites by frame (pattern shape is
     /// static; only the threshold/data vary per execution).
     zonemap_sites: HashMap<usize, Option<zonemap::SiteEvidence>>,
+    /// Optional streaming sink for printed lines (1.0.24): when
+    /// set, each line is handed to the sink as it is printed, so
+    /// output already emitted survives a later runtime error or
+    /// an FFI call that ends the process, and stays ordered
+    /// against direct FFI writes — matching native stdout. Kept
+    /// last so the hot fields above keep their layout.
+    out_sink: Option<OutputSink>,
 }
 
 impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
@@ -5301,6 +5315,7 @@ impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
                 .unwrap_or(true),
             zonemap_stats: zonemap::ScanStats::default(),
             zonemap_sites: HashMap::new(),
+            out_sink: None,
         }
     }
 }
@@ -5321,6 +5336,16 @@ fn host_schedule(prog_hint: &ScheduleHint) -> EffectiveSchedule {
 }
 
 impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
+    /// Record a printed line and stream it to the sink (if any)
+    /// immediately, before the next frame executes.
+    fn emit_line(&mut self, line: String) -> Result<(), String> {
+        if let Some(sink) = &mut self.out_sink {
+            sink(&line)?;
+        }
+        self.out.lines.push(line);
+        Ok(())
+    }
+
     fn next_u64(&mut self) -> u64 {
         // SplitMix64: a small, well-known deterministic PRNG.
         // Not cryptographic.
@@ -5498,7 +5523,7 @@ impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
         // after), move the value out of its slot instead of cloning
         // it, so Arc::make_mut / Arc::try_unwrap can mutate in place
         // with no copy. Conservative: any doubt keeps the clone.
-        let take_source: Option<Arc<HashSet<usize>>> = if let Some(cached) = self
+        let take_source: Option<Arc<Vec<bool>>> = if let Some(cached) = self
             .take_cache
             .get(start)
             .and_then(|entry| entry.as_ref())
@@ -5567,10 +5592,17 @@ impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
                 }
                 set
             };
+            // Bitmap indexed by pc - start: the per-frame check in
+            // the array-set / json arms is an array read, not a
+            // hash lookup (1.0.24).
             let arc = if set.is_empty() {
                 None
             } else {
-                Some(Arc::new(set))
+                let mut bitmap = vec![false; end - start];
+                for q in set {
+                    bitmap[q - start] = true;
+                }
+                Some(Arc::new(bitmap))
             };
             if self.take_cache.len() <= start {
                 self.take_cache.resize_with(start + 1, || None);
@@ -6033,7 +6065,7 @@ impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
                     let v = self.effect(pc, "print_f", JsonValue::Str(line.clone()), |_| {
                         Ok(Value::F64(x))
                     })?;
-                    self.out.lines.push(line);
+                    self.emit_line(line)?;
                     v
                 }
                 Op::PrintI => {
@@ -6042,7 +6074,7 @@ impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
                     let v = self.effect(pc, "print_i", JsonValue::Str(line.clone()), |_| {
                         Ok(Value::I64(x))
                     })?;
-                    self.out.lines.push(line);
+                    self.emit_line(line)?;
                     v
                 }
                 Op::PrintStr => {
@@ -6050,7 +6082,7 @@ impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
                     let v = self.effect(pc, "print_str", JsonValue::Str(s.clone()), |_| {
                         Ok(Value::Str(s.clone()))
                     })?;
-                    self.out.lines.push(s);
+                    self.emit_line(s)?;
                     v
                 }
                 Op::PrintBool => {
@@ -6059,7 +6091,7 @@ impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
                     let v = self.effect(pc, "print_bool", JsonValue::Str(line.clone()), |_| {
                         Ok(Value::Bool(b))
                     })?;
-                    self.out.lines.push(line);
+                    self.emit_line(line)?;
                     v
                 }
                 Op::JumpIfFalse => {
@@ -6252,8 +6284,7 @@ impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
                     Value::I64(xs[idx])
                 }
                 Op::ArrayI64Set => {
-                    let mut xs = match if take_source.as_ref().is_some_and(|set| set.contains(&pc))
-                    {
+                    let mut xs = match if take_source.as_ref().is_some_and(|set| set[pc - start]) {
                         {
                             if let Ok(v) = peek_slot(slots, start, f.a, pc) {
                                 if last_shares(&self.out.last, v) {
@@ -6294,8 +6325,7 @@ impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
                     Value::F64(xs[idx])
                 }
                 Op::ArrayF64Set => {
-                    let mut xs = match if take_source.as_ref().is_some_and(|set| set.contains(&pc))
-                    {
+                    let mut xs = match if take_source.as_ref().is_some_and(|set| set[pc - start]) {
                         {
                             if let Ok(v) = peek_slot(slots, start, f.a, pc) {
                                 if last_shares(&self.out.last, v) {
@@ -6481,7 +6511,7 @@ impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
                 )?))),
                 Op::JsonPush => {
                     let j = as_json(
-                        if take_source.as_ref().is_some_and(|set| set.contains(&pc)) {
+                        if take_source.as_ref().is_some_and(|set| set[pc - start]) {
                             {
                                 if let Ok(v) = peek_slot(slots, start, f.a, pc) {
                                     if last_shares(&self.out.last, v) {
@@ -6516,7 +6546,7 @@ impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
                 }
                 Op::JsonSet => {
                     let j = as_json(
-                        if take_source.as_ref().is_some_and(|set| set.contains(&pc)) {
+                        if take_source.as_ref().is_some_and(|set| set[pc - start]) {
                             {
                                 if let Ok(v) = peek_slot(slots, start, f.a, pc) {
                                     if last_shares(&self.out.last, v) {
@@ -7550,39 +7580,57 @@ fn sqlite_close(_handle: i64, pc: usize) -> Result<bool, String> {
 /// host thread's stack, even in debug builds where interpreter frames
 /// are large.
 pub fn run(prog: &Program) -> Result<RunOutput, String> {
-    verify(prog)?;
-    std::thread::scope(|scope| {
-        let handle = std::thread::Builder::new()
-            .name("pmd-interpreter".to_string())
-            .stack_size(256 * 1024 * 1024)
-            .spawn_scoped(scope, || {
-                let mut exec = Executor::<false>::new(prog, EffectMode::Live, None);
-                exec.exec_segment(prog.main_entry, prog.frames.len(), &[], &[], 0)?;
-                Ok(exec.out)
-            })
-            .map_err(|e| format!("cannot spawn interpreter thread: {e}"))?;
-        handle
-            .join()
-            .map_err(|_| "interpreter thread panicked".to_string())?
-    })
+    run_impl(prog, None, None)
+}
+
+/// Like `run`, but each printed line is handed to `sink` as it is
+/// printed (1.0.24), before execution continues. The CLI uses this
+/// to write+flush stdout per line, so output survives a later
+/// runtime error or an FFI call that ends the process (`exit`)
+/// and stays ordered against direct FFI `write` calls — the same
+/// stdout behaviour as a native binary. Lines are still collected
+/// in the returned `RunOutput`.
+pub fn run_streaming(prog: &Program, sink: OutputSink) -> Result<RunOutput, String> {
+    run_impl(prog, None, Some(sink))
 }
 
 /// Like `run`, with a host schedule override overlaid on the
 /// program's hint (1.0.17). `None` disables hints entirely
 /// (baseline scheduling). Results are identical either way.
 pub fn run_with_schedule(prog: &Program, over: Option<&ScheduleHint>) -> Result<RunOutput, String> {
+    run_impl(prog, Some(over), None)
+}
+
+/// `run_with_schedule` with a streaming output sink (see
+/// `run_streaming`).
+pub fn run_with_schedule_streaming(
+    prog: &Program,
+    over: Option<&ScheduleHint>,
+    sink: OutputSink,
+) -> Result<RunOutput, String> {
+    run_impl(prog, Some(over), Some(sink))
+}
+
+fn run_impl(
+    prog: &Program,
+    schedule_over: Option<Option<&ScheduleHint>>,
+    sink: Option<OutputSink>,
+) -> Result<RunOutput, String> {
     verify(prog)?;
-    let schedule = match over {
+    let schedule = schedule_over.map(|over| match over {
         Some(h) => prog.schedule.overlay(h).effective(),
         None => ScheduleHint::default().effective(),
-    };
+    });
     std::thread::scope(|scope| {
         let handle = std::thread::Builder::new()
             .name("pmd-interpreter".to_string())
             .stack_size(256 * 1024 * 1024)
-            .spawn_scoped(scope, || {
+            .spawn_scoped(scope, move || {
                 let mut exec = Executor::<false>::new(prog, EffectMode::Live, None);
-                exec.schedule = schedule;
+                if let Some(schedule) = schedule {
+                    exec.schedule = schedule;
+                }
+                exec.out_sink = sink;
                 exec.exec_segment(prog.main_entry, prog.frames.len(), &[], &[], 0)?;
                 Ok(exec.out)
             })

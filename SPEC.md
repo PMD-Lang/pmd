@@ -1772,3 +1772,57 @@ any target, whole-program memory safety of the host runtime,
 and program correctness. No opcode is added (116), binary
 format 1.2 is unchanged, and measured proving/checking costs
 are in `benchmarks/RESULTS.md`.
+
+## 27. Application hardening and example applications (1.0.24)
+
+No opcode is added (116), binary format 1.2 is unchanged, and
+program semantics do not change. Three defects found by
+building complete applications are fixed, and the
+applications ship in `examples/apps/`:
+
+- **Host-effect opcodes inside functions (native x86_64).**
+  Every opcode, including the embedded-runtime host
+  operations (`file_*`, `ffi_call_*`, `time_now_ms`, SQLite,
+  random, JSON/string runtime ops), may execute inside a
+  function at any call depth, with the same result as the
+  interpreter. Before 1.0.24 the native segment prologue did
+  not align the stack, so the embedded runtime was entered
+  on the wrong stack parity at even call depths and
+  host-effect opcodes inside a function segfaulted. Segment
+  prologues now align `rsp` so every segment runs at the
+  same parity regardless of depth, including recursion.
+  AArch64 already kept its stack 16-byte aligned.
+- **Streaming stdout.** Under `pmd run`, each `print_*` line
+  is written and flushed to stdout as it executes, in
+  program order against direct FFI `write` calls. Output
+  printed before a runtime error or an FFI `exit` is kept,
+  matching native binaries byte-for-byte. The library
+  exposes this as `run_streaming` /
+  `run_with_schedule_streaming` with an `OutputSink`; plain
+  `run` still collects lines in `RunOutput` for hosts (MCP,
+  HTTP handlers, replay).
+- **ZoneMap site detection.** A prunable filter/reduce
+  pattern (§24) is reported by `pmd zonemap` and used for
+  block skipping regardless of what follows it. Detection
+  counts only frame fields that actually hold frame indices
+  for each opcode (plus jump/loop targets); constant-pool,
+  arena, function, and literal indices in `imm` are not
+  frame references. Before 1.0.24 a later constant whose
+  pool index equalled an intermediate frame dropped the
+  site and its skipping (results stayed correct).
+
+Example applications (`examples/apps/`): `rest_tasks`
+(REST API + SQLite + static web UI, handler in Pmd),
+`cli_tools` (config-file CLI, JSON/file processing, FFI
+env/stderr/exit-code tools), and `pipeline` (fusion,
+ZoneMap, columnar, autotune, certify/formal, ownership,
+telemetry, difftest), each with an independent Python
+acceptance suite (62 checks; 60 cases / 417 checks; 76
+checks). The CLI limits they document are part of the
+honest scope: there is no argv/env/stdin/exit-code/stderr
+opcode — parameters come from a fixed-name config file,
+environment from FFI `setenv`/`getenv`, stderr and exit
+codes from FFI `write(2, ...)`/`exit(code)`, stdin from
+`file_read_str "/dev/stdin"` on Linux only (UTF-8, 16 MiB
+cap); JSON input is capped at about 16 MiB. See
+`docs/LIMITATIONS.md`.

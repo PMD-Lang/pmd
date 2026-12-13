@@ -392,20 +392,43 @@ pub fn pattern_at(prog: &Program, pc: usize) -> Option<SiteEvidence> {
 }
 
 /// True when frames `first..last` (the pattern intermediates) are
-/// referenced by no frame outside `first..=last`. Conservative:
-/// any operand field mentioning them counts as a use.
+/// referenced by no frame outside `first..=last`. Only fields that
+/// actually hold a frame index for that opcode count as a use:
+/// `imm` is a constant-pool index / arena index / function index /
+/// literal for most opcodes, and treating it as a frame reference
+/// dropped real sites whenever a later constant's pool index
+/// numerically equalled an intermediate frame (fixed in 1.0.24).
+/// Jump/loop targets in `imm` do count — control flow must not
+/// land inside the pattern.
 fn intermediates_dead(prog: &Program, first: usize, last: usize) -> bool {
     for (q, fr) in prog.frames.iter().enumerate() {
         if (first..=last).contains(&q) {
             continue;
         }
-        for v in [fr.a, fr.b, fr.imm] {
-            if v >= first as i32 && v < last as i32 {
+        let (use_a, use_b, use_imm) = operand_frame_fields(fr.op, fr.flags);
+        for (used, v) in [(use_a, fr.a), (use_b, fr.b), (use_imm, fr.imm)] {
+            if used && v >= first as i32 && v < last as i32 {
                 return false;
             }
         }
     }
     true
+}
+
+/// Which of (a, b, imm) hold frame indices for this opcode:
+/// the shared operand table, plus control-flow targets in `imm`
+/// (jump/loop), which must not land on a pattern intermediate.
+/// `own_mutate` reads token + value operands.
+fn operand_frame_fields(op: Op, flags: u8) -> (bool, bool, bool) {
+    if op == Op::LoadArena && flags == crate::ownership::OWN_MUTATE {
+        return (true, true, false);
+    }
+    match op {
+        Op::JumpIfFalse | Op::LoopStart => (true, false, true),
+        // imm is the matching loop_start frame.
+        Op::LoopEnd => (false, false, true),
+        _ => crate::operand_fields(op),
+    }
 }
 
 impl ZoneMapReport {

@@ -1,0 +1,549 @@
+# json_processor: filter + aggregate a JSON array of records from a file.
+#
+# Pmd has no argv/env/stdin opcode, so parameters come from a fixed-name
+# config file in the current directory: json_processor.config.json
+# (optional; defaults below). Config fields, all optional:
+#   {"input":"input.json","output":"output.jsonl","summary":"summary.json",
+#    "min_score":0.0,"require_active":false}
+# A field that is present with the wrong type is a config error.
+#
+# Input: JSON array of records
+#   {"id":1,"name":"...","score":12.5,"active":true,
+#    "tags":["a"],"meta":{"city":"...","n":3}}
+# A record is invalid (counted, skipped) when it is not an object, id is
+# not an integral number, name is not a string, score is not a number,
+# active is not a bool, tags is present and not an array, or meta is
+# present and not an object / meta.n is present and not integral.
+# Valid records are kept when score >= min_score and, if require_active,
+# active is true. Kept records are written as JSON Lines to the output
+# file; aggregates go to the summary file and to stdout as key=value.
+#
+# This program deliberately uses no FFI, so it cannot set a process exit
+# code: it always exits 0 and reports "status=ok" / "status=error" on
+# stdout plus an {"ok":false,...} summary file. Callers must check those.
+# See README.md for the FFI-based alternative and its trade-off.
+#
+# NOTE: file_read_str/file_exists calls live in the main segment and
+# helpers are pure (JSON/string) or print/file_write only. That split
+# is a readability choice; host-effect opcodes inside functions work
+# in both runtimes since 1.0.24.
+cap stdio, fs_read, fs_write
+limit call_depth 64
+limit call_budget 1000000
+
+global cfg_input str "input.json"
+global cfg_output str "output.jsonl"
+global cfg_summary str "summary.json"
+global cfg_min_score f64 0.0
+global cfg_require_active i64 0
+global cfg_error i64 0
+global status i64 0
+global kept i64 0
+global skipped_filter i64 0
+global skipped_invalid i64 0
+global total_tags i64 0
+global sum_id i64 0
+global sum_meta_n i64 0
+global name_bytes i64 0
+global sum_score f64 0.0
+global min_kept f64 0.0
+global max_kept f64 0.0
+
+# field(doc, key): doc[key] for objects, JSON null otherwise (json_get
+# errors on non-objects, and returns null for a missing key).
+fn field(json, str) -> json {
+  %doc = param 0
+  %key = param 1
+  %t = json_type %doc
+  %obj_t = const_str "object"
+  %is_obj = str_eq %t %obj_t
+  %j = jump_if_false %is_obj not_obj
+  %v = json_get %doc %key
+  %r = return %v
+  label not_obj:
+  %n = json_null
+  %r2 = return %n
+}
+
+fn type_is(json, str) -> bool {
+  %v = param 0
+  %want = param 1
+  %t = json_type %v
+  %eq = str_eq %t %want
+  %r = return %eq
+}
+
+fn as_str_or(json, str) -> str {
+  %v = param 0
+  %fallback = param 1
+  %str_t = const_str "string"
+  %is_str = call type_is %v %str_t
+  %j = jump_if_false %is_str use_fallback
+  %s = json_as_str %v
+  %r = return %s
+  label use_fallback:
+  %r2 = return %fallback
+}
+
+fn as_f64_or(json, f64) -> f64 {
+  %v = param 0
+  %fallback = param 1
+  %num_t = const_str "number"
+  %is_num = call type_is %v %num_t
+  %j = jump_if_false %is_num use_fallback
+  %f = json_as_f64 %v
+  %r = return %f
+  label use_fallback:
+  %r2 = return %fallback
+}
+
+fn as_bool_or(json, bool) -> bool {
+  %v = param 0
+  %fallback = param 1
+  %bool_t = const_str "bool"
+  %is_bool = call type_is %v %bool_t
+  %j = jump_if_false %is_bool use_fallback
+  %b = json_as_bool %v
+  %r = return %b
+  label use_fallback:
+  %r2 = return %fallback
+}
+
+# integral_i64(v): Ok(i64) when v is a number with an integral value in
+# a safely convertible range, Err otherwise. JSON numbers are f64, so
+# integers above 2^53 have already lost precision at parse time.
+fn integral_i64(json) -> result_i64 {
+  %v = param 0
+  %num_t = const_str "number"
+  %is_num = call type_is %v %num_t
+  %j = jump_if_false %is_num bad
+  %f = json_as_f64 %v
+  %hi = const_f64 9000000000000000000.0
+  %lo = const_f64 -9000000000000000000.0
+  %below_hi = cmp_lt_f %f %hi
+  %above_lo = cmp_lt_f %lo %f
+  %in_range = and_bool %below_hi %above_lo
+  %j2 = jump_if_false %in_range bad
+  %i = f64_to_i64 %f
+  %back = i64_to_f64 %i
+  %eq = cmp_eq_f %f %back
+  %j3 = jump_if_false %eq bad
+  %ok = result_ok %i
+  %r = return %ok
+  label bad:
+  %msg = const_str "not an integral number"
+  %err = result_err %msg
+  %r2 = return %err
+}
+
+fn array_len_or0(json) -> i64 {
+  %v = param 0
+  %arr_t = const_str "array"
+  %is_arr = call type_is %v %arr_t
+  %j = jump_if_false %is_arr not_arr
+  %n = json_len %v
+  %r = return %n
+  label not_arr:
+  %zero = const_i64 0
+  %r2 = return %zero
+}
+
+# Config getters: missing (null) keeps the default; a present field of
+# the wrong type sets the cfg_error global and keeps the default.
+fn cfg_str(json, str, str) -> str {
+  %doc = param 0
+  %key = param 1
+  %fallback = param 2
+  %v = call field %doc %key
+  %null_t = const_str "null"
+  %is_null = call type_is %v %null_t
+  %j = jump_if_false %is_null present
+  %r = return %fallback
+  label present:
+  %str_t = const_str "string"
+  %is_str = call type_is %v %str_t
+  %j2 = jump_if_false %is_str wrong_type
+  %s = json_as_str %v
+  %r2 = return %s
+  label wrong_type:
+  %one = const_i64 1
+  %set = global_set cfg_error %one
+  %r3 = return %fallback
+}
+
+fn cfg_f64(json, str, f64) -> f64 {
+  %doc = param 0
+  %key = param 1
+  %fallback = param 2
+  %v = call field %doc %key
+  %null_t = const_str "null"
+  %is_null = call type_is %v %null_t
+  %j = jump_if_false %is_null present
+  %r = return %fallback
+  label present:
+  %num_t = const_str "number"
+  %is_num = call type_is %v %num_t
+  %j2 = jump_if_false %is_num wrong_type
+  %f = json_as_f64 %v
+  %r2 = return %f
+  label wrong_type:
+  %one = const_i64 1
+  %set = global_set cfg_error %one
+  %r3 = return %fallback
+}
+
+fn cfg_bool(json, str, bool) -> bool {
+  %doc = param 0
+  %key = param 1
+  %fallback = param 2
+  %v = call field %doc %key
+  %null_t = const_str "null"
+  %is_null = call type_is %v %null_t
+  %j = jump_if_false %is_null present
+  %r = return %fallback
+  label present:
+  %bool_t = const_str "bool"
+  %is_bool = call type_is %v %bool_t
+  %j2 = jump_if_false %is_bool wrong_type
+  %b = json_as_bool %v
+  %r2 = return %b
+  label wrong_type:
+  %one = const_i64 1
+  %set = global_set cfg_error %one
+  %r3 = return %fallback
+}
+
+# fail(msg): print the error, write an {"ok":false,"error":msg} summary,
+# return 1. The process exit code stays 0 (no exit opcode without FFI).
+fn fail(str) -> i64 {
+  %msg = param 0
+  %prefix = const_str "ERROR: "
+  %line = str_concat %prefix %msg
+  %p = print_str %line
+  %obj0 = json_null
+  %ok_key = const_str "ok"
+  %false_v = const_bool false
+  %false_j = json_from_bool %false_v
+  %obj1 = json_set %obj0 %ok_key %false_j
+  %err_key = const_str "error"
+  %msg_j = json_from_str %msg
+  %obj2 = json_set %obj1 %err_key %msg_j
+  %text = json_stringify %obj2
+  %nl = const_str "\n"
+  %text_nl = str_concat %text %nl
+  %summary_path = global_get cfg_summary
+  %w = file_write_str %summary_path %text_nl
+  %one = const_i64 1
+  %set_status = global_set status %one
+  %r = return %one
+}
+
+fn print_kv_i(str, i64) -> i64 {
+  %key = param 0
+  %value = param 1
+  %eq = const_str "="
+  %head = str_concat %key %eq
+  %value_s = i64_to_str %value
+  %line = str_concat %head %value_s
+  %p = print_str %line
+  %zero = const_i64 0
+  %r = return %zero
+}
+
+fn print_kv_f(str, f64) -> i64 {
+  %key = param 0
+  %value = param 1
+  %eq = const_str "="
+  %head = str_concat %key %eq
+  %value_s = f64_to_str %value
+  %line = str_concat %head %value_s
+  %p = print_str %line
+  %zero = const_i64 0
+  %r = return %zero
+}
+
+# --- main segment: config, input, processing, summary ---
+# --- optional config file (fixed name: the argv workaround) ---
+%cfg_path = const_str "json_processor.config.json"
+%cfg_exists = file_exists %cfg_path
+%j_cfg = jump_if_false %cfg_exists config_done
+%cfg_text = file_read_str %cfg_path
+%cfg_valid = json_valid %cfg_text
+%j_cfg_valid = jump_if_false %cfg_valid config_malformed
+%cfg_doc = json_parse %cfg_text
+%obj_t = const_str "object"
+%cfg_is_obj = call type_is %cfg_doc %obj_t
+%j_cfg_obj = jump_if_false %cfg_is_obj config_not_object
+%k_input = const_str "input"
+%d_input = global_get cfg_input
+%v_input = call cfg_str %cfg_doc %k_input %d_input
+%s_input = global_set cfg_input %v_input
+%k_output = const_str "output"
+%d_output = global_get cfg_output
+%v_output = call cfg_str %cfg_doc %k_output %d_output
+%s_output = global_set cfg_output %v_output
+%k_summary = const_str "summary"
+%d_summary = global_get cfg_summary
+%v_summary = call cfg_str %cfg_doc %k_summary %d_summary
+%s_summary = global_set cfg_summary %v_summary
+%k_min = const_str "min_score"
+%d_min = global_get cfg_min_score
+%v_min = call cfg_f64 %cfg_doc %k_min %d_min
+%s_min = global_set cfg_min_score %v_min
+%k_req = const_str "require_active"
+%false_v = const_bool false
+%v_req = call cfg_bool %cfg_doc %k_req %false_v
+%one = const_i64 1
+%zero = const_i64 0
+%req_i = select %v_req %one %zero
+%s_req = global_set cfg_require_active %req_i
+%cfg_err = global_get cfg_error
+%cfg_err_is_zero = cmp_eq_i %cfg_err %zero
+%j_cfg_err = jump_if_false %cfg_err_is_zero config_wrong_type
+label config_done:
+# --- input file ---
+%input_path = global_get cfg_input
+%input_exists = file_exists %input_path
+%j_input = jump_if_false %input_exists input_missing
+%text = file_read_str %input_path
+%valid = json_valid %text
+%j_valid = jump_if_false %valid input_malformed
+%doc = json_parse %text
+%arr_t = const_str "array"
+%is_arr = call type_is %doc %arr_t
+%j_arr = jump_if_false %is_arr input_not_array
+%total = json_len %doc
+# Truncate/create the output before streaming kept records into it.
+%output_path = global_get cfg_output
+%empty = const_str ""
+%w0 = file_write_str %output_path %empty
+%min_score = global_get cfg_min_score
+%req_flag = global_get cfg_require_active
+%one_i = const_i64 1
+%require_active = cmp_eq_i %req_flag %one_i
+%k_id = const_str "id"
+%k_name = const_str "name"
+%k_score = const_str "score"
+%k_active = const_str "active"
+%k_tags = const_str "tags"
+%k_meta = const_str "meta"
+%k_n = const_str "n"
+%obj_t2 = const_str "object"
+%str_t = const_str "string"
+%num_t = const_str "number"
+%bool_t = const_str "bool"
+%null_t = const_str "null"
+loop %total {
+  %i = loop_index
+  %rec = json_at %doc %i
+  %rec_is_obj = call type_is %rec %obj_t2
+  %id_j = call field %rec %k_id
+  %id_res = call integral_i64 %id_j
+  %id_ok = result_is_ok %id_res
+  %zero_i = const_i64 0
+  %id_v = result_unwrap_or %id_res %zero_i
+  %name_j = call field %rec %k_name
+  %name_is_str = call type_is %name_j %str_t
+  %name_v = call as_str_or %name_j %empty
+  %score_j = call field %rec %k_score
+  %score_is_num = call type_is %score_j %num_t
+  %zero_f = const_f64 0.0
+  %score_v = call as_f64_or %score_j %zero_f
+  %active_j = call field %rec %k_active
+  %active_is_bool = call type_is %active_j %bool_t
+  %false_b = const_bool false
+  %active_v = call as_bool_or %active_j %false_b
+  %tags_j = call field %rec %k_tags
+  %tags_is_null = call type_is %tags_j %null_t
+  %tags_is_arr = call type_is %tags_j %arr_t
+  %tags_ok = or_bool %tags_is_null %tags_is_arr
+  %tags_len = call array_len_or0 %tags_j
+  %meta_j = call field %rec %k_meta
+  %meta_is_null = call type_is %meta_j %null_t
+  %meta_is_obj = call type_is %meta_j %obj_t2
+  %meta_n_j = call field %meta_j %k_n
+  %meta_n_is_null = call type_is %meta_n_j %null_t
+  %meta_n_res = call integral_i64 %meta_n_j
+  %meta_n_ok = result_is_ok %meta_n_res
+  %meta_n_v = result_unwrap_or %meta_n_res %zero_i
+  %meta_n_fine = or_bool %meta_n_is_null %meta_n_ok
+  %meta_obj_fine = and_bool %meta_is_obj %meta_n_fine
+  %meta_ok = or_bool %meta_is_null %meta_obj_fine
+  %v1 = and_bool %rec_is_obj %id_ok
+  %v2 = and_bool %v1 %name_is_str
+  %v3 = and_bool %v2 %score_is_num
+  %v4 = and_bool %v3 %active_is_bool
+  %v5 = and_bool %v4 %tags_ok
+  %valid_rec = and_bool %v5 %meta_ok
+  %score_below = cmp_lt_f %score_v %min_score
+  %score_ok = not_bool %score_below
+  %true_b = const_bool true
+  %active_needed_ok = select %require_active %active_v %true_b
+  %f1 = and_bool %valid_rec %score_ok
+  %keep = and_bool %f1 %active_needed_ok
+  %not_valid = not_bool %valid_rec
+  %not_keep = not_bool %keep
+  %filtered = and_bool %valid_rec %not_keep
+  %one_l = const_i64 1
+  # counters
+  %cur_kept = global_get kept
+  %inc_kept = select %keep %one_l %zero_i
+  %next_kept = add_i %cur_kept %inc_kept
+  %set_kept = global_set kept %next_kept
+  %cur_sf = global_get skipped_filter
+  %inc_sf = select %filtered %one_l %zero_i
+  %next_sf = add_i %cur_sf %inc_sf
+  %set_sf = global_set skipped_filter %next_sf
+  %cur_si = global_get skipped_invalid
+  %inc_si = select %not_valid %one_l %zero_i
+  %next_si = add_i %cur_si %inc_si
+  %set_si = global_set skipped_invalid %next_si
+  # aggregates over kept records only (select a zero addend otherwise)
+  %cur_tags = global_get total_tags
+  %add_tags = select %keep %tags_len %zero_i
+  %next_tags = add_i %cur_tags %add_tags
+  %set_tags = global_set total_tags %next_tags
+  %cur_sum_id = global_get sum_id
+  %add_id = select %keep %id_v %zero_i
+  %next_sum_id = add_i %cur_sum_id %add_id
+  %set_sum_id = global_set sum_id %next_sum_id
+  %cur_meta_n = global_get sum_meta_n
+  %add_meta_n = select %keep %meta_n_v %zero_i
+  %next_meta_n = add_i %cur_meta_n %add_meta_n
+  %set_meta_n = global_set sum_meta_n %next_meta_n
+  %name_len = str_len %name_v
+  %cur_name_bytes = global_get name_bytes
+  %add_name = select %keep %name_len %zero_i
+  %next_name = add_i %cur_name_bytes %add_name
+  %set_name = global_set name_bytes %next_name
+  %cur_sum = global_get sum_score
+  %add_score = select %keep %score_v %zero_f
+  %next_sum = add_f %cur_sum %add_score
+  %set_sum = global_set sum_score %next_sum
+  %is_first_kept = cmp_eq_i %cur_kept %zero_i
+  %cur_min = global_get min_kept
+  %score_lt_min = cmp_lt_f %score_v %cur_min
+  %cand_min = select %score_lt_min %score_v %cur_min
+  %first_min = select %is_first_kept %score_v %cand_min
+  %next_min = select %keep %first_min %cur_min
+  %set_min = global_set min_kept %next_min
+  %cur_max = global_get max_kept
+  %score_gt_max = cmp_lt_f %cur_max %score_v
+  %cand_max = select %score_gt_max %score_v %cur_max
+  %first_max = select %is_first_kept %score_v %cand_max
+  %next_max = select %keep %first_max %cur_max
+  %set_max = global_set max_kept %next_max
+  # stream the kept record out as one JSON line
+  %line = json_stringify %rec
+  %nl = const_str "\n"
+  %line_nl = str_concat %line %nl
+  %to_write = select %keep %line_nl %empty
+  %w = file_append_str %output_path %to_write
+}
+# --- summary file + stdout ---
+%kept_v = global_get kept
+%sf_v = global_get skipped_filter
+%si_v = global_get skipped_invalid
+%tags_v = global_get total_tags
+%sum_id_v = global_get sum_id
+%meta_n_v2 = global_get sum_meta_n
+%name_bytes_v = global_get name_bytes
+%sum_v = global_get sum_score
+%min_v = global_get min_kept
+%max_v = global_get max_kept
+%obj0 = json_null
+%k_ok = const_str "ok"
+%true_v = const_bool true
+%true_j = json_from_bool %true_v
+%o1 = json_set %obj0 %k_ok %true_j
+%k_total = const_str "total"
+%total_j = json_from_i64 %total
+%o2 = json_set %o1 %k_total %total_j
+%k_kept = const_str "kept"
+%kept_j = json_from_i64 %kept_v
+%o3 = json_set %o2 %k_kept %kept_j
+%k_sf = const_str "skipped_filter"
+%sf_j = json_from_i64 %sf_v
+%o4 = json_set %o3 %k_sf %sf_j
+%k_si = const_str "skipped_invalid"
+%si_j = json_from_i64 %si_v
+%o5 = json_set %o4 %k_si %si_j
+%k_sum = const_str "sum_score"
+%sum_j = json_from_f64 %sum_v
+%o6 = json_set %o5 %k_sum %sum_j
+%k_min2 = const_str "min_score_kept"
+%min_j = json_from_f64 %min_v
+%o7 = json_set %o6 %k_min2 %min_j
+%k_max = const_str "max_score_kept"
+%max_j = json_from_f64 %max_v
+%o8 = json_set %o7 %k_max %max_j
+%k_sum_id = const_str "sum_id"
+%sum_id_j = json_from_i64 %sum_id_v
+%o9 = json_set %o8 %k_sum_id %sum_id_j
+%k_tags2 = const_str "total_tags"
+%tags_j2 = json_from_i64 %tags_v
+%o10 = json_set %o9 %k_tags2 %tags_j2
+%k_meta_n = const_str "sum_meta_n"
+%meta_n_j2 = json_from_i64 %meta_n_v2
+%o11 = json_set %o10 %k_meta_n %meta_n_j2
+%k_name_b = const_str "name_bytes"
+%name_b_j = json_from_i64 %name_bytes_v
+%o12 = json_set %o11 %k_name_b %name_b_j
+%summary_text = json_stringify %o12
+%nl2 = const_str "\n"
+%summary_nl = str_concat %summary_text %nl2
+%summary_path = global_get cfg_summary
+%w_summary = file_write_str %summary_path %summary_nl
+%d1 = call print_kv_i %k_total %total
+%d2 = call print_kv_i %k_kept %kept_v
+%d3 = call print_kv_i %k_sf %sf_v
+%d4 = call print_kv_i %k_si %si_v
+%d5 = call print_kv_f %k_sum %sum_v
+%d6 = call print_kv_f %k_min2 %min_v
+%d7 = call print_kv_f %k_max %max_v
+%d8 = call print_kv_i %k_sum_id %sum_id_v
+%d9 = call print_kv_i %k_tags2 %tags_v
+%d10 = call print_kv_i %k_meta_n %meta_n_v2
+%d11 = call print_kv_i %k_name_b %name_bytes_v
+%zero_r = const_i64 0
+%false_end = const_bool false
+%j_end = jump_if_false %false_end end
+label config_malformed:
+%e1 = const_str "config file is not valid JSON"
+%r1 = call fail %e1
+%false_e1 = const_bool false
+%j_e1 = jump_if_false %false_e1 end
+label config_not_object:
+%e2 = const_str "config file must contain a JSON object"
+%r2 = call fail %e2
+%false_e2 = const_bool false
+%j_e2 = jump_if_false %false_e2 end
+label config_wrong_type:
+%e3 = const_str "config field has the wrong type"
+%r3 = call fail %e3
+%false_e3 = const_bool false
+%j_e3 = jump_if_false %false_e3 end
+label input_missing:
+%e4 = const_str "input file not found"
+%r4 = call fail %e4
+%false_e4 = const_bool false
+%j_e4 = jump_if_false %false_e4 end
+label input_malformed:
+%e5 = const_str "input file is not valid JSON"
+%r5 = call fail %e5
+%false_e5 = const_bool false
+%j_e5 = jump_if_false %false_e5 end
+label input_not_array:
+%e6 = const_str "input JSON must be an array of records"
+%r6 = call fail %e6
+%false_e6 = const_bool false
+%j_e6 = jump_if_false %false_e6 end
+
+label end:
+%status = global_get status
+%zero_m = const_i64 0
+%is_ok = cmp_eq_i %status %zero_m
+%ok_s = const_str "status=ok"
+%err_s = const_str "status=error"
+%final_line = select %is_ok %ok_s %err_s
+%p_final = print_str %final_line

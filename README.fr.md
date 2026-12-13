@@ -13,7 +13,7 @@
 **Pmd est un langage de programmation binaire conçu pour que les agents IA écrivent des logiciels avec, les vérifient et les exécutent.** Les programmes sont des graphes de trames d'instructions fixes de 16 octets. Un vérificateur statique contrôle la structure, les bornes, les types, les limites d'appel et les autorisations avant toute exécution, et la forme assembleur symbolique (`.pds`) garde les programmes lisibles pour les humains comme pour les agents.
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.23](https://img.shields.io/badge/Version-1.0.23-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.24](https://img.shields.io/badge/Version-1.0.24-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -27,6 +27,7 @@
 - Aucune crate externe ; Cargo suffit pour compiler
 - **Fusion d'opérateurs SIMD étendue (1.0.19)** — les chaînes vectorielles fusionnées natives x86_64 couvrent désormais jusqu'à trois binops f64 enchaînés avec un filtre cmp/select_zero optionnel, se terminant par reduce_sum ou un vecteur stocké, plus le filter-reduce nu et le map-reduce à un binop ; les vec cmp/select/select_zero autonomes émettent de l'AVX2 (repli SSE2/scalaire inchangé, le width cap force toujours SSE2, fusion=off désactive la fusion de chaînes avec des résultats identiques). Aucun nouvel opcode (116), format binaire 1.2 inchangé, MCP toujours 20 outils, 246 tests. L'émission AArch64 NEON et l'interpréteur sont inchangés ; le reduce_sum packé réassocie toujours comme avant.
 - **Allocation de registres par balayage linéaire (1.0.20)** — l'AOT natif x86_64 alloue les valeurs scalaires i64/bool/f64 dans r8..r11 par balayage linéaire des intervalles de vie SSA ; l'emplacement de frame reste le spill home, les intervalles se terminent aux appels/fusions/boucles, `PMD_REGALLOC=off` restaure l'émission frame-slot pure. AArch64 et interpréteur inchangés. Aucun nouvel opcode (116), format binaire 1.2 inchangé, MCP toujours 20 outils, 251 tests.
+- **Application hardening + example apps (1.0.24)** — Application-hardening fixes and example applications: native x86_64 host-effect opcodes inside functions no longer segfault (segment stack alignment), interpreter stdout streams as lines print (survives runtime errors and FFI exit, ordered against FFI write), ZoneMap site detection no longer drops prunable sites after derived-vector filter-reduce, and examples/apps adds a REST+SQLite web app, CLI/JSON/FFI tools, and a data pipeline with independent acceptance suites; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 279 tests.
 - **Vérification formelle de correction (1.0.23)** — un fragment central de 21 opcodes i64/bool porte un objet de preuve par dérivation de types qu'un vérificateur indépendant redérive depuis le programme ; les preuves forgées, modifiées, rescellées ou d'un autre programme sont rejetées. Théorème `core-soundness/1` : l'évaluation dans la sémantique de référence ne se bloque jamais — elle se termine normalement ou par une erreur définie (débordement, division par zéro, profondeur d'appel, budget d'appels) en `(call_budget + 1) * frames` pas. Définition/dominance requise ; les 95 autres opcodes, la génération de code AOT native et la sécurité mémoire de l'hôte sont explicitement hors périmètre (`docs/FORMAL.md`). Via `pmd formal`, l'outil MCP `formal` et `formalEvidence` dans les certificats. Aucun nouvel opcode (116), format binaire 1.2 inchangé, MCP passe à 22 outils, 273 tests.
 - **Exécution colonnaire (1.0.22)** — un moteur de colonnes typées côté hôte convertit des données en lignes (tableau JSON d'objets, la forme de `sqlite_query`, ou buffers arena/owned d'un programme) en colonnes f64/i64/bool/chaînes encodées par dictionnaire, avec bitmaps de validité et métadonnées zone-map par bloc ; un filtre de comparaison plus un agrégat `count`/`sum`/`min`/`max`/`avg` s'exécute par lots de 1024 lignes avec saut de blocs, via `pmd columnar` et l'outil MCP `columnar`. Les nulls ne correspondent jamais à un filtre et sont sautés par les agrégats ; sommes bit-identiques au scan par lignes ; `PMD_COLUMNAR=off` est ce fallback par lignes. La conversion coûte du temps réel : à 1M de lignes, une seule requête sur des données fraîches perd contre le scan par lignes (ratio première requête ~0,19x) et la table s'amortit après environ 5 requêtes répétées. Aucun nouvel opcode (116), format binaire 1.2 inchangé, MCP passe à 21 outils, 265 tests.
 - **Saut de blocs ZoneMap (1.0.21)** — l'interpréteur met en cache les métadonnées min/max par bloc pour les buffers arena/owned `vec<f64>` (par génération de propriété) et saute les blocs qui ne peuvent pas correspondre au motif cmp+select_zero+reduce_sum ou cmp+reduce_count ; résultats bit-identiques, `PMD_ZONEMAP=off` désactive, `pmd zonemap` rapporte les métadonnées. Aussi un build Linux glibc dynamique à côté du musl statique (musl ne peut pas dlopen, SQLite/FFI/TLS de l'interpréteur exige glibc/.deb) et correction d'un panic du compilateur natif avec main vide. Aucun nouvel opcode (116), format binaire 1.2 inchangé, MCP toujours 20 outils, 258 tests.
@@ -48,6 +49,7 @@
 
 | Version | Points forts |
 |---|---|
+| 1.0.24 | Application-hardening fixes and example applications: native x86_64 host-effect opcodes inside functions no longer segfault (segment stack alignment), interpreter stdout streams as lines print (survives runtime errors and FFI exit, ordered against FFI write), ZoneMap site detection no longer drops prunable sites after derived-vector filter-reduce, and examples/apps adds a REST+SQLite web app, CLI/JSON/FFI tools, and a data pipeline with independent acceptance suites; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 279 tests. |
 | 1.0.23 | Formal soundness verification: 21-opcode i64/bool core fragment with typing-derivation proof objects re-validated by an independent checker (never-stuck theorem, defined errors only, step bound, explicit TCB; pmd formal + MCP formal + certificate formalEvidence); other 95 opcodes/native AOT/host memory safety explicitly not covered; no new opcodes, binary format 1.2 unchanged, MCP grows to 22 tools, 273 tests. |
 | 1.0.22 | Columnar execution: host typed-column engine over JSON/SQLite rows and arena buffers (f64/i64/bool/dictionary strings, validity bitmaps, zone-map block skipping, batched filter+aggregate, bit-identical sums, PMD_COLUMNAR=off row fallback; conversion cost and ~5-query break-even at 1M rows measured); no new opcodes, binary format 1.2 unchanged, MCP grows to 21 tools, 265 tests. |
 | 1.0.21 | ZoneMap block skipping (interpreter min/max metadata, generation-keyed, bit-identical, PMD_ZONEMAP=off); glibc dynamic Linux build + .deb Depends (musl dlopen limitation documented); empty-main AOT panic fix; no new opcodes, binary format 1.2 unchanged, MCP 20 tools, 258 tests. |
@@ -74,7 +76,7 @@ Détails complets de chaque version : [CHANGELOG.md](./CHANGELOG.md).
 
 ## Installation
 
-Téléchargez Pmd 1.0.23 depuis les [GitHub Releases](https://github.com/PMD-Lang/pmd/releases) : archives pour Linux x86_64 et AArch64 ou paquet Debian, vérifiables avec `SHA256SUMS`.
+Téléchargez Pmd 1.0.24 depuis les [GitHub Releases](https://github.com/PMD-Lang/pmd/releases) : archives pour Linux x86_64 et AArch64 ou paquet Debian, vérifiables avec `SHA256SUMS`.
 
 ```sh
 ./install.sh
@@ -84,6 +86,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-La version stable actuelle est 1.0.23. La spécification complète se trouve dans [SPEC.md](SPEC.md) (en anglais) ; cette page est un résumé.
+La version stable actuelle est 1.0.24. La spécification complète se trouve dans [SPEC.md](SPEC.md) (en anglais) ; cette page est un résumé.
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

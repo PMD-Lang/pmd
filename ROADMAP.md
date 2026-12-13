@@ -1,6 +1,6 @@
 # Pmd Roadmap
 
-This roadmap describes where Pmd Language is today (version 1.0.23,
+This roadmap describes where Pmd Language is today (version 1.0.24,
 released 2026-12-13) and what is planned next. It follows section 18 of
 [`SPEC.md`](SPEC.md), which remains the normative description of the
 format, opcodes, and verifier rules. Items below are intentions, not
@@ -8,7 +8,7 @@ release commitments; ordering may change as the design settles.
 
 ## Where Pmd is now
 
-Pmd 1.0.23 is a working language and toolchain core:
+Pmd 1.0.24 is a working language and toolchain core:
 
 - **Format and language.** The `.pd` binary format (version 1.2) with
   fixed 16-byte instruction frames, a symbolic `.pds` assembler form, and
@@ -80,6 +80,13 @@ These are documented honestly so users can plan around them:
   sync, and caches package info per session. The debugger is frame-level
   and interpreter-only. Lambda payloads are JSON text up to 6 MiB and
   have been verified against a mock runtime API.
+- There is no argv/env/stdin/exit-code/stderr opcode (116
+  opcodes): CLI-style tools use a fixed-name config file for
+  parameters, FFI `setenv`/`getenv` for environment, and FFI
+  `write(2, ...)`/`exit(code)` for stderr and exit codes;
+  `file_read_str "/dev/stdin"` works on Linux only (UTF-8,
+  16 MiB cap). See `examples/apps/cli_tools/` and
+  `docs/LIMITATIONS.md`.
 - Formal soundness verification (1.0.23) covers only a
   21-opcode i64/bool core fragment with definedness/dominance
   required: a machine-checked typing derivation and an
@@ -128,7 +135,11 @@ replacement for a mature toolchain.
   completes the compiler-evidence sequence as planned:
   linear-scan register allocation (1.0.20), ZoneMap block
   skipping (1.0.21), columnar execution (1.0.22), formal
-  soundness verification (1.0.23). Widening the formal fragment
+  soundness verification (1.0.23). Application-hardening
+  fixes and complete example applications shipped in 1.0.24
+  (native host-effect opcodes inside functions, streaming
+  interpreter stdout, ZoneMap site detection;
+  `examples/apps/`). Widening the formal fragment
   beyond the core, or a proof-assistant development of the
   induction, would be new work gated by the same difftest and
   benchmark discipline; neither exists today.

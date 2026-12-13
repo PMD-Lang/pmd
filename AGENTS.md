@@ -1,10 +1,11 @@
 # AGENTS.md — writing Pmd as an AI agent
 
-Pmd 1.0.23 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
+Pmd 1.0.24 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
 language designed for AI agents to write software in. This file is the short
 operating manual for writing correct `.pds` programs. The full
 reference is `llms-full.txt`; the specification is `SPEC.md`; runnable
-examples are in `examples/agent/` and `examples/`.
+examples are in `examples/agent/`, `examples/`, and complete
+applications in `examples/apps/` (REST+SQLite, CLI/FFI, pipeline).
 
 If you have the MCP server (`pmd mcp`), prefer it: read the
 `pmd://agents`, `pmd://opcodes`, and `pmd://examples/*` resources
@@ -259,6 +260,21 @@ CLI subcommands with `--json`, and MCP tools of the same names:
   fallback. Conversion costs real time — a single query on
   fresh data loses to the row scan; reuse the table. No new
   opcodes (116), binary format 1.2, native AOT unchanged.
+
+## Host effects, stdout, and CLI limits (1.0.24)
+
+Host-effect opcodes (`file_*`, `ffi_call_*`, `time_now_ms`,
+SQLite, random) may be used inside functions in both the
+interpreter and native AOT. Printed lines stream to stdout
+as they execute under `pmd run`, in program order against
+FFI `write`, and survive a later runtime error or FFI
+`exit` — the same stdout behaviour as a native binary.
+There is no argv/env/stdin/exit-code/stderr opcode: use a
+fixed-name config file for parameters, FFI
+`setenv(name, default, 0)` + `getenv` for environment, FFI
+`write(2, ...)` + `exit(code)` for stderr/exit codes, and
+`file_read_str "/dev/stdin"` (Linux only, UTF-8, 16 MiB
+cap) for stdin. See `examples/apps/cli_tools/`.
 
 ## Formal soundness verification (1.0.23)
 

@@ -1,12 +1,12 @@
-# Pmd 1.0.23 unter Ubuntu installieren
+# Pmd 1.0.24 unter Ubuntu installieren
 
 [en](INSTALL_UBUNTU.md) · [vi](INSTALL_UBUNTU.vi.md) · [zh](INSTALL_UBUNTU.zh.md) · [ja](INSTALL_UBUNTU.ja.md) · [ko](INSTALL_UBUNTU.ko.md) · [ru](INSTALL_UBUNTU.ru.md) · **de** · [fr](INSTALL_UBUNTU.fr.md) · [es](INSTALL_UBUNTU.es.md) · [pt](INSTALL_UBUNTU.pt.md) · [it](INSTALL_UBUNTU.it.md) · [nl](INSTALL_UBUNTU.nl.md)
 
-Pmd 1.0.23 wird als einzelne `pmd`-Binärdatei ausgeliefert. Diese Anleitung beschreibt vier Wege, sie unter Ubuntu (und anderen Debian-basierten Distributionen) zu installieren: das `.deb`-Paket, ein Release-Tarball, das mitgelieferte `install.sh`-Skript und den Bau aus dem Quellcode mit Cargo.
+Pmd 1.0.24 wird als einzelne `pmd`-Binärdatei ausgeliefert. Diese Anleitung beschreibt vier Wege, sie unter Ubuntu (und anderen Debian-basierten Distributionen) zu installieren: das `.deb`-Paket, ein Release-Tarball, das mitgelieferte `install.sh`-Skript und den Bau aus dem Quellcode mit Cargo.
 
-> **Hinweis:** Pmd ist **noch nicht in den offiziellen apt-Repositories von Ubuntu/Debian** verfügbar, `apt install pmd` funktioniert also nicht. Laden Sie die Pakete unten aus dem GitHub-Release herunter: <https://github.com/PMD-Lang/pmd/releases/tag/v1.0.23>.
+> **Hinweis:** Pmd ist **noch nicht in den offiziellen apt-Repositories von Ubuntu/Debian** verfügbar, `apt install pmd` funktioniert also nicht. Laden Sie die Pakete unten aus dem GitHub-Release herunter: <https://github.com/PMD-Lang/pmd/releases/tag/v1.0.24>.
 
-> **glibc vs. musl (1.0.21):** Die normalen Tarballs sind musl-Static-Builds ohne dlopen; Interpreter-SQLite, FFI und TLS schlagen dort mit "Dynamic loading not supported" fehl. Dafür `pmd-1.0.23-linux-x86_64-glibc.tar.gz` oder das `.deb` (glibc-Build, `Depends: libc6 (>= 2.34), libsqlite3-0`) verwenden. AArch64 ist vorerst nur musl mit derselben Einschränkung. Native AOT-Ausgabe ist nicht betroffen.
+> **glibc vs. musl (1.0.21):** Die normalen Tarballs sind musl-Static-Builds ohne dlopen; Interpreter-SQLite, FFI und TLS schlagen dort mit "Dynamic loading not supported" fehl. Dafür `pmd-1.0.24-linux-x86_64-glibc.tar.gz` oder das `.deb` (glibc-Build, `Depends: libc6 (>= 2.34), libsqlite3-0`) verwenden. AArch64 ist vorerst nur musl mit derselben Einschränkung. Native AOT-Ausgabe ist nicht betroffen.
 
 ## Voraussetzungen
 
@@ -16,20 +16,20 @@ Pmd 1.0.23 wird als einzelne `pmd`-Binärdatei ausgeliefert. Diese Anleitung bes
 
 ## Option 1 — .deb-Paket (x86_64, empfohlen)
 
-Laden Sie `pmd_1.0.23_amd64.deb` aus dem Release v1.0.23 herunter und installieren Sie es mit apt, damit Abhängigkeiten automatisch aufgelöst werden:
+Laden Sie `pmd_1.0.24_amd64.deb` aus dem Release v1.0.24 herunter und installieren Sie es mit apt, damit Abhängigkeiten automatisch aufgelöst werden:
 
 ```bash
-sudo apt install ./pmd_1.0.23_amd64.deb
+sudo apt install ./pmd_1.0.24_amd64.deb
 ```
 
-(Gleichwertig: `sudo dpkg -i pmd_1.0.23_amd64.deb`.) Die Binärdatei landet als `/usr/bin/pmd`. Das `.deb` wird derzeit nur für amd64 veröffentlicht; auf arm64 nutzen Sie das Tarball oder `install.sh` unten.
+(Gleichwertig: `sudo dpkg -i pmd_1.0.24_amd64.deb`.) Die Binärdatei landet als `/usr/bin/pmd`. Das `.deb` wird derzeit nur für amd64 veröffentlicht; auf arm64 nutzen Sie das Tarball oder `install.sh` unten.
 
 ## Option 2 — Release-Tarball (x86_64 oder AArch64)
 
-Laden Sie das Tarball für Ihre Architektur herunter — `pmd-1.0.23-linux-x86_64.tar.gz` oder `pmd-1.0.23-linux-aarch64.tar.gz` —, entpacken Sie es und installieren Sie die Binärdatei:
+Laden Sie das Tarball für Ihre Architektur herunter — `pmd-1.0.24-linux-x86_64.tar.gz` oder `pmd-1.0.24-linux-aarch64.tar.gz` —, entpacken Sie es und installieren Sie die Binärdatei:
 
 ```bash
-tar -xzf pmd-1.0.23-linux-x86_64.tar.gz   # oder ...-aarch64.tar.gz
+tar -xzf pmd-1.0.24-linux-x86_64.tar.gz   # oder ...-aarch64.tar.gz
 sudo install -m 755 pmd /usr/local/bin/pmd
 ```
 
@@ -44,7 +44,7 @@ install -m 755 pmd ~/.local/bin/pmd
 
 Das Release enthält ein `install.sh`-Skript. Standardmäßig installiert es nach `$HOME/.local` (Binärdatei unter `$HOME/.local/bin/pmd`); ein Prefix als Argument ändert das, z. B. `./install.sh /usr/local`.
 
-Das festgelegte Release (1.0.23) von GitHub Releases herunterladen und installieren:
+Das festgelegte Release (1.0.24) von GitHub Releases herunterladen und installieren:
 
 ```bash
 PMD_DOWNLOAD=1 ./install.sh
@@ -53,7 +53,7 @@ PMD_DOWNLOAD=1 ./install.sh
 Oder aus einem bereits heruntergeladenen Tarball installieren:
 
 ```bash
-PMD_TARBALL=./pmd-1.0.23-linux-x86_64.tar.gz ./install.sh
+PMD_TARBALL=./pmd-1.0.24-linux-x86_64.tar.gz ./install.sh
 ```
 
 Mit `PMD_VERSION` legen Sie eine andere Release-Version fest. Das Skript erkennt x86_64 und AArch64 automatisch und warnt, wenn das Installationsverzeichnis nicht im `PATH` liegt.
@@ -73,7 +73,7 @@ Zum Bauen genügt Cargo — Pmd hat keine externen Crate-Abhängigkeiten. In ein
 
 ```bash
 pmd --version
-# pmd 1.0.23
+# pmd 1.0.24
 ```
 
 Optional können Sie den eingebauten Webserver testen (liefert das aktuelle Verzeichnis sowie `/health` und `/metrics` aus):

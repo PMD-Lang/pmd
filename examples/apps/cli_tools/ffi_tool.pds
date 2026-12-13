@@ -1,0 +1,211 @@
+# ffi_tool: call libc through the FFI and behave like a real CLI tool
+# (stdout/stderr separation and a caller-chosen exit code).
+#
+# Pmd has no argv/env/stdin/exit/stderr opcode. This program evaluates
+# the FFI workaround:
+#   * environment: setenv(name, default, overwrite=0) then getenv(name).
+#     A bare getenv of an unset variable returns NULL, which Pmd turns
+#     into a runtime error that aborts the program, so the setenv-default
+#     step is what makes env input usable. An explicitly empty variable
+#     stays empty and is distinguishable from the default.
+#   * stderr + exit code: write(2, ...) and exit(code) via FFI. All
+#     output goes through write(1/2, ...) so stdout, stderr and the
+#     exit code are controlled through one channel. (print_* also
+#     streams immediately in both runtimes since 1.0.24 and survives
+#     errors/FFI exit in program order; it just cannot reach stderr
+#     or set an exit code.)
+#   * argv/stdin: no workaround is used here (see README.md).
+#
+# Environment:
+#   PMD_FFI_TOOL_NAME  tool name to report (default "ffi_tool")
+#   PMD_FFI_TOOL_EXIT  exit code 0..125 to exit with (default "0");
+#                      anything else is a usage error: message on
+#                      stderr, exit 2.
+# Output: key=value lines on stdout.
+#
+# NOTE: every ffi_call_* is in the main segment and the only helper
+# is a pure parser — a readability split; host-effect opcodes inside
+# functions work in both runtimes since 1.0.24. cap ffi is a full
+# native-code trust boundary: only run
+# FFI programs you trust as native code.
+cap ffi
+limit call_depth 64
+limit call_budget 100000
+
+global parse_acc i64 0
+global parse_ok i64 1
+
+# parse_nonneg(s): the value of a decimal string of digits, or -1 when
+# empty, non-numeric, or absurdly long. str_to_i64 would abort the
+# program on bad input, so validate byte by byte first. (Byte scanning
+# also avoids str_slice char-boundary errors on non-ASCII input.)
+fn parse_nonneg(str) -> i64 {
+  %s = param 0
+  %bytes = str_to_bytes %s
+  %n = bytes_len %bytes
+  %zero = const_i64 0
+  %one = const_i64 1
+  %set_acc = global_set parse_acc %zero
+  %set_ok = global_set parse_ok %one
+  %is_empty = cmp_eq_i %n %zero
+  %j_empty = jump_if_false %is_empty not_empty
+  %neg = const_i64 -1
+  %r_empty = return %neg
+  label not_empty:
+  %max_len = const_i64 6
+  %too_long = cmp_lt_i %max_len %n
+  %j_long = jump_if_false %too_long length_ok
+  %neg2 = const_i64 -1
+  %r_long = return %neg2
+  label length_ok:
+  loop %n {
+    %i = loop_index
+    %byte = bytes_get %bytes %i
+    %digit0 = const_i64 48
+    %digit9 = const_i64 57
+    %below = cmp_lt_i %byte %digit0
+    %above = cmp_lt_i %digit9 %byte
+    %bad = or_bool %below %above
+    %cur_ok = global_get parse_ok
+    %one_l = const_i64 1
+    %zero_l = const_i64 0
+    %bad_i = select %bad %one_l %zero_l
+    %next_ok = sub_i %cur_ok %bad_i
+    %set_ok2 = global_set parse_ok %next_ok
+    %digit = sub_i %byte %digit0
+    %cur_acc = global_get parse_acc
+    %ten = const_i64 10
+    %shifted = mul_i %cur_acc %ten
+    %next_acc = add_i %shifted %digit
+    %set_acc2 = global_set parse_acc %next_acc
+  }
+  %ok = global_get parse_ok
+  %one_r = const_i64 1
+  %is_ok = cmp_eq_i %ok %one_r
+  %j_ok = jump_if_false %is_ok bad_input
+  %acc = global_get parse_acc
+  %r_ok = return %acc
+  label bad_input:
+  %neg3 = const_i64 -1
+  %r_bad = return %neg3
+}
+
+# --- environment with defaults (setenv overwrite=0, then getenv) ---
+%name_key = const_str "PMD_FFI_TOOL_NAME"
+%name_default = const_str "ffi_tool"
+%zero = const_i64 0
+%set_name = ffi_call_i64 "libc.so.6" "setenv" "i:ssi" %name_key %name_default %zero
+%tool_name = ffi_call_str "libc.so.6" "getenv" "s:s" %name_key
+%exit_key = const_str "PMD_FFI_TOOL_EXIT"
+%exit_default = const_str "0"
+%set_exit = ffi_call_i64 "libc.so.6" "setenv" "i:ssi" %exit_key %exit_default %zero
+%exit_text = ffi_call_str "libc.so.6" "getenv" "s:s" %exit_key
+%exit_code = call parse_nonneg %exit_text
+%max_exit = const_i64 125
+%exit_too_big = cmp_lt_i %max_exit %exit_code
+%exit_negative = cmp_lt_i %exit_code %zero
+%exit_bad = or_bool %exit_too_big %exit_negative
+%j_exit = jump_if_false %exit_bad exit_ok
+%usage = const_str "error: PMD_FFI_TOOL_EXIT must be an integer in 0..125\n"
+%fd_err = const_i64 2
+%usage_len = str_len %usage
+%w_usage = ffi_call_i64 "libc.so.6" "write" "i:isi" %fd_err %usage %usage_len
+%two = const_i64 2
+%exit_usage = ffi_call_i64 "libc.so.6" "exit" "i:i" %two
+label exit_ok:
+# --- libc calls under test ---
+%neg7 = const_i64 -7
+%abs7 = ffi_call_i64 "libc.so.6" "abs" "w:i" %neg7
+# abs(INT_MIN) has no representable result in C (undefined behaviour in
+# principle); glibc wraps to INT_MIN. Reported as-is, see README.md.
+%int_min = const_i64 -2147483648
+%abs_min = ffi_call_i64 "libc.so.6" "abs" "w:i" %int_min
+%neg9 = const_i64 -9
+%labs9 = ffi_call_i64 "libc.so.6" "labs" "i:i" %neg9
+%unicode = const_str "héllo😀"
+%strlen_unicode = ffi_call_i64 "libc.so.6" "strlen" "i:s" %unicode
+%empty = const_str ""
+%strlen_empty = ffi_call_i64 "libc.so.6" "strlen" "i:s" %empty
+%name_len = ffi_call_i64 "libc.so.6" "strlen" "i:s" %tool_name
+%errno0 = const_i64 0
+%strerror0 = ffi_call_str "libc.so.6" "strerror" "s:i" %errno0
+%errno2 = const_i64 2
+%strerror2 = ffi_call_str "libc.so.6" "strerror" "s:i" %errno2
+%errno13 = const_i64 13
+%strerror13 = ffi_call_str "libc.so.6" "strerror" "s:i" %errno13
+%errno9999 = const_i64 9999
+%strerror9999 = ffi_call_str "libc.so.6" "strerror" "s:i" %errno9999
+# setenv/getenv round-trip inside the process
+%rt_key = const_str "PMD_FFI_TOOL_ROUNDTRIP"
+%rt_value = const_str "roundtrip-ok"
+%one = const_i64 1
+%set_rt = ffi_call_i64 "libc.so.6" "setenv" "i:ssi" %rt_key %rt_value %one
+%rt_got = ffi_call_str "libc.so.6" "getenv" "s:s" %rt_key
+%pid = ffi_call_i64 "libc.so.6" "getpid" "i:"
+%pid_positive = cmp_lt_i %zero %pid
+%true_s = const_str "true"
+%false_s = const_str "false"
+%pid_positive_s = select %pid_positive %true_s %false_s
+# --- build the whole report, write it once, exit with the code ---
+%nl = const_str "\n"
+%out0 = const_str "tool="
+%out1 = str_concat %out0 %tool_name
+%out2 = str_concat %out1 %nl
+%k_name_bytes = const_str "tool_name_bytes="
+%out3 = str_concat %out2 %k_name_bytes
+%name_len_s = i64_to_str %name_len
+%out4 = str_concat %out3 %name_len_s
+%out5 = str_concat %out4 %nl
+%k_abs7 = const_str "abs_neg7="
+%out6 = str_concat %out5 %k_abs7
+%abs7_s = i64_to_str %abs7
+%out7 = str_concat %out6 %abs7_s
+%out8 = str_concat %out7 %nl
+%k_abs_min = const_str "abs_int_min="
+%out9 = str_concat %out8 %k_abs_min
+%abs_min_s = i64_to_str %abs_min
+%out10 = str_concat %out9 %abs_min_s
+%out11 = str_concat %out10 %nl
+%k_labs = const_str "labs_neg9="
+%out12 = str_concat %out11 %k_labs
+%labs9_s = i64_to_str %labs9
+%out13 = str_concat %out12 %labs9_s
+%out14 = str_concat %out13 %nl
+%k_strlen_u = const_str "strlen_unicode_bytes="
+%out15 = str_concat %out14 %k_strlen_u
+%strlen_u_s = i64_to_str %strlen_unicode
+%out16 = str_concat %out15 %strlen_u_s
+%out17 = str_concat %out16 %nl
+%k_strlen_e = const_str "strlen_empty="
+%out18 = str_concat %out17 %k_strlen_e
+%strlen_e_s = i64_to_str %strlen_empty
+%out19 = str_concat %out18 %strlen_e_s
+%out20 = str_concat %out19 %nl
+%k_err0 = const_str "strerror_0="
+%out21 = str_concat %out20 %k_err0
+%out22 = str_concat %out21 %strerror0
+%out23 = str_concat %out22 %nl
+%k_err2 = const_str "strerror_2="
+%out24 = str_concat %out23 %k_err2
+%out25 = str_concat %out24 %strerror2
+%out26 = str_concat %out25 %nl
+%k_err13 = const_str "strerror_13="
+%out27 = str_concat %out26 %k_err13
+%out28 = str_concat %out27 %strerror13
+%out29 = str_concat %out28 %nl
+%k_err9999 = const_str "strerror_9999="
+%out30 = str_concat %out29 %k_err9999
+%out31 = str_concat %out30 %strerror9999
+%out32 = str_concat %out31 %nl
+%k_rt = const_str "setenv_roundtrip="
+%out33 = str_concat %out32 %k_rt
+%out34 = str_concat %out33 %rt_got
+%out35 = str_concat %out34 %nl
+%k_pid = const_str "pid_positive="
+%out36 = str_concat %out35 %k_pid
+%out37 = str_concat %out36 %pid_positive_s
+%report = str_concat %out37 %nl
+%fd_out = const_i64 1
+%report_len = str_len %report
+%w_report = ffi_call_i64 "libc.so.6" "write" "i:isi" %fd_out %report %report_len
+%exit_final = ffi_call_i64 "libc.so.6" "exit" "i:i" %exit_code

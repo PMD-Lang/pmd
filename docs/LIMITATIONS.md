@@ -1,7 +1,7 @@
-# Pmd — known limitations and honest scope (1.0.23)
+# Pmd — known limitations and honest scope (1.0.24)
 
 This page states what Pmd does **not** do, or has not proven, as of
-1.0.23. It exists so nobody has to infer guarantees from marketing
+1.0.24. It exists so nobody has to infer guarantees from marketing
 copy. Items are keyed to the v1.0.13 technical review IDs
 (PMD-001..013) where applicable. The normative specification is
 `SPEC.md`; measured performance is in `benchmarks/RESULTS.md`.
@@ -173,6 +173,30 @@ opcodes outside the fragment and carry no formal guarantee;
 every surface (`pmd formal`, MCP `formal`, certificate
 `formalEvidence`) says so with the precise reason.
 
+## Command-line surface: no argv/env/stdin/exit/stderr opcode
+
+The 116-opcode set has no `argv`, `env_get`, `stdin_read`,
+`exit`, or `print_err` opcode, and `pmd run` rejects extra
+arguments (a native binary silently ignores argv). What
+works today, verified by `examples/apps/cli_tools/`:
+parameters from a fixed-name JSON config file in the
+working directory (least-privilege `fs_read`, typed,
+defaults possible; one instance per directory, no
+`--help`/flags); environment via FFI
+`setenv(name, default, 0)` then `getenv(name)` (a bare
+`getenv` of an unset variable is a runtime error, and
+`cap ffi` is full native-code trust); stderr and exit codes
+via FFI `write(2, ...)` and `exit(code)` — without FFI a
+program always exits 0 and must report status on stdout or
+in a file; stdin via `file_read_str "/dev/stdin"` on Linux
+only (UTF-8 only, 16 MiB cap, blocks until EOF). Printed
+stdout itself streams in program order in both runtimes
+since 1.0.24, including across runtime errors and FFI
+`exit`. JSON inputs are likewise capped at about 16 MiB
+(`json parse error: input exceeds size limit`, enforced
+cleanly with no truncation), which bounds `pmd columnar`
+over JSON as well as `file_read_str`.
+
 ## Capabilities are a manifest, not a sandbox
 
 Capability declarations are verified before execution and bound
@@ -183,7 +207,7 @@ CPU/RAM/I/O quotas beyond call depth/budget and loop bounds.
 Run untrusted Pmd the way you would run untrusted native code:
 in an OS-level sandbox you control.
 
-## Compiler techniques: shipped scope and remaining work (1.0.23)
+## Compiler techniques: shipped scope and remaining work (1.0.24)
 
 Shipped in 1.0.16: differential testing engine, static bounds
 evidence, per-instruction telemetry. Shipped in 1.0.17: hardware
@@ -196,7 +220,10 @@ PMD_REGALLOC=off fallback; AArch64 keeps frame-slot emission).
 Shipped in 1.0.21: ZoneMap block skipping (below).
 Shipped in 1.0.22: columnar execution (below).
 Shipped in 1.0.23: formal soundness verification for the
-21-opcode core fragment (above).
+21-opcode core fragment (above). Shipped in 1.0.24:
+application-hardening fixes (native host-effect opcodes
+inside functions, streaming interpreter stdout, ZoneMap
+site detection) and complete example applications.
 Honest scope of fusion: native x86_64 only — fused chains of up to
 three binops with an optional cmp/select_zero filter ending in
 reduce_sum or a vector result, bare filter-reduce, map-reduce, and

@@ -1,0 +1,42 @@
+# Formal-core scoring kernel: only the 21 i64/bool core opcodes,
+# so `pmd formal` proves never-stuck for this program and the
+# certificate carries formalEvidence=proven_core.
+# score(x) = clamp(x, 0, 100) + (10 if x > 50 else 0); main scores
+# 75 -> 85, prints it, then prints (85 > 80).
+cap stdio
+limit call_depth 64
+limit call_budget 10000
+
+fn clamp100(i64) -> i64 {
+  %x = param 0
+  %zero = const_i64 0
+  %positive = cmp_gt_i %x %zero
+  %lo = select %positive %x %zero
+  %hundred = const_i64 100
+  %over = cmp_gt_i %lo %hundred
+  %y = select %over %hundred %lo
+  %out = return %y
+}
+
+fn score(i64) -> i64 {
+  %x = param 0
+  %args = arg %x
+  %base = call clamp100 %args
+  %fifty = const_i64 50
+  %big = cmp_gt_i %x %fifty
+  %ten = const_i64 10
+  %zero = const_i64 0
+  %bonus = select %big %ten %zero
+  %total = add_i %base %bonus
+  %out = return %total
+}
+
+%input = const_i64 75
+%args = arg %input
+%result = call score %args
+%eighty = const_i64 80
+%pass = cmp_gt_i %result %eighty
+%j = jump_if_false %pass small
+%p1 = print_i %result
+label small:
+%p2 = print_bool %pass

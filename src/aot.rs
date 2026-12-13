@@ -3671,13 +3671,23 @@ mod x86 {
         fn emit_segment(&mut self, seg: usize) {
             self.code.place(self.seg_entry_labels[seg]);
             let epilogue = self.code.label();
-            // Prologue: push rbp; push rbx; mov rbp,rsp; sub rsp,frame;
-            // mov rbx,rsp; mov [rbx],rdi (argument list pointer)
+            // Prologue: push rbp; push rbx; mov rbp,rsp; and rsp,-16;
+            // sub rsp,frame+8; mov rbx,rsp; mov [rbx],rdi (argument
+            // list pointer). The align + 8 makes rsp == 8 (mod 16)
+            // inside every segment regardless of call depth: main is
+            // entered at rsp == 8 (mod 16) but a function called from
+            // a segment is entered at rsp == 0, and the embedded
+            // runtime (compiled SysV code, aligned SSE) faults when
+            // `emit_rt_call`'s fixed 8-byte adjustment lands it on
+            // the wrong parity — host-effect opcodes inside a
+            // function segfaulted before 1.0.24. The epilogue
+            // restores rsp from rbp, so the alignment gap is free.
             self.push_reg(RBP);
             self.push_reg(RBX);
             self.mov_rr(RBP, RSP);
+            self.and_imm(RSP, -16);
             let frame_size = self.seg(seg).frame_size();
-            self.sub_imm(RSP, frame_size);
+            self.sub_imm(RSP, frame_size + 8);
             self.mov_rr(RBX, RSP);
             // Argument/capture list pointers are stored only when
             // a Param/Capture frame can read them back.

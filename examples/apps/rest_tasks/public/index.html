@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rest_tasks — Pmd REST + SQLite</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+  <h1>Tasks</h1>
+  <p class="sub">REST API + SQLite, handler written in Pmd. Demo token only.</p>
+  <label>API token <input id="token" value="demo-token" autocomplete="off"></label>
+  <form id="add">
+    <input id="title" placeholder="New task title" maxlength="120" required>
+    <button type="submit">Add</button>
+  </form>
+  <p id="status" role="status"></p>
+  <ul id="tasks"></ul>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,331 @@
+# cli_tool: a CLI-style file processor (text statistics or JSON
+# validation/normalisation) with real stderr messages and exit codes.
+#
+# Pmd has no argv/env/stdin/exit/stderr opcode, so this program combines
+# the two workarounds evaluated in README.md:
+#   * parameters from a fixed-name config file in the current directory,
+#     cli_tool.config.json (required):
+#       {"input":"in.txt","output":"report.json","mode":"text",
+#        "needle":"error"}
+#     input/output/mode are required strings; needle is an optional
+#     string (default ""). mode is "text" or "json".
+#   * stderr + exit code via FFI write(2, ...) / exit(code). All output
+#     goes through write(1/2, ...) so both streams and the exit code
+#     are controlled through one channel. (print_* streams in program
+#     order in both runtimes since 1.0.24, but cannot reach stderr.)
+#
+# Exit codes: 0 success, 2 config/usage error (missing or malformed
+# config, missing/wrong-typed field, unknown mode), 3 input error
+# (input file missing, or malformed JSON in json mode). Errors print
+# "error: ..." on stderr and write no output file.
+#
+# text mode: byte-scan the input (str_slice is char-boundary checked, so
+# byte work goes through bytes). Report bytes, lines (newline count,
+# plus one for a final line without a trailing newline), words
+# (maximal runs of non-separator bytes; separators are space, tab, CR,
+# LF), and needle_lines (lines containing the needle; an empty needle
+# matches every line). The report is written to the output file as JSON
+# and to stdout as key=value.
+# json mode: validate the input, write it back normalised
+# (json_stringify) to the output file, and report type + top-level
+# count (array/object length, string byte length, else 0) on stdout.
+#
+# NOTE: file_read_str/file_exists/ffi_call_* live in the main segment
+# and helpers are pure JSON only — a readability split; host-effect
+# opcodes inside functions work in both runtimes since 1.0.24.
+# cap ffi is a full native-code trust boundary.
+cap fs_read, fs_write, ffi
+limit call_depth 64
+limit call_budget 1000000
+
+global cfg_input str ""
+global cfg_output str ""
+global cfg_mode str ""
+global cfg_needle str ""
+global err_msg str ""
+global err_code i64 0
+global nl_count i64 0
+global word_count i64 0
+global in_word i64 0
+global line_start i64 0
+global needle_lines i64 0
+global partial_inc i64 0
+global doc_count_g i64 0
+
+fn field(json, str) -> json {
+  %doc = param 0
+  %key = param 1
+  %t = json_type %doc
+  %obj_t = const_str "object"
+  %is_obj = str_eq %t %obj_t
+  %j = jump_if_false %is_obj not_obj
+  %v = json_get %doc %key
+  %r = return %v
+  label not_obj:
+  %n = json_null
+  %r2 = return %n
+}
+
+fn type_is(json, str) -> bool {
+  %v = param 0
+  %want = param 1
+  %t = json_type %v
+  %eq = str_eq %t %want
+  %r = return %eq
+}
+
+# --- config file (fixed name: the argv workaround) ---
+%cfg_path = const_str "cli_tool.config.json"
+%cfg_exists = file_exists %cfg_path
+%j_cfg = jump_if_false %cfg_exists config_missing
+%cfg_text = file_read_str %cfg_path
+%cfg_valid = json_valid %cfg_text
+%j_cfg_valid = jump_if_false %cfg_valid config_malformed
+%cfg_doc = json_parse %cfg_text
+%obj_t = const_str "object"
+%cfg_is_obj = call type_is %cfg_doc %obj_t
+%j_cfg_obj = jump_if_false %cfg_is_obj config_not_object
+%str_t = const_str "string"
+%null_t = const_str "null"
+%k_input = const_str "input"
+%input_j = call field %cfg_doc %k_input
+%input_is_str = call type_is %input_j %str_t
+%j_input = jump_if_false %input_is_str config_bad_field
+%input_v = json_as_str %input_j
+%set_input = global_set cfg_input %input_v
+%k_output = const_str "output"
+%output_j = call field %cfg_doc %k_output
+%output_is_str = call type_is %output_j %str_t
+%j_output = jump_if_false %output_is_str config_bad_field
+%output_v = json_as_str %output_j
+%set_output = global_set cfg_output %output_v
+%k_mode = const_str "mode"
+%mode_j = call field %cfg_doc %k_mode
+%mode_is_str = call type_is %mode_j %str_t
+%j_mode = jump_if_false %mode_is_str config_bad_field
+%mode_v = json_as_str %mode_j
+%set_mode = global_set cfg_mode %mode_v
+%k_needle = const_str "needle"
+%needle_j = call field %cfg_doc %k_needle
+%needle_is_null = call type_is %needle_j %null_t
+%needle_is_str = call type_is %needle_j %str_t
+%needle_ok = or_bool %needle_is_null %needle_is_str
+%j_needle = jump_if_false %needle_ok config_bad_field
+%j_needle_str = jump_if_false %needle_is_str needle_done
+%needle_v = json_as_str %needle_j
+%set_needle = global_set cfg_needle %needle_v
+label needle_done:
+%text_mode = const_str "text"
+%is_text = str_eq %mode_v %text_mode
+%json_mode_s = const_str "json"
+%is_json = str_eq %mode_v %json_mode_s
+%mode_known = or_bool %is_text %is_json
+%j_mode_known = jump_if_false %mode_known unknown_mode
+# --- input file ---
+%input_exists = file_exists %input_v
+%j_input_exists = jump_if_false %input_exists input_missing
+%content = file_read_str %input_v
+%nl = const_str "\n"
+%fd_out = const_i64 1
+%zero_exit = const_i64 0
+%j_text = jump_if_false %is_text json_mode
+# --- text mode: byte scan ---
+%bytes = str_to_bytes %content
+%n_bytes = bytes_len %bytes
+%needle = global_get cfg_needle
+loop %n_bytes {
+  %i = loop_index
+  %byte = bytes_get %bytes %i
+  %b_lf = const_i64 10
+  %b_cr = const_i64 13
+  %b_tab = const_i64 9
+  %b_space = const_i64 32
+  %is_lf = cmp_eq_i %byte %b_lf
+  %is_cr = cmp_eq_i %byte %b_cr
+  %is_tab = cmp_eq_i %byte %b_tab
+  %is_space = cmp_eq_i %byte %b_space
+  %sep1 = or_bool %is_lf %is_cr
+  %sep2 = or_bool %sep1 %is_tab
+  %is_sep = or_bool %sep2 %is_space
+  %one_l = const_i64 1
+  %zero_l = const_i64 0
+  %cur_in_word = global_get in_word
+  %was_in_word = cmp_eq_i %cur_in_word %one_l
+  %not_sep = not_bool %is_sep
+  %not_was = not_bool %was_in_word
+  %word_start = and_bool %not_sep %not_was
+  %cur_words = global_get word_count
+  %inc_word = select %word_start %one_l %zero_l
+  %next_words = add_i %cur_words %inc_word
+  %set_words = global_set word_count %next_words
+  %next_in_word = select %not_sep %one_l %zero_l
+  %set_in_word = global_set in_word %next_in_word
+  %cur_nl = global_get nl_count
+  %inc_nl = select %is_lf %one_l %zero_l
+  %next_nl = add_i %cur_nl %inc_nl
+  %set_nl = global_set nl_count %next_nl
+  %j_lf = jump_if_false %is_lf not_lf
+  %ls = global_get line_start
+  %line_b = bytes_slice %bytes %ls %i
+  %line = bytes_to_str %line_b
+  %hit = str_contains %line %needle
+  %cur_hits = global_get needle_lines
+  %inc_hit = select %hit %one_l %zero_l
+  %next_hits = add_i %cur_hits %inc_hit
+  %set_hits = global_set needle_lines %next_hits
+  %next_ls = add_i %i %one_l
+  %set_ls = global_set line_start %next_ls
+  label not_lf:
+  %dummy = const_i64 0
+}
+%final_ls = global_get line_start
+%has_partial = cmp_lt_i %final_ls %n_bytes
+%j_partial = jump_if_false %has_partial partial_done
+%partial_b = bytes_slice %bytes %final_ls %n_bytes
+%partial_line = bytes_to_str %partial_b
+%partial_hit = str_contains %partial_line %needle
+%cur_hits2 = global_get needle_lines
+%one_m = const_i64 1
+%zero_m = const_i64 0
+%inc_partial = select %partial_hit %one_m %zero_m
+%set_partial_inc = global_set partial_inc %one_m
+%next_hits2 = add_i %cur_hits2 %inc_partial
+%set_hits2 = global_set needle_lines %next_hits2
+label partial_done:
+%nl_v = global_get nl_count
+%words_v = global_get word_count
+%hits_v = global_get needle_lines
+%partial_inc_v = global_get partial_inc
+%lines_v = add_i %nl_v %partial_inc_v
+# report JSON to the output file
+%obj0 = json_null
+%k_ok = const_str "ok"
+%true_v = const_bool true
+%true_j = json_from_bool %true_v
+%o1 = json_set %obj0 %k_ok %true_j
+%k_mode2 = const_str "mode"
+%mode_j2 = json_from_str %text_mode
+%o2 = json_set %o1 %k_mode2 %mode_j2
+%k_bytes = const_str "bytes"
+%bytes_j = json_from_i64 %n_bytes
+%o3 = json_set %o2 %k_bytes %bytes_j
+%k_lines = const_str "lines"
+%lines_j = json_from_i64 %lines_v
+%o4 = json_set %o3 %k_lines %lines_j
+%k_words = const_str "words"
+%words_j = json_from_i64 %words_v
+%o5 = json_set %o4 %k_words %words_j
+%k_needle2 = const_str "needle"
+%needle_j2 = json_from_str %needle
+%o6 = json_set %o5 %k_needle2 %needle_j2
+%k_hits = const_str "needle_lines"
+%hits_j = json_from_i64 %hits_v
+%o7 = json_set %o6 %k_hits %hits_j
+%report_text = json_stringify %o7
+%report_nl = str_concat %report_text %nl
+%w_report = file_write_str %output_v %report_nl
+# key=value report to stdout via write(1, ...), then exit(0)
+%out0 = const_str "status=ok\nmode=text\nbytes="
+%n_bytes_s = i64_to_str %n_bytes
+%out1 = str_concat %out0 %n_bytes_s
+%k_lines_s = const_str "\nlines="
+%out2 = str_concat %out1 %k_lines_s
+%lines_s = i64_to_str %lines_v
+%out3 = str_concat %out2 %lines_s
+%k_words_s = const_str "\nwords="
+%out4 = str_concat %out3 %k_words_s
+%words_s = i64_to_str %words_v
+%out5 = str_concat %out4 %words_s
+%k_hits_s = const_str "\nneedle_lines="
+%out6 = str_concat %out5 %k_hits_s
+%hits_s = i64_to_str %hits_v
+%out7 = str_concat %out6 %hits_s
+%report_out = str_concat %out7 %nl
+%report_len = str_len %report_out
+%w_out = ffi_call_i64 "libc.so.6" "write" "i:isi" %fd_out %report_out %report_len
+%exit_text = ffi_call_i64 "libc.so.6" "exit" "i:i" %zero_exit
+# --- json mode ---
+label json_mode:
+%content_valid = json_valid %content
+%j_content_valid = jump_if_false %content_valid input_malformed_json
+%doc = json_parse %content
+%doc_type = json_type %doc
+%arr_t = const_str "array"
+%is_arr = str_eq %doc_type %arr_t
+%is_obj = str_eq %doc_type %obj_t
+%is_str2 = str_eq %doc_type %str_t
+%countable1 = or_bool %is_arr %is_obj
+%countable = or_bool %countable1 %is_str2
+%j_countable = jump_if_false %countable count_done
+%doc_count = json_len %doc
+%set_doc_count = global_set doc_count_g %doc_count
+label count_done:
+%count_v = global_get doc_count_g
+%normalized = json_stringify %doc
+%normalized_nl = str_concat %normalized %nl
+%w_norm = file_write_str %output_v %normalized_nl
+%jout0 = const_str "status=ok\nmode=json\ntype="
+%jout1 = str_concat %jout0 %doc_type
+%k_count_s = const_str "\ncount="
+%jout2 = str_concat %jout1 %k_count_s
+%count_s = i64_to_str %count_v
+%jout3 = str_concat %jout2 %count_s
+%jreport = str_concat %jout3 %nl
+%jreport_len = str_len %jreport
+%w_jout = ffi_call_i64 "libc.so.6" "write" "i:isi" %fd_out %jreport %jreport_len
+%exit_json = ffi_call_i64 "libc.so.6" "exit" "i:i" %zero_exit
+# --- errors: set message + code, then write(2, ...) and exit(code) ---
+label config_missing:
+%e1 = const_str "error: config file cli_tool.config.json not found\n"
+%set_e1 = global_set err_msg %e1
+%code2a = const_i64 2
+%set_c1 = global_set err_code %code2a
+%false1 = const_bool false
+%j_e1 = jump_if_false %false1 error_exit
+label config_malformed:
+%e2 = const_str "error: config file is not valid JSON\n"
+%set_e2 = global_set err_msg %e2
+%code2b = const_i64 2
+%set_c2 = global_set err_code %code2b
+%false2 = const_bool false
+%j_e2 = jump_if_false %false2 error_exit
+label config_not_object:
+%e3 = const_str "error: config file must contain a JSON object\n"
+%set_e3 = global_set err_msg %e3
+%code2c = const_i64 2
+%set_c3 = global_set err_code %code2c
+%false3 = const_bool false
+%j_e3 = jump_if_false %false3 error_exit
+label config_bad_field:
+%e4 = const_str "error: config fields input/output/mode must be strings and needle a string if present\n"
+%set_e4 = global_set err_msg %e4
+%code2d = const_i64 2
+%set_c4 = global_set err_code %code2d
+%false4 = const_bool false
+%j_e4 = jump_if_false %false4 error_exit
+label unknown_mode:
+%e5 = const_str "error: config mode must be \"text\" or \"json\"\n"
+%set_e5 = global_set err_msg %e5
+%code2e = const_i64 2
+%set_c5 = global_set err_code %code2e
+%false5 = const_bool false
+%j_e5 = jump_if_false %false5 error_exit
+label input_missing:
+%e6 = const_str "error: input file not found\n"
+%set_e6 = global_set err_msg %e6
+%code3a = const_i64 3
+%set_c6 = global_set err_code %code3a
+%false6 = const_bool false
+%j_e6 = jump_if_false %false6 error_exit
+label input_malformed_json:
+%e7 = const_str "error: input file is not valid JSON\n"
+%set_e7 = global_set err_msg %e7
+%code3b = const_i64 3
+%set_c7 = global_set err_code %code3b
+label error_exit:
+%final_msg = global_get err_msg
+%final_code = global_get err_code
+%fd_err = const_i64 2
+%msg_len = str_len %final_msg
+%w_err = ffi_call_i64 "libc.so.6" "write" "i:isi" %fd_err %final_msg %msg_len
+%exit_err = ffi_call_i64 "libc.so.6" "exit" "i:i" %final_code

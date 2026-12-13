@@ -1,0 +1,30 @@
+# Same pipeline shape over unsorted (repeating) data: value = i % 1000.
+# Every 1024-element block spans almost the whole 0..999 range, so
+# ZoneMap can skip nothing here; results must still match the oracle
+# and the ZoneMap-off run bit-for-bit. Fusion chain first, then the
+# ZoneMap patterns (see pipeline_sorted.pds for why the order matters).
+# Prints: sum of x>990, count of x>995, fused sum of x+1.5 where x>990.
+cap stdio
+schedule chunk 8192 workers 2 fusion on
+arena a f64 262144 gen seq_mod 1000
+%v = load_arena a
+%two = const_f64 2
+%three = const_f64 3
+%half = const_f64 0.5
+%t3 = const_f64 991.5
+%a = mul_f %v %two
+%b = add_f %a %three
+%c = mul_f %b %half
+%m3 = cmp_gt_f %c %t3
+%s3 = select_zero %m3 %c
+%r3 = reduce_sum %s3
+%t1 = const_f64 990
+%m1 = cmp_gt_f %v %t1
+%s1 = select_zero %m1 %v
+%r1 = reduce_sum %s1
+%t2 = const_f64 995
+%m2 = cmp_gt_f %v %t2
+%c2 = reduce_count %m2
+%p1 = print_f %r1
+%p2 = print_i %c2
+%p3 = print_f %r3

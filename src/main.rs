@@ -7,8 +7,8 @@ use pmd::http::{parse_project_config, HttpServer, ServerConfig, DEFAULT_BIND, DE
 use pmd::pkg::load_program_file;
 use pmd::scaffold::{scaffold_files, Template};
 use pmd::{
-    compile_aot, decompile, inspect, run, run_with_schedule, verify_and_stamp, AotTarget, Program,
-    ScheduleHint,
+    compile_aot, decompile, inspect, run_streaming, run_with_schedule_streaming, verify_and_stamp,
+    AotTarget, Program, ScheduleHint,
 };
 
 const VERSION: &str = concat!(
@@ -351,13 +351,22 @@ fn main() {
                 }
                 let path = input.ok_or("usage: pmd run <file> [--schedule SPEC|--no-schedule]")?;
                 let prog = load(&path)?;
-                let output = match &schedule_over {
-                    None => run(&prog)?,
-                    Some(over) => run_with_schedule(&prog, over.as_ref())?,
+                // Stream each printed line to stdout (write +
+                // flush) as it executes, like a native binary:
+                // output survives a later runtime error or an FFI
+                // `exit`, and stays ordered against FFI `write`.
+                let sink: pmd::OutputSink = Box::new(|line: &str| {
+                    use std::io::Write;
+                    let stdout = std::io::stdout();
+                    let mut lock = stdout.lock();
+                    writeln!(lock, "{line}")
+                        .and_then(|()| lock.flush())
+                        .map_err(|e| format!("print: cannot write to stdout: {e}"))
+                });
+                match &schedule_over {
+                    None => run_streaming(&prog, sink)?,
+                    Some(over) => run_with_schedule_streaming(&prog, over.as_ref(), sink)?,
                 };
-                for line in &output.lines {
-                    println!("{line}");
-                }
                 Ok(())
             }
             "inspect" => {

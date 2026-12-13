@@ -1,6 +1,6 @@
 # Pmd
 
-> Pmd (`.pd`) 1.0.23 is a general-purpose programming language designed
+> Pmd (`.pd`) 1.0.24 is a general-purpose programming language designed
 > for AI agents to write software in. Programs are fixed 16-byte
 > (128-bit) binary instruction frames in SSA form — 116 opcodes, typed
 > lanes, declared capabilities, bounded recursion — verified in a
@@ -14,7 +14,7 @@
 - Source: https://github.com/PMD-Lang/pmd
 - Contact: thuong@pmdlang.com
 - License: MIT OR Apache-2.0
-- Current release: Pmd 1.0.23
+- Current release: Pmd 1.0.24
 
 ## Performance (1.0.6 benchmarks)
 
@@ -142,6 +142,20 @@ Pmd `/api/hello` 4964 req/s vs Go `net/http` 4893 (`/health`
   Definedness/dominance is required; the other 95 opcodes,
   native AOT codegen, and host memory safety are explicitly not
   covered (docs/FORMAL.md). MCP grows to 22 tools, 273 tests.
+  The 1.0.24 addition: application-hardening fixes and
+  example applications (examples/apps/: REST+SQLite web app,
+  CLI/JSON/FFI tools, data pipeline, each with an
+  independent acceptance suite). Native x86_64 host-effect
+  opcodes inside functions no longer segfault (segment stack
+  alignment at any call depth); `pmd run` streams printed
+  lines as they execute, so stdout survives runtime errors
+  and FFI `exit` and stays ordered against FFI `write`,
+  matching native; ZoneMap detection no longer drops a
+  prunable site when a derived-vector filter-reduce follows
+  it. No argv/env/stdin/exit-code/stderr opcode exists:
+  config-file parameters, FFI env/stderr/exit workarounds,
+  `/dev/stdin` on Linux (see docs/LIMITATIONS.md). MCP still
+  22 tools, 279 tests.
   Resources: `pmd://spec`, `pmd://opcodes`, `pmd://llms`,
   `pmd://llms-full`, `pmd://agents`, `pmd://examples/*`.
   Prompts: `write-program`, `review-program`, `explain-program`,
@@ -193,7 +207,8 @@ fn greet(str) -> str {
 ```
 
 More runnable examples: `examples/agent/` (hello, web handler, JSON
-API, file I/O) and `examples/*.pds` in the repository.
+API, file I/O), complete applications in `examples/apps/`
+(REST+SQLite, CLI/FFI, data pipeline), and `examples/*.pds`.
 
 ## CLI
 

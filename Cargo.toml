@@ -1,8 +1,8 @@
 [package]
 name = "pmd"
-version = "1.0.23"
+version = "1.0.24"
 edition = "2021"
-description = "Pmd clean-room: a fixed-frame binary language for AI agents (1.0.23 formal soundness verification for a 21-opcode core fragment, columnar execution, ZoneMap block skipping, linear-scan register allocation, expanded SIMD operator fusion, versioned memory ownership for owned vec<f64> buffers, hardware schedule hints and automatic hardware tuning, differential testing engine, static bounds evidence in proof certificates, 22 MCP tools; full 116-opcode AOT for x86_64/AArch64)"
+description = "Pmd clean-room: a fixed-frame binary language for AI agents (1.0.24 application-hardening fixes and example applications, formal soundness verification for a 21-opcode core fragment, columnar execution, ZoneMap block skipping, linear-scan register allocation, expanded SIMD operator fusion, versioned memory ownership for owned vec<f64> buffers, hardware schedule hints and automatic hardware tuning, differential testing engine, static bounds evidence in proof certificates, 22 MCP tools; full 116-opcode AOT for x86_64/AArch64)"
 license = "MIT OR Apache-2.0"
 homepage = "https://pmdlang.com"
 repository = "https://github.com/PMD-Lang/pmd"

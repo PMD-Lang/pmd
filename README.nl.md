@@ -13,7 +13,7 @@
 **Pmd is een binaire programmeertaal die is ontworpen zodat AI-agenten er software in schrijven, verifiëren en uitvoeren.** Programma's zijn grafen van vaste instructieframes van 16 bytes. Een statische verificator controleert vóór uitvoering de structuur, grenzen, typen, aanroeplimieten en capaciteitsrechten, en de symbolische assemblervorm (`.pds`) houdt programma's leesbaar voor mensen en agenten.
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.23](https://img.shields.io/badge/Version-1.0.23-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.24](https://img.shields.io/badge/Version-1.0.24-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -27,6 +27,7 @@
 - Geen externe crates; bouwen kan met alleen Cargo
 - **Uitgebreide SIMD-operatorfusie (1.0.19)** — native gefuseerde vectorketens op x86_64 dekken nu tot drie aaneengeschakelde f64-binops met een optioneel cmp/select_zero-filter, eindigend in reduce_sum of een opgeslagen vector, plus kale filter-reduce en map-reduce met één binop; zelfstandige vec cmp/select/select_zero emitteren AVX2 (SSE2-/scalaire fallback ongewijzigd, width cap dwingt nog steeds SSE2 af, fusion=off schakelt ketenfusie uit met identieke resultaten). Geen nieuwe opcodes (116), binair formaat 1.2 ongewijzigd, MCP nog steeds 20 tools, 246 tests. AArch64 NEON-emissie en de interpreter zijn ongewijzigd; packed reduce_sum reassocieert nog steeds zoals voorheen.
 - **Lineaire-scan-registerallocatie (1.0.20)** — native x86_64-AOT alloceert scalaire i64/bool/f64-waarden in r8..r11 via lineaire scan van SSA-live-intervallen; de frame-slot blijft spill home, intervallen eindigen bij calls/merges/lussen, `PMD_REGALLOC=off` herstelt pure frame-slot-emissie. AArch64 en interpreter ongewijzigd. Geen nieuwe opcodes (116), binair formaat 1.2 ongewijzigd, MCP nog steeds 20 tools, 251 tests.
+- **Application hardening + example apps (1.0.24)** — Application-hardening fixes and example applications: native x86_64 host-effect opcodes inside functions no longer segfault (segment stack alignment), interpreter stdout streams as lines print (survives runtime errors and FFI exit, ordered against FFI write), ZoneMap site detection no longer drops prunable sites after derived-vector filter-reduce, and examples/apps adds a REST+SQLite web app, CLI/JSON/FFI tools, and a data pipeline with independent acceptance suites; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 279 tests.
 - **Formele soundness-verificatie (1.0.23)** — een kernfragment van 21 i64/bool-opcodes draagt een typederivatie-proofobject dat een onafhankelijke checker opnieuw uit het programma afleidt; vervalste, bewerkte, opnieuw verzegelde of vreemde proofs worden geweigerd. Stelling `core-soundness/1`: evaluatie in de referentiesemantiek loopt nooit vast — ze eindigt normaal of met een gedefinieerde fout (overflow, deling door nul, aanroepdiepte, aanroepbudget) binnen `(call_budget + 1) * frames` stappen. Gedefinieerdheid/dominantie is vereist; de andere 95 opcodes, native AOT-codegeneratie en host-geheugenveiligheid vallen er expliciet buiten (`docs/FORMAL.md`). Via `pmd formal`, de MCP-tool `formal` en `formalEvidence` in certificaten. Geen nieuwe opcodes (116), binair formaat 1.2 ongewijzigd, MCP groeit naar 22 tools, 273 tests.
 - **Kolomuitvoering (1.0.22)** — een typed-column-engine aan hostzijde zet rijvormige data (JSON-array van objecten, de `sqlite_query`-vorm, of arena/owned-buffers van een programma) om in f64/i64/bool/dictionary-gecodeerde stringkolommen met validity-bitmaps en zone-map-metadata per blok; één vergelijkingsfilter plus één `count`/`sum`/`min`/`max`/`avg`-aggregaat draait in batches van 1024 rijen met blockskipping, via `pmd columnar` en de MCP-tool `columnar`. Nulls matchen nooit een filter en worden door aggregaten overgeslagen; sommen bit-identiek aan een rijscan; `PMD_COLUMNAR=off` is die rij-fallback. Conversie kost echte tijd: bij 1M rijen verliest één query op verse data van de rijscan (first-query-ratio ca. 0,19x) en de tabel breekt even na ca. 5 herhaalde queries. Geen nieuwe opcodes (116), binair formaat 1.2 ongewijzigd, MCP groeit naar 21 tools, 265 tests.
 - **ZoneMap-blockskipping (1.0.21)** — de interpreter cached min/max-metadata per blok voor arena/owned `vec<f64>`-buffers (per ownership-generatie) en slaat blokken over die aantoonbaar niet kunnen passen bij het patroon cmp+select_zero+reduce_sum of cmp+reduce_count; resultaten bit-identiek, `PMD_ZONEMAP=off` schakelt uit, `pmd zonemap` rapporteert de metadata. Ook een glibc-dynamische Linux-build naast de musl-statische (musl kan niet dlopen, interpreter-SQLite/FFI/TLS vereist glibc/.deb) en een fix voor de native-compiler-panic bij lege main. Geen nieuwe opcodes (116), binair formaat 1.2 ongewijzigd, MCP nog steeds 20 tools, 258 tests.
@@ -48,6 +49,7 @@
 
 | Versie | Belangrijkste wijzigingen |
 |---|---|
+| 1.0.24 | Application-hardening fixes and example applications: native x86_64 host-effect opcodes inside functions no longer segfault (segment stack alignment), interpreter stdout streams as lines print (survives runtime errors and FFI exit, ordered against FFI write), ZoneMap site detection no longer drops prunable sites after derived-vector filter-reduce, and examples/apps adds a REST+SQLite web app, CLI/JSON/FFI tools, and a data pipeline with independent acceptance suites; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 279 tests. |
 | 1.0.23 | Formal soundness verification: 21-opcode i64/bool core fragment with typing-derivation proof objects re-validated by an independent checker (never-stuck theorem, defined errors only, step bound, explicit TCB; pmd formal + MCP formal + certificate formalEvidence); other 95 opcodes/native AOT/host memory safety explicitly not covered; no new opcodes, binary format 1.2 unchanged, MCP grows to 22 tools, 273 tests. |
 | 1.0.22 | Columnar execution: host typed-column engine over JSON/SQLite rows and arena buffers (f64/i64/bool/dictionary strings, validity bitmaps, zone-map block skipping, batched filter+aggregate, bit-identical sums, PMD_COLUMNAR=off row fallback; conversion cost and ~5-query break-even at 1M rows measured); no new opcodes, binary format 1.2 unchanged, MCP grows to 21 tools, 265 tests. |
 | 1.0.21 | ZoneMap block skipping (interpreter min/max metadata, generation-keyed, bit-identical, PMD_ZONEMAP=off); glibc dynamic Linux build + .deb Depends (musl dlopen limitation documented); empty-main AOT panic fix; no new opcodes, binary format 1.2 unchanged, MCP 20 tools, 258 tests. |
@@ -74,7 +76,7 @@ Volledige details van elke release: [CHANGELOG.md](./CHANGELOG.md).
 
 ## Installatie
 
-Download Pmd 1.0.23 van [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): tarballs voor Linux x86_64 en AArch64 of het Debian-pakket, te verifiëren met `SHA256SUMS`.
+Download Pmd 1.0.24 van [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): tarballs voor Linux x86_64 en AArch64 of het Debian-pakket, te verifiëren met `SHA256SUMS`.
 
 ```sh
 ./install.sh
@@ -84,6 +86,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-De huidige stabiele versie is 1.0.23. De volledige specificatie staat in [SPEC.md](SPEC.md) (Engels); deze pagina is een samenvatting.
+De huidige stabiele versie is 1.0.24. De volledige specificatie staat in [SPEC.md](SPEC.md) (Engels); deze pagina is een samenvatting.
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

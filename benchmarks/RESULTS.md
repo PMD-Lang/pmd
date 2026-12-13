@@ -729,3 +729,49 @@ No workload regressed beyond shared-host noise; formal
 verification adds no run-time cost to either engine.
 Verification: difftest seed 20261213, 10,000/10,000 + 200
 native, 759 ms; 273 tests.
+## 1.0.24 Application-hardening fixes (2026-12-13)
+
+Three defects found by building the complete applications in
+`examples/apps/` (REST+SQLite web app, CLI/JSON/FFI tools,
+data pipeline) are fixed: native x86_64 host-effect opcodes
+inside functions segfaulted at even call depths (segment
+stack alignment), interpreter stdout was lost/reordered
+across runtime errors, FFI `exit`, and FFI `write` (now
+streamed per line), and ZoneMap site detection dropped
+prunable sites after a derived-vector filter-reduce
+(constant-pool indices were treated as frame references).
+
+ZoneMap repro (sorted arena 0..262143, ZoneMap
+filter-reduce followed by a derived-vector filter-reduce;
+whole CLI invocation, best/median of 15, shared VM): the
+site is now reported by `pmd zonemap` and skipping runs
+7.0 (7.7) ms vs 8.2 (8.5) ms with `PMD_ZONEMAP=off`, with
+bit-identical output. Before the fix no site was reported
+for this order and on/off timings were equal.
+
+Acceptance suites on 1.0.24 (independent Python oracles,
+interpreter + native parity): rest_tasks 62/62 checks,
+cli_tools 60 cases / 417 checks, pipeline 76/76 checks.
+
+Focused regression gate vs 1.0.23 (baseline built from
+source on the same machine/toolchain, interleaved,
+best/median of 15, ms; outputs asserted identical by the
+harness). An early 1.0.24 build regressed the interpreter
+arrays workload by about 14% (code-layout shift); the
+dead-source take check now uses a bitmap instead of a hash
+set, which recovered it, and the gate below is the final
+build:
+
+| Workload | Interp 1.0.23 | Interp 1.0.24 | Native 1.0.23 | Native 1.0.24 |
+|---|---:|---:|---:|---:|
+| fib(27) recursion | 197.6 (202.6) | 196.4 (201.8) | 2.8 (2.9) | 2.7 (2.8) |
+| strings slice/concat/len/index x200k | 37.5 (38.8) | 37.0 (38.5) | 6.0 (6.3) | 6.0 (6.8) |
+| json parse/get/stringify x200k | 208.5 (214.4) | 204.7 (207.8) | 75.6 (78.5) | 76.4 (79.5) |
+| vector arena 1M f64, 10 passes | 79.7 (85.3) | 80.1 (85.2) | 7.2 (7.3) | 6.9 (7.2) |
+| arrays create/set/get x200k (size 16) | 47.2 (48.3) | 46.6 (47.7) | 1.8 (1.9) | 1.7 (1.8) |
+| arrays scan get x100k (size 100k) | 10.2 (10.3) | 10.1 (10.3) | 0.7 (0.8) | 0.6 (0.7) |
+| startup (print hello) | 1.6 (1.7) | 1.7 (1.8) | 0.3 (0.4) | 0.2 (0.3) |
+
+No workload regressed beyond shared-host noise.
+Verification: difftest seed 20261213, 10,000/10,000 + 200
+native, 731 ms; 279 tests.
