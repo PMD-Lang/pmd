@@ -235,9 +235,11 @@ CLI subcommands with `--json`, and MCP tools of the same names:
   prunable sites without running the program. Example:
   `examples/zonemap.pds`. Native AOT is unchanged; no new opcodes
   (116), binary format 1.2, MCP still 20 tools.
-- Packaging: the musl static tarball cannot dlopen, so interpreter
-  SQLite/FFI/TLS fail there with "Dynamic loading not supported".
-  Use the `-glibc` tarball or the `.deb` for those features.
+- Packaging (updated in 1.0.25): SQLite is linked statically in
+  release binaries, so `cap db` works in musl builds; the musl
+  static tarball still cannot dlopen, so interpreter FFI/TLS fail
+  there with "Dynamic loading not supported" — use a `-glibc`
+  tarball or the `.deb` for those features.
 
 ## Columnar execution (1.0.22)
 
@@ -512,8 +514,9 @@ line, and end with `; hint: ...`. MCP failures also carry a stable
   lengths are bytes, globals/RNG reset per HTTP request and per
   `call_function`, and built-in TLS needs system OpenSSL
   (`pmd serve --tls-cert PEM --tls-key PEM`); `/ws` is a WebSocket
-  echo endpoint, not a programmable pub/sub bus. SQLite uses the
-  system `libsqlite3` (`examples/sqlite.pds`; on Windows the
+  echo endpoint, not a programmable pub/sub bus. SQLite is linked statically in release binaries
+  (`examples/sqlite.pds`; source builds use the system
+  `libsqlite3` unless `PMD_STATIC_SQLITE=1`; on Windows the
   interpreter loads `winsqlite3.dll`/`sqlite3.dll`). `pmd serve`
   serves a first path segment of exactly `.well-known`
   (e.g. `/.well-known/mcp.json`); other dotfiles stay 403.
