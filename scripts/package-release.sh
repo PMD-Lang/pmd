@@ -7,6 +7,7 @@
 #       when an aarch64 glibc cross toolchain is available
 #   pmd_<version>_amd64.deb                   glibc binary,
 #       Depends: libc6 (>= 2.34)
+#   pmd-<version>.vsix                        VS Code extension
 #   SHA256SUMS
 #
 # Why two libc flavours (1.0.21): the musl static-pie binary has no
@@ -40,9 +41,15 @@ stage() {
     rm -rf "$dir"
     mkdir -p "$dir"
     cp "$bin" "$dir/pmd"
-    cp README.md SPEC.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE NOTICE install.sh llms.txt llms-full.txt AGENTS.md "$dir/"
+    cp README.md SPEC.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE NOTICE install.sh llms.txt llms-full.txt AGENTS.md GEMINI.md gemini-extension.json .mcp.json "$dir/"
     cp -r examples "$dir/examples"
-    # Normalize permissions (1.0.26): the source tree may carry
+    # AI-agent packaging: skill, Claude/Codex plugins, Cursor /
+    # Cline rules, Gemini context, VS Code extension source,
+    # per-client MCP config samples, install guide.
+    cp -r skills .claude .agents .claude-plugin .codex-plugin .cursor .muserules .vscode editors agents "$dir/"
+    mkdir -p "$dir/docs"
+    cp docs/AGENT_EXTENSIONS.md "$dir/docs/"
+    # Normalize permissions (1.0.27): the source tree may carry
     # group-only modes (0660/0770) that make docs/examples
     # unreadable for other users once the tarball is extracted
     # as root. Directories 755, files 644, executables 755.
@@ -144,9 +151,9 @@ if command -v dpkg-deb >/dev/null 2>&1; then
         "$DEBROOT/usr/share/doc/pmd" "$DEBROOT/usr/share/pmd/examples"
     cp "$X86_GLIBC_BIN" "$DEBROOT/usr/bin/pmd"
     chmod 755 "$DEBROOT/usr/bin/pmd"
-    cp README.md SPEC.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE NOTICE llms.txt llms-full.txt AGENTS.md "$DEBROOT/usr/share/doc/pmd/"
+    cp README.md SPEC.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE NOTICE llms.txt llms-full.txt AGENTS.md docs/AGENT_EXTENSIONS.md "$DEBROOT/usr/share/doc/pmd/"
     cp -r examples/. "$DEBROOT/usr/share/pmd/examples/"
-    # Normalize permissions as in the tarballs (1.0.26).
+    # Normalize permissions as in the tarballs (1.0.27).
     find "$DEBROOT/usr" -type d -exec chmod 755 {} +
     find "$DEBROOT/usr" -type f -exec chmod 644 {} +
     chmod 755 "$DEBROOT/usr/bin/pmd"
@@ -183,9 +190,12 @@ else
     echo "WARNING: dpkg-deb not found; skipping .deb" >&2
 fi
 
+# --- VS Code extension (.vsix, stdlib zip; see package-vsix.py) ---
+python3 scripts/package-vsix.py "$DIST/pmd-$VERSION.vsix"
+
 # --- checksums ---
 cd "$DIST"
 # shellcheck disable=SC2035
-sha256sum pmd-*.tar.gz pmd_*.deb > SHA256SUMS 2>/dev/null || \
-    sha256sum pmd-*.tar.gz > SHA256SUMS
+sha256sum pmd-*.tar.gz pmd_*.deb pmd-*.vsix > SHA256SUMS 2>/dev/null || \
+    sha256sum pmd-*.tar.gz pmd-*.vsix > SHA256SUMS
 cat SHA256SUMS

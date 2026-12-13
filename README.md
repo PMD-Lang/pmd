@@ -22,11 +22,11 @@ linker.
 - Website: <https://pmdlang.com>
 - Source repository: <https://github.com/PMD-Lang/pmd>
 - Contact: <thuong@pmdlang.com>
-- Current release: **Pmd 1.0.26**
+- Current release: **Pmd 1.0.27**
 - License: **MIT OR Apache-2.0**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.26](https://img.shields.io/badge/Version-1.0.26-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.27](https://img.shields.io/badge/Version-1.0.27-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -271,7 +271,7 @@ Pmd removes that text layer from the machine-facing side of programming:
   ZoneMap detection no longer drops a prunable site when a
   derived-vector filter-reduce follows it. No new opcodes
   (116), binary format 1.2 unchanged, MCP still 22 tools,
-  293 tests.
+  301 tests.
 - **Formal soundness verification** — a 21-opcode
   i64/bool core fragment (`const_i64`, `const_bool`, `param`,
   `arg`, `arg_push`, `call`, `return`, `add_i`, `sub_i`, `mul_i`,
@@ -386,7 +386,7 @@ toolchain binary is 3,131,864 B; a clean toolchain build takes
 
 ## Installation
 
-> **Status:** Pmd 1.0.26 is the current stable release. Pmd is **not yet in
+> **Status:** Pmd 1.0.27 is the current stable release. Pmd is **not yet in
 > the official Ubuntu package archive** — `sudo apt install pmd` does not
 > work today. The supported routes are the `.deb` package, the release
 > tarball, the install script, or building from source with Cargo. A
@@ -397,12 +397,12 @@ toolchain binary is 3,131,864 B; a clean toolchain build takes
 
 ### Ubuntu / Debian (`.deb` package)
 
-Download `pmd_1.0.26_amd64.deb` from the release page at
+Download `pmd_1.0.27_amd64.deb` from the release page at
 <https://github.com/PMD-Lang/pmd/releases> (or from <https://pmdlang.com>),
 then install it with APT so dependencies are resolved automatically:
 
 ```bash
-sudo apt install ./pmd_1.0.26_amd64.deb
+sudo apt install ./pmd_1.0.27_amd64.deb
 pmd --version
 ```
 
@@ -412,20 +412,20 @@ or a VPS.
 ### Linux tarball
 
 Release tarballs are published for `x86_64` and `AArch64`
-(`pmd-1.0.26-linux-x86_64.tar.gz`, `pmd-1.0.26-linux-aarch64.tar.gz`),
+(`pmd-1.0.27-linux-x86_64.tar.gz`, `pmd-1.0.27-linux-aarch64.tar.gz`),
 plus a glibc dynamic x86_64 build
-(`pmd-1.0.26-linux-x86_64-glibc.tar.gz`), together with
+(`pmd-1.0.27-linux-x86_64-glibc.tar.gz`), together with
 `SHA256SUMS` for verification. The plain tarballs are musl static
 builds: they have no dynamic loader, so interpreter SQLite, FFI,
 and TLS fail there with "Dynamic loading not supported" — use the
 `-glibc` tarball or the `.deb` for those features (native AOT
 output is unaffected). The archive extracts into a
-`pmd-1.0.26-linux-x86_64/` subdirectory containing the `pmd` binary, the
+`pmd-1.0.27-linux-x86_64/` subdirectory containing the `pmd` binary, the
 license files, and an install script:
 
 ```bash
-tar -xzf pmd-1.0.26-linux-x86_64.tar.gz
-cd pmd-1.0.26-linux-x86_64
+tar -xzf pmd-1.0.27-linux-x86_64.tar.gz
+cd pmd-1.0.27-linux-x86_64
 ./install.sh            # installs to ~/.local by default
 pmd --version
 ```
@@ -438,8 +438,8 @@ Releases:
 
 ```bash
 ./install.sh                          # from this directory / tarball
-PMD_DOWNLOAD=1 ./install.sh           # download Pmd 1.0.26 from GitHub
-PMD_VERSION=1.0.26 PMD_DOWNLOAD=1 ./install.sh ~/.local
+PMD_DOWNLOAD=1 ./install.sh           # download Pmd 1.0.27 from GitHub
+PMD_VERSION=1.0.27 PMD_DOWNLOAD=1 ./install.sh ~/.local
 ```
 
 The script is [`install.sh`](./install.sh) in this repository; read it
@@ -724,7 +724,42 @@ same hint. For agents without MCP, `llms.txt` / `llms-full.txt` and
 `examples/agent/` provide the same grounding. Point your MCP client at
 the `pmd mcp` command; it waits on stdin, so do not run it bare in a
 terminal. `pmd lsp` serves editors with diagnostics, formatting,
-completion, hover, and go-to-definition.
+completion, hover, and go-to-definition. Every MCP tool carries
+annotations (`readOnlyHint` / `destructiveHint` / `idempotentHint` /
+`openWorldHint`) so clients can tell read-only analysis tools from
+execution tools (`run` / `benchmark` / `record` / `telemetry`) when
+gating approvals.
+
+### AI agent extensions
+
+The repository ships ready-to-install packaging for the major AI
+coding agents, all driving the same skill + MCP server (the `pmd`
+binary must be on PATH; packages do not bundle it):
+
+- **Claude Code** — plugin + self-hosted marketplace:
+  `claude plugin marketplace add PMD-Lang/pmd`, then
+  `claude plugin install pmd@pmd-lang`.
+- **Codex** — `AGENTS.md` + project skill (`.agents/skills/pmd/`),
+  MCP via `[mcp_servers.pmd]` in `config.toml`, and a Codex plugin
+  (`.codex-plugin/`).
+- **Cursor / Grok Build** — `.cursor/rules/pmd.mdc` (globs
+  `**/*.pds`) + `.cursor/mcp.json`.
+- **VS Code** — extension in `editors/vscode/` (highlighting for
+  all 116 opcodes, `pmd lsp` diagnostics/formatting/completion/
+  hover/definition, check/run/repair/audit commands, MCP provider
+  for agent mode); install the release `.vsix` with
+  `code --install-extension pmd-<version>.vsix`.
+- **Gemini CLI** — `gemini extensions install
+  https://github.com/PMD-Lang/pmd`.
+- **Cline / Devin / generic** — `.muserules/pmd.md`, `AGENTS.md`,
+  the portable skill in `skills/pmd/`, and per-client MCP config
+  samples in `agents/configs/`.
+
+MCP client config is always an executable plus arguments —
+`{ "mcpServers": { "pmd": { "command": "pmd", "args": ["mcp"] } } }`
+— never `"command": "pmd mcp"`. `pmd new` scaffolds generate
+`AGENTS.md` + `.mcp.json` in the new project. Full guide:
+[docs/AGENT_EXTENSIONS.md](./docs/AGENT_EXTENSIONS.md).
 
 ## Documentation and Languages
 
@@ -781,9 +816,9 @@ The cloud guide is on the website at <https://pmdlang.com/cloud/>.
 
 ## Project Status and Roadmap
 
-Pmd 1.0.26 is the current stable release: the language, verifier, native
+Pmd 1.0.27 is the current stable release: the language, verifier, native
 compiler, web framework, Lambda runtime, package manager, MCP/LSP servers,
-formatter, and debugger are complete and tested — 293 tests (Linux), with CI
+formatter, and debugger are complete and tested — 301 tests (Linux), with CI
 running format, clippy, the full test suite, and an AArch64 build check on
 every push. Release packages (`.deb`, `x86_64` musl/glibc and `AArch64` tarballs,
 `SHA256SUMS`) are published on GitHub Releases, and the official website,
@@ -839,6 +874,7 @@ Redistributions must preserve the attribution notice in
 
 | Version | Highlights |
 |---|---|
+| 1.0.27 | AI agent extensions: portable skill, Claude Code plugin + self-hosted marketplace, Codex plugin/skill, Cursor rules, VS Code extension (.vsix with LSP client + MCP provider), Gemini CLI extension, Cline rules; MCP tool annotations (read-only analysis vs destructive/open-world execution), pmd new scaffolds AGENTS.md + .mcp.json, MCP config samples fixed to command "pmd" + args ["mcp"]; 301 tests, MCP 22 tools, 116 opcodes, binary format 1.2. |
 | 1.0.26 | Correctness fixes: repair capability policy reads declared caps from the assembled program (cap whitespace variants cannot bypass --deny), native frame stack sized from declared call depth (deep recursion with many locals no longer segfaults), MCP run keeps partial stdout, JSON -0 keeps its sign, arena seq_mod validation, suggest-only number-to-path/SQL conversions, packaged-asset audit with LICENSE-APACHE and 644/755 permissions; 293 tests, MCP 22 tools, 116 opcodes, binary format 1.2. |
 | 1.0.25 | Repair-loop hardening measured on a 48-program broken-code corpus (oracle-judged, 54/54 with MCP parity): lane fixes apply when downstream lanes disambiguate, opcode typos apply with a clear edit-distance margin, function/label/global/arena name typos repair like value typos, bounds diagnostics classify as PMD_BOUNDS; SQLite linked statically (vendored public-domain amalgamation 3.55.0) so cap db works in musl builds, AArch64 glibc asset added; kv_store and repair_lab example apps; version-consistency audit gate; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 285 tests. |
 | 1.0.24 | Application-hardening fixes and example applications: native x86_64 host-effect opcodes inside functions no longer segfault (segment stack alignment), interpreter stdout streams as lines print (survives runtime errors and FFI exit, ordered against FFI write), ZoneMap site detection no longer drops prunable sites after derived-vector filter-reduce, and examples/apps adds a REST+SQLite web app, CLI/JSON/FFI tools, and a data pipeline with independent acceptance suites; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 279 tests. |

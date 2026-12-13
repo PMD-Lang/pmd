@@ -64,9 +64,9 @@ for tarball in "$DIST"/pmd-"$VERSION"-linux-"$ARCH"*.tar.gz; do
     tar -xzf "$tarball" -C "$TMP/$name"
     bin=$(find "$TMP/$name" -maxdepth 2 -name pmd -type f | head -n 1)
     root=$(dirname "$bin")
-    # Packaged-content gate (1.0.26): both licences present,
+    # Packaged-content gate (1.0.27): both licences present,
     # install.sh default version matches, docs readable.
-    for f in LICENSE-MIT LICENSE-APACHE NOTICE install.sh README.md SPEC.md CHANGELOG.md llms.txt llms-full.txt AGENTS.md; do
+    for f in LICENSE-MIT LICENSE-APACHE NOTICE install.sh README.md SPEC.md CHANGELOG.md llms.txt llms-full.txt AGENTS.md .mcp.json gemini-extension.json GEMINI.md skills/pmd/SKILL.md .claude/skills/pmd/SKILL.md .agents/skills/pmd/SKILL.md .claude-plugin/plugin.json .claude-plugin/marketplace.json .codex-plugin/plugin.json .cursor/rules/pmd.mdc .cursor/mcp.json .vscode/mcp.json editors/vscode/package.json editors/vscode/extension.js docs/AGENT_EXTENSIONS.md; do
         if [ ! -f "$root/$f" ]; then
             echo "FAIL $name: missing $f in tarball"; fail=1
         fi
@@ -104,6 +104,25 @@ if [ "$ARCH" = x86_64 ] && [ -f "$deb" ] && command -v dpkg-deb >/dev/null 2>&1;
         dpkg-deb -c "$deb" | grep -E '^[-d][rwx-]{6}---' | head -5
     fi
     check "deb" "$TMP/deb/usr/bin/pmd" glibc
+fi
+
+vsix="$DIST/pmd-$VERSION.vsix"
+if [ -f "$vsix" ]; then
+    if python3 - "$vsix" "$VERSION" <<'PYEOF'
+import json, sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+pkg = json.loads(z.read("extension/package.json"))
+assert pkg["version"] == sys.argv[2], pkg["version"]
+assert "extension/extension.js" in z.namelist()
+assert "extension.vsixmanifest" in z.namelist()
+PYEOF
+    then
+        echo "ok   vsix package.json version $VERSION"
+    else
+        echo "FAIL vsix: bad contents or version"; fail=1
+    fi
+else
+    echo "FAIL vsix: $vsix missing"; fail=1
 fi
 
 [ "$fail" -eq 0 ] && echo "smoke-release: all checks passed" || echo "smoke-release: FAILURES"

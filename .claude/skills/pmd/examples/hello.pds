@@ -1,0 +1,40 @@
+# Agent example 1: hello — a function, string building, bounded
+# recursion, and a counted loop. Run: pmd run examples/agent/hello.pds
+cap stdio
+limit call_depth 64
+limit call_budget 10000
+
+fn greet(str) -> str {
+  %name = param 0
+  %prefix = const_str "hello, "
+  %msg = str_concat %prefix %name
+  %bang = const_str "!"
+  %full = str_concat %msg %bang
+  %out = return %full
+}
+
+fn fact(i64) -> i64 {
+  %n = param 0
+  %one = const_i64 1
+  %two = const_i64 2
+  %is_base = cmp_lt_i %n %two
+  %j = jump_if_false %is_base recurse
+  %r = return %one
+  label recurse:
+  %n1 = sub_i %n %one
+  %rec = call fact %n1
+  %res = mul_i %n %rec
+  %out = return %res
+}
+
+%who = const_str "agent"
+%msg = call greet %who
+%p1 = print_str %msg
+%five = const_i64 5
+%f = call fact %five
+%p2 = print_i %f
+%three = const_i64 3
+loop %three {
+  %i = loop_index
+  %p3 = print_i %i
+}

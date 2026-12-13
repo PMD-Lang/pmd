@@ -19,6 +19,7 @@ cargo build --release
 - Pmd Web: servidor HTTP/1.1 cuyo handler está escrito en el propio Pmd (keep-alive, chunked, gzip)
 - Gestor de paquetes: dependencias por ruta, registro-directorio y git, con lockfile de checksums
 - Servidor MCP (tools/resources/prompts), LSP (completado/hover/definición), depurador por frames
+- **Extensiones para agentes de IA** — plugin de Claude Code + marketplace autoalojado (`claude plugin marketplace add PMD-Lang/pmd`), plugin/skill de Codex, reglas de Cursor, extensión de VS Code (`.vsix`, con cliente LSP y proveedor MCP), extensión de Gemini CLI, reglas de Cline y el skill portable `skills/pmd/`; configuración MCP siempre `command: "pmd"` + `args: ["mcp"]`, herramientas con annotations que distinguen análisis de solo lectura y ejecución. Guía: `docs/AGENT_EXTENSIONS.md`.
 - Runtime personalizado de AWS Lambda
 
 ## Web / Cloud
@@ -56,7 +57,7 @@ cargo build --release
 
 ## Estado
 
-Versión 1.0.26 (fase 9). La especificación completa es SPEC.md (inglés); esta página es un resumen.
+Versión 1.0.27 (fase 9). La especificación completa es SPEC.md (inglés); esta página es un resumen.
 
 ## Límites conocidos
 
@@ -104,4 +105,4 @@ Formal soundness verification: a 21-opcode i64/bool core fragment carries a typi
 
 Application hardening and example applications: Application-hardening fixes and example applications: native x86_64 host-effect opcodes inside functions no longer segfault (segment stack alignment), interpreter stdout streams as lines print (survives runtime errors and FFI exit, ordered against FFI write), ZoneMap site detection no longer drops prunable sites after derived-vector filter-reduce, and examples/apps adds a REST+SQLite web app, CLI/JSON/FFI tools, and a data pipeline with independent acceptance suites; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 279 tests.
 
-- 1.0.25: Repair hardening and static SQLite: Repair-loop hardening measured on a 48-program broken-code corpus (oracle-judged, 54/54 with MCP parity): lane fixes apply when downstream lanes disambiguate, opcode typos apply with a clear edit-distance margin, function/label/global/arena name typos repair like value typos, bounds diagnostics classify as PMD_BOUNDS; SQLite linked statically (vendored public-domain amalgamation 3.55.0) so cap db works in musl builds, AArch64 glibc asset added; kv_store and repair_lab example apps; version-consistency audit gate; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 293 tests.
+- 1.0.25: Repair hardening and static SQLite: Repair-loop hardening measured on a 48-program broken-code corpus (oracle-judged, 54/54 with MCP parity): lane fixes apply when downstream lanes disambiguate, opcode typos apply with a clear edit-distance margin, function/label/global/arena name typos repair like value typos, bounds diagnostics classify as PMD_BOUNDS; SQLite linked statically (vendored public-domain amalgamation 3.55.0) so cap db works in musl builds, AArch64 glibc asset added; kv_store and repair_lab example apps; version-consistency audit gate; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 301 tests.

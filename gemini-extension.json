@@ -1,0 +1,14 @@
+{
+  "name": "pmd",
+  "version": "1.0.27",
+  "description": "Pmd language support for AI agents: write, check, run, repair, audit and build .pds programs (116 opcodes, capability verifier, native AOT) via the pmd skill and the pmd MCP server (22 tools). Requires the pmd binary on PATH.",
+  "mcpServers": {
+    "pmd": {
+      "command": "pmd",
+      "args": [
+        "mcp"
+      ]
+    }
+  },
+  "contextFileName": "GEMINI.md"
+}

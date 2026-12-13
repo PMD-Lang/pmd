@@ -1,0 +1,20 @@
+{
+  "name": "pmd",
+  "version": "1.0.27",
+  "description": "Pmd language support for AI agents: write, check, run, repair, audit and build .pds programs (116 opcodes, capability verifier, native AOT) via the pmd skill and the pmd MCP server (22 tools). Requires the pmd binary on PATH.",
+  "author": {
+    "name": "Pham Van Thuong",
+    "email": "thuong@pmdlang.com",
+    "url": "https://pmdlang.com"
+  },
+  "homepage": "https://pmdlang.com/mcp/",
+  "repository": "https://github.com/PMD-Lang/pmd",
+  "license": "MIT OR Apache-2.0",
+  "keywords": [
+    "pmd",
+    "programming-language",
+    "mcp",
+    "ai-agents",
+    "compiler"
+  ]
+}

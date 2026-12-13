@@ -57,7 +57,7 @@ questions are covered by [TRADEMARK.md](TRADEMARK.md).
 
 ## What support covers
 
-Pmd 1.0.26 is provided under the MIT OR Apache-2.0 license, without
+Pmd 1.0.27 is provided under the MIT OR Apache-2.0 license, without
 warranty. We do our best to answer questions and fix bugs in the current
 release, but response times are not guaranteed. Known limits are
 documented honestly in `SPEC.md` and summarized in

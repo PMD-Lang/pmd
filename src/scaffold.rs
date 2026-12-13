@@ -446,11 +446,82 @@ Runtime API error endpoint as `Pmd.HandlerError`; startup failures as
 `Pmd.InitError`.
 "##;
 
+/// Agent instructions shipped in every scaffold (1.0.27), so a
+/// coding agent opening a fresh Pmd project knows the workflow
+/// without fetching anything. Kept short on purpose: the full
+/// manual is AGENTS.md / llms-full.txt in the Pmd repository, and
+/// the MCP resources (`pmd://agents`, `pmd://opcodes`) when the
+/// `pmd` MCP server from `.mcp.json` is connected.
+const AGENT_AGENTS_MD: &str = r##"# AGENTS.md — working in this Pmd project
+
+Pmd (`.pd`) is a binary programming language designed for AI agents
+to write software in. Humans and agents write the symbolic text
+form (`.pds`): flat SSA, one `%name = opcode operands` per line,
+fresh name per value, operands defined by earlier lines.
+
+## Workflow
+
+1. Declare capabilities first (`cap stdio`, `cap fs_read`, ...).
+   Least privilege: only what the program uses. Capabilities:
+   `stdio`, `fs_read`, `fs_write`, `net`, `clock`, `random`,
+   `ffi`, `db`.
+2. Write flat SSA. No variables to mutate, no `if`/`while`
+   keywords, no method calls, no implicit conversions. If an
+   opcode is not in the table, it does not exist — do not invent
+   opcodes or syntax from other languages.
+3. Check after every edit: `pmd check <file.pds>`. Fix errors
+   using the frame/line position and the `; hint:` suffix. A
+   program that fails verification never runs.
+4. Run: `pmd run <file.pds>` and compare output with intent.
+5. Format: `pmd fmt <file.pds>` (idempotent).
+6. Broken program? `pmd repair <file.pds>` returns
+   machine-readable, verified patches and applies safe fixes.
+   It never adds a capability by default — that needs explicit
+   approval (`--allow-capability-escalation` / `--allow`;
+   `--deny` always wins).
+7. Before shipping untrusted/agent-written code:
+   `pmd audit <file.pds> --deny ffi,fs_write` (capability
+   policy) and optionally `pmd certify` / `pmd verify-cert`.
+8. Build: `pmd build <file.pds> -o <file.pd>`, or
+   `--target x86_64` / `--target aarch64` for a standalone
+   native Linux executable (all 116 opcodes);
+   `--target windows-x86_64` / `--target macos-arm64` cover
+   the 59-opcode inline core subset only.
+
+## MCP
+
+`.mcp.json` in this project registers the Pmd MCP server
+(`pmd mcp`, stdio). Prefer it when available: read the
+`pmd://agents` and `pmd://opcodes` resources first, then loop
+`check` → `explain` → `run`. Analysis tools (`repair`, `audit`,
+`diff`, `budget`, `certify`, `verify_cert`, `ownership`,
+`formal`) never execute the program; `run` / `benchmark` /
+`record` / `telemetry` execute it with its declared
+capabilities — treat untrusted source accordingly. Tool
+annotations (`readOnlyHint` etc.) say which is which.
+
+Full reference: https://pmdlang.com (llms.txt / llms-full.txt),
+https://github.com/PMD-Lang/pmd (AGENTS.md, SPEC.md, examples/).
+"##;
+
+/// Portable MCP client config shipped in every scaffold (1.0.27).
+/// `command` is the executable and `args` its arguments — writing
+/// `"command": "pmd mcp"` does not work in MCP clients.
+const AGENT_MCP_JSON: &str = "{\n  \"mcpServers\": {\n    \"pmd\": {\n      \"command\": \"pmd\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}\n";
+
+/// The two agent files every template gets, appended to its own.
+fn agent_files() -> Vec<ScaffoldFile> {
+    vec![
+        file("AGENTS.md", AGENT_AGENTS_MD.to_string()),
+        file(".mcp.json", AGENT_MCP_JSON.to_string()),
+    ]
+}
+
 /// The files of a new project of `template` kind named `name`
 /// (used in `pmd.toml`, page titles, and READMEs). Pure: writes
 /// nothing to disk.
 pub fn scaffold_files(template: Template, name: &str) -> Vec<ScaffoldFile> {
-    match template {
+    let mut files = match template {
         Template::Hello => vec![
             file("main.pds", HELLO.to_string()),
             file(
@@ -509,5 +580,7 @@ pub fn scaffold_files(template: Template, name: &str) -> Vec<ScaffoldFile> {
             file("event.json", "{\n  \"name\": \"Pmd\"\n}\n".to_string()),
             file("README.md", LAMBDA_README.replace("{{name}}", name)),
         ],
-    }
+    };
+    files.extend(agent_files());
+    files
 }

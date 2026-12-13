@@ -21,10 +21,17 @@ jobs:
           components: rustfmt
       - name: Format check
         run: cargo fmt --all -- --check
-      # 1.0.26: no stale current-version claims outside labelled
+      # 1.0.27: no stale current-version claims outside labelled
       # history (canonical version from Cargo.toml).
       - name: Version consistency audit
         run: python3 scripts/audit-versions.py
+      # Agent packaging gate: skill copies identical, plugin /
+      # extension manifests + MCP configs valid (command/args
+      # split), versions match Cargo.toml.
+      - name: Agent pack check
+        run: |
+          python3 scripts/check-agent-pack.py
+          node --check editors/vscode/extension.js
 
   test:
     strategy:
@@ -67,7 +74,7 @@ jobs:
         run: |
           ./target/release/pmd run examples/sqlite.pds
           ./target/release/pmd run examples/ffi.pds
-      # 1.0.26: native AArch64 glibc build with statically linked
+      # 1.0.27: native AArch64 glibc build with statically linked
       # SQLite on the ARM64 runner — this is the build that ships
       # as the linux-aarch64-glibc release asset; smoke it here
       # (SQLite static + FFI dlopen) on real ARM64 hardware.
@@ -125,7 +132,7 @@ jobs:
           }
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
-      # 1.0.26 packaging smoke: musl static binary runs SQLite
+      # 1.0.27 packaging smoke: musl static binary runs SQLite
       # (statically linked amalgamation) but FFI still needs
       # dlopen and must fail with the documented limitation.
       - name: Packaging smoke (musl static SQLite, FFI dlopen limit)

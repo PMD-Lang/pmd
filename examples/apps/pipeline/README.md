@@ -66,7 +66,7 @@ arena (no JSON parse) is ~45x faster than over the same 1M values as
 JSON. ZoneMap skipping helps the interpreter sorted case (~18% here,
 where the fused chain still scans everything).
 
-## Known limits (1.0.26)
+## Known limits (1.0.27)
 
 1. **JSON input size cap ~16 MiB** for `pmd columnar` (15.96 MB
    accepted, 18.19 MB rejected with `json parse error: input exceeds

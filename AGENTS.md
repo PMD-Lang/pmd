@@ -1,6 +1,6 @@
 # AGENTS.md — writing Pmd as an AI agent
 
-Pmd 1.0.26 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
+Pmd 1.0.27 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
 language designed for AI agents to write software in. This file is the short
 operating manual for writing correct `.pds` programs. The full
 reference is `llms-full.txt`; the specification is `SPEC.md`; runnable
@@ -498,6 +498,31 @@ line, and end with `; hint: ...`. MCP failures also carry a stable
   "cap directive inside a function"): directives first, then
   functions, then main; `cap`/`limit`/`arena` only at top level.
 
+## Agent extensions (skill, plugins, editor)
+
+This repository packages the workflow above for the major AI
+coding agents (full guide: `docs/AGENT_EXTENSIONS.md`):
+
+- Portable skill: `skills/pmd/SKILL.md` (+ references/examples);
+  identical copies in `.claude/skills/pmd/` and
+  `.agents/skills/pmd/` for project discovery.
+- Claude Code plugin + self-hosted marketplace at the repo root
+  (`.claude-plugin/`, `.mcp.json`):
+  `claude plugin marketplace add PMD-Lang/pmd`, then
+  `claude plugin install pmd@pmd-lang`.
+- Codex plugin (`.codex-plugin/`), Cursor rule + MCP config
+  (`.cursor/`), Cline rules (`.muserules/`), Gemini CLI
+  extension (`gemini-extension.json` + `GEMINI.md`), VS Code
+  extension (`editors/vscode/`, `.vsix` per release, LSP client
+  + MCP provider), per-client MCP samples (`agents/configs/`).
+- MCP config is always `"command": "pmd", "args": ["mcp"]` —
+  never `"command": "pmd mcp"`. `pmd new` scaffolds generate
+  `AGENTS.md` + `.mcp.json`.
+- MCP tools carry annotations: analysis tools are
+  `readOnlyHint`/`idempotentHint`; `run`/`benchmark`/`record`/
+  `telemetry` are `destructiveHint` + `openWorldHint`; `new` /
+  `autotune` write files/cache. Hints only — capabilities gate.
+
 ## Do / don't
 
 - Do verify after every edit (`check`), and run before claiming a
@@ -521,32 +546,21 @@ line, and end with `; hint: ...`. MCP failures also carry a stable
   serves a first path segment of exactly `.well-known`
   (e.g. `/.well-known/mcp.json`); other dotfiles stay 403.
 
-## Correctness fixes (1.0.26)
+## Agent extensions (1.0.27)
 
-- Repair capability policy reads declared capabilities from
-  the assembled program: `cap` with tabs/vertical tabs/form
-  feeds or without commas is still subject to `--deny`
-  (deny wins; `--write` never writes a violating program).
-- Native binaries reserve a frame stack sized from the
-  declared `limit call_depth` and the largest function
-  frame, so deep recursion with many locals (8,000 locals
-  at depth 63, 2,000 at depth 255) runs like the
-  interpreter instead of segfaulting; a reservation over
-  64 GiB or an allocation failure is a deterministic error.
-- MCP `run` keeps the lines printed before a runtime error
-  (`lines` + `error`, `isError: true`), matching CLI
-  stdout, telemetry, and record. Analysis tools report
-  `ok: false` with `isError: false`.
-- JSON `-0` keeps its sign end to end. `json_from_i64` is
-  exact only for `|v| <= 2^53`; larger values round to the
-  nearest f64 (JSON numbers are f64) — use strings for
-  exact big integers.
-- Arena `gen seq_mod p` requires `p > 0`; generator
-  parameters are i32 and out-of-range values are reported
-  as such.
-- Repair never auto-applies a number-to-string conversion
-  for a file path or SQL text (semantic-domain change);
-  it suggests it. Typo repair rewrites the opcode/operand
-  token, not an identically spelled left-hand side.
-- MCP still 22 tools, 293 tests, 116 opcodes, binary
+- Skill + plugins/rules/extension for Claude Code, Codex,
+  Cursor, VS Code, Gemini CLI, and Cline ship in this
+  repository (see "Agent extensions" above and
+  `docs/AGENT_EXTENSIONS.md`); skill copies must stay
+  byte-identical (`scripts/check-agent-pack.py` gates this in
+  CI, together with manifest/config validity and version
+  sync).
+- MCP tools carry annotations (read-only analysis vs
+  destructive/open-world execution); `pmd new` scaffolds
+  `AGENTS.md` + `.mcp.json`; MCP config is always
+  `"command": "pmd", "args": ["mcp"]`.
+- Release assets include `pmd-<version>.vsix`; tarballs ship
+  the agent pack. Marketplace/directory listings needing
+  owner accounts are not claimed.
+- MCP still 22 tools, 301 tests, 116 opcodes, binary
   format 1.2.

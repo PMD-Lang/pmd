@@ -19,6 +19,7 @@ cargo build --release
 - Pmd Web：处理程序用 Pmd 本身编写的 HTTP/1.1 服务器（keep-alive、分块、gzip）
 - 包管理器：路径、注册表目录与 git 依赖，带校验和锁文件
 - MCP 服务器（tools/resources/prompts）、LSP（补全/悬停/定义）、帧调试器
+- **AI 代理扩展** — Claude Code 插件 + 自托管 marketplace（`claude plugin marketplace add PMD-Lang/pmd`）、Codex 插件/技能、Cursor 规则、VS Code 扩展（`.vsix`，含 LSP 客户端与 MCP 提供程序）、Gemini CLI 扩展、Cline 规则，以及可移植技能 `skills/pmd/`；MCP 配置始终为 `command: "pmd"` + `args: ["mcp"]`，工具带 annotations 区分只读分析与执行。指南：`docs/AGENT_EXTENSIONS.md`。
 - AWS Lambda 自定义运行时
 
 ## Web / Cloud
@@ -42,9 +43,9 @@ cargo build --release
 | file write+read 44B x2000 | 111.5 | 93.6 | 101.2 | 141.3 | 106.5 | 100.6 | 231.1 | 94.0 | 217.3 | 149.3 | 97.6 | 197.0 |
 | startup | 2.7 | 0.6 | 2.0 | 3.6 | 1.5 | 1.5 | 47.2 | 1.3 | 110.2 | 30.9 | 9.6 | 33.3 |
 
-**Pmd 1.0.26——智能体分析工具：** `pmd repair` 将出错程序转化为结构化诊断和机器可读的补丁，自动应用安全修复（缺失能力声明、无歧义的操作码/能力名拼写错误）并循环至验证通过；`pmd audit` 报告声明与实际使用的能力及每个副作用点，并给出 allow/deny 策略判定供 CI 使用；`pmd diff` 用规范化 SHA-256 指纹（注释与 SSA 重命名不可见）比较两个程序，列出操作码/能力/签名变化与行为风险标记；`pmd budget` 估算执行帧数（折叠常量循环）、调用深度/次数与 arena 内存并与调用方预算比较。四者也都是 MCP 工具（共 12 个），支持 `--json` 与 CI 退出码，且从不执行被分析的程序。
+**Pmd 1.0.27——智能体分析工具：** `pmd repair` 将出错程序转化为结构化诊断和机器可读的补丁，自动应用安全修复（缺失能力声明、无歧义的操作码/能力名拼写错误）并循环至验证通过；`pmd audit` 报告声明与实际使用的能力及每个副作用点，并给出 allow/deny 策略判定供 CI 使用；`pmd diff` 用规范化 SHA-256 指纹（注释与 SSA 重命名不可见）比较两个程序，列出操作码/能力/签名变化与行为风险标记；`pmd budget` 估算执行帧数（折叠常量循环）、调用深度/次数与 arena 内存并与调用方预算比较。四者也都是 MCP 工具（共 12 个），支持 `--json` 与 CI 退出码，且从不执行被分析的程序。
 
-**Pmd 1.0.26——证明证书与确定性重放：** `pmd certify` 为通过验证的程序签发 JSON 证明证书（`pmd-proof-certificate/1`），包含语义指纹、声明与实际使用的 capability、副作用点、调用限制和预算摘要，并以 SHA-256 摘要封存；`pmd verify-cert` 独立地重新验证程序并重算每个字段（无效时退出码为 1），因此证书无法为其他程序、更宽的 capability 或更高的限制背书。它不是密码学签名：任何人都能为真正以这些 capability 通过验证的程序签发证书。`pmd record` 在解释器中运行程序，按顺序记录每个 capability 副作用（时钟、随机、文件、FFI、打印）并以哈希链相连；`pmd replay` 回放记录的输出重新运行，不读取时钟或随机数、不触碰文件、不调用 FFI，出现任何偏离时退出码为 1。记录包含副作用返回的数据，应视为敏感信息。四者也都是 MCP 工具（`certify`、`verify_cert`、`record`、`replay`；共 16 个）。
+**Pmd 1.0.27——证明证书与确定性重放：** `pmd certify` 为通过验证的程序签发 JSON 证明证书（`pmd-proof-certificate/1`），包含语义指纹、声明与实际使用的 capability、副作用点、调用限制和预算摘要，并以 SHA-256 摘要封存；`pmd verify-cert` 独立地重新验证程序并重算每个字段（无效时退出码为 1），因此证书无法为其他程序、更宽的 capability 或更高的限制背书。它不是密码学签名：任何人都能为真正以这些 capability 通过验证的程序签发证书。`pmd record` 在解释器中运行程序，按顺序记录每个 capability 副作用（时钟、随机、文件、FFI、打印）并以哈希链相连；`pmd replay` 回放记录的输出重新运行，不读取时钟或随机数、不触碰文件、不调用 FFI，出现任何偏离时退出码为 1。记录包含副作用返回的数据，应视为敏感信息。四者也都是 MCP 工具（`certify`、`verify_cert`、`record`、`replay`；共 16 个）。
 
 **Pmd 1.0.5 — 扩展基准与性能修复：**基准套件扩展到 11 种语言并加入与 Go `net/http` 的 HTTP 对比，包含两轮实测优化。第一轮：原生文件 I/O 按 `fstat` 精确大小读取，路径缓冲区在栈上（此前：预留 64 KiB 再翻倍，每次小读取堆增长 ~192 KiB），44B 写入+读取 x2000 原生 81.1 ms（1.0.2，慢于解释器）→ 30.2 ms；解释器的 `array_len`/`array_i64_get`/`array_f64_get` 借用槽位而非每次读取克隆整个数组，x100k 数组扫描解释器 2508.5 → 17.2 ms（~146x）；AOT 对已证明操作数省略有效性检查（x86_64 + AArch64）。第二轮：参数列表在每次调用时分配在栈上而非堆上——与省略有效性检查一起，fib(27) 原生 20.4 ms（1.0.2）→ 4.9 ms；HTTP 处理程序直接在连接线程上调用，不再启动 256 MB 栈线程、也不再每请求重新验证——`/api/hello` 提升 ~2.9x 至 9564 req/s，`/` 提升 ~2.3x 至 7991 req/s，接近 Go 的 10531/11139；数组 copy-on-write 使用 `rep movsb`；向量循环展开 4 对 SSE2（8 f64/迭代）——后两项不声称收益，共享 VM 噪声将其淹没。vector/JSON/arrays 仍落后原生组的原因：vector 是 SSE2 2-wide 而非 AVX2，且 4 个独立 pass 未融合；JSON 按节点分配；数组每次 set 都 copy-on-write。`.pd` 二进制格式版本 1.2、112 个操作码和 16 个 MCP 工具不变。
 
@@ -56,7 +57,7 @@ cargo build --release
 
 ## 状态
 
-版本 1.0.26（第 9 阶段）。完整规范见 SPEC.md（英文）；本页为摘要。
+版本 1.0.27（第 9 阶段）。完整规范见 SPEC.md（英文）；本页为摘要。
 
 ## 已知限制
 
@@ -104,4 +105,4 @@ Formal soundness verification: a 21-opcode i64/bool core fragment carries a typi
 
 Application hardening and example applications: Application-hardening fixes and example applications: native x86_64 host-effect opcodes inside functions no longer segfault (segment stack alignment), interpreter stdout streams as lines print (survives runtime errors and FFI exit, ordered against FFI write), ZoneMap site detection no longer drops prunable sites after derived-vector filter-reduce, and examples/apps adds a REST+SQLite web app, CLI/JSON/FFI tools, and a data pipeline with independent acceptance suites; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 279 tests.
 
-- 1.0.25: Repair hardening and static SQLite: Repair-loop hardening measured on a 48-program broken-code corpus (oracle-judged, 54/54 with MCP parity): lane fixes apply when downstream lanes disambiguate, opcode typos apply with a clear edit-distance margin, function/label/global/arena name typos repair like value typos, bounds diagnostics classify as PMD_BOUNDS; SQLite linked statically (vendored public-domain amalgamation 3.55.0) so cap db works in musl builds, AArch64 glibc asset added; kv_store and repair_lab example apps; version-consistency audit gate; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 293 tests.
+- 1.0.25: Repair hardening and static SQLite: Repair-loop hardening measured on a 48-program broken-code corpus (oracle-judged, 54/54 with MCP parity): lane fixes apply when downstream lanes disambiguate, opcode typos apply with a clear edit-distance margin, function/label/global/arena name typos repair like value typos, bounds diagnostics classify as PMD_BOUNDS; SQLite linked statically (vendored public-domain amalgamation 3.55.0) so cap db works in musl builds, AArch64 glibc asset added; kv_store and repair_lab example apps; version-consistency audit gate; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 301 tests.

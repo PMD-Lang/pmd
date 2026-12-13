@@ -1,7 +1,7 @@
 # cli_tools — CLI / JSON / file / FFI apps in Pmd
 
 Three small applications written in Pmd (`.pds`), acceptance-tested on
-Pmd 1.0.26 against an independent Python oracle, in both the interpreter
+Pmd 1.0.27 against an independent Python oracle, in both the interpreter
 and the native x86_64 AOT build. They exist to answer a practical
 question: **how far can you get building ordinary command-line tools in
 Pmd today**, given that the language has no argv/env/stdin/exit-code/
@@ -163,7 +163,7 @@ cases pin the limitation behaviour above and the fixes,
 so a future fix shows up as a probe failure to update, not a silent
 change.
 
-Latest run on Pmd 1.0.26: **60 cases, 417 checks, all passing**
+Latest run on Pmd 1.0.27: **60 cases, 417 checks, all passing**
 (large-JSON, boundary/invalid records, malformed config/input,
 Unicode, CRLF, empty inputs, env/exit-code matrix, error exit codes,
 and the probes). `pmd fmt --check` and `pmd audit` are clean for all

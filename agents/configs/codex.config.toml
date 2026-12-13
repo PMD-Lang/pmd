@@ -1,0 +1,4 @@
+# Codex: add to ~/.codex/config.toml (or .codex/config.toml in a trusted project)
+[mcp_servers.pmd]
+command = "pmd"
+args = ["mcp"]

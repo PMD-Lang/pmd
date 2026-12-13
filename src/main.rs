@@ -196,6 +196,7 @@ fn main() {
                         println!("  main.pds  (symbolic source)");
                         println!("  pmd.toml  (name / version / entry / [dependencies])");
                         println!("  README.md");
+                        println!("  AGENTS.md  (agent workflow) + .mcp.json  (pmd mcp)");
                     }
                     Template::Web => {
                         println!("Created Pmd Web project at {}", root.display());
@@ -205,6 +206,7 @@ fn main() {
                         println!("  public/          (index.html, style.css, app.js, 404.html)");
                         println!("  pmd.toml         (port / host / docroot / entry)");
                         println!("  README.md");
+                        println!("  AGENTS.md  (agent workflow) + .mcp.json  (pmd mcp)");
                         println!(
                             "\nRun it:\n  pmd serve {}\n  # then open http://{DEFAULT_BIND}:{DEFAULT_PORT}/",
                             root.display()
@@ -219,6 +221,7 @@ fn main() {
                         println!("  pmd.toml           (name / version / entry / [dependencies])");
                         println!("  event.json         (sample invocation event)");
                         println!("  README.md          (deploy + local mock instructions)");
+                        println!("  AGENTS.md + .mcp.json  (agent workflow / pmd mcp)");
                         println!(
                             "\nTest the handler logic:\n  pmd check {}/src/handler.pds",
                             root.display()

@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "pmd": {
+      "command": "pmd",
+      "args": [
+        "mcp"
+      ],
+      "disabled": false,
+      "autoApprove": []
+    }
+  }
+}

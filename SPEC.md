@@ -734,6 +734,26 @@ found, `-32602` unknown tool/prompt or missing prompt argument,
 `isError: true`, per MCP convention. Batch arrays are handled
 element-wise.
 
+Every entry in `tools/list` carries MCP `annotations`
+(`readOnlyHint`, `destructiveHint`, `idempotentHint`,
+`openWorldHint`). Analysis tools (`check`, `inspect`, `fmt`,
+`decompile`, `explain`, `repair`, `audit`, `diff`, `budget`,
+`certify`, `verify_cert`, `ownership`, `formal`, `columnar`) and
+`replay` are read-only and idempotent: they never execute the
+program (replay feeds recorded effects back and touches nothing
+outside). Execution tools (`run`, `benchmark`, `record`,
+`telemetry`) are destructive and open-world because the program
+runs with its declared capabilities. `new` (writes scaffold files
+when `path` is given) and `autotune` (writes its per-CPU cache)
+are neither read-only nor idempotent; `difftest` executes only
+generated stdio-only programs. Annotations are client approval
+hints, not a security boundary — capability declarations remain
+the gate. Client configuration is an executable plus arguments
+(`"command": "pmd", "args": ["mcp"]`); `"command": "pmd mcp"`
+is not a valid MCP client config. The repository packages the
+server and the agent workflow for Claude Code, Codex, Cursor,
+VS Code, Gemini CLI, and Cline; see `docs/AGENT_EXTENSIONS.md`.
+
 Tools return human-readable `content` text plus a `structuredContent`
 object. Program tools take exactly one of `source` (`.pds` text) or
 `path` (`.pds`/`.pd` file; package imports resolve against the
@@ -759,7 +779,8 @@ information as `(source line N)` plus a `; hint: ...` suffix.
 - `decompile` — re-assemblable `.pds` listing of a program.
 - `new` — scaffold a project (`template`: `hello`/`web`/`lambda`,
   same files as `pmd new [--web|--lambda]`, shared implementation in
-  `src/scaffold.rs`). Without `path` nothing is written and the files
+  `src/scaffold.rs`; every template also includes `AGENTS.md` and
+  `.mcp.json` for coding agents). Without `path` nothing is written and the files
   are returned; with `path` they are written there, refusing a
   non-empty directory unless `overwrite` is true.
 - `benchmark` — run the program repeatedly (`iterations` 1..=50,
@@ -1392,7 +1413,7 @@ source), the differential testing engine, bounds evidence, and
 telemetry (§19), schedule hints with automatic hardware tuning
 (§20), versioned memory ownership (§21), and expanded SIMD
 operator fusion (§22; MCP server at 22
-tools). Toolchain version 1.0.26; no external crates (git dependencies use the system git CLI;
+tools). Toolchain version 1.0.27; no external crates (git dependencies use the system git CLI;
 the embedded runtime blobs are built from `runtime/pmd_rt.rs` with
 rustc and committed; building Pmd itself needs only cargo).
 
@@ -1881,10 +1902,10 @@ system library. FFI and TLS remain dynamic-loading features
 and fail in musl static builds with "Dynamic loading not
 supported".
 
-## 29. Correctness fixes (1.0.26)
+## 29. Correctness fixes (1.0.27)
 
 No opcode is added (116), binary format 1.2 is unchanged,
-MCP stays at 22 tools, and the test suite is 293 tests.
+MCP stays at 22 tools, and the test suite is 301 tests.
 Repair capability policy reads declared capabilities from
 the assembled program, so `cap` whitespace/comma variants
 cannot bypass a deny list (§16). Native binaries reserve a

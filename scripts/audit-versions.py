@@ -38,7 +38,8 @@ import collections, io, json, os, re, sys, tarfile, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEXT_EXT = {".md", ".html", ".txt", ".json", ".toml", ".cff", ".yml",
-            ".yaml", ".sh", ".py", ".rs", ".pds", ".xml", ".js", ".css"}
+            ".yaml", ".sh", ".py", ".rs", ".pds", ".xml", ".js", ".css",
+            ".mdc"}
 SKIP_DIRS = {".git", "target", "dist", "node_modules", "__pycache__",
              "vendor"}
 TOKEN = re.compile(r"1\.0\.(\d+)")
@@ -337,7 +338,8 @@ def scan_dist(repo, canon, required=False):
     if os.path.isdir(dist):
         assets = sorted(
             os.path.join(dist, n) for n in os.listdir(dist)
-            if n.endswith(".tar.gz") or n.endswith(".deb"))
+            if n.endswith(".tar.gz") or n.endswith(".deb")
+            or n.endswith(".vsix"))
     if not assets:
         if required:
             violations.append(f"{dist}: no release assets found (--dist)")
@@ -348,7 +350,39 @@ def scan_dist(repo, canon, required=False):
             violations.append(
                 f"{asset}: asset name does not contain canonical "
                 f"version {canon} (stale dist?)")
-        if asset.endswith(".tar.gz"):
+        if asset.endswith(".vsix"):
+            # VS Code extension bundle: a zip whose
+            # extension/package.json must carry the canonical
+            # version, with no stale version tokens inside.
+            import zipfile
+            try:
+                with zipfile.ZipFile(asset) as z:
+                    names = z.namelist()
+                    for req in ("extension/package.json",
+                                "extension/extension.js",
+                                "extension.vsixmanifest"):
+                        if req not in names:
+                            violations.append(
+                                f"{asset}: missing required file {req}")
+                    for name in names:
+                        if os.path.splitext(name)[1] in TEXT_EXT:
+                            text = z.read(name).decode(
+                                "utf-8", "replace")
+                            if name == "extension/package.json":
+                                try:
+                                    pkg = json.loads(text)
+                                except Exception:
+                                    pkg = {}
+                                if pkg.get("version") != canon:
+                                    violations.append(
+                                        f"{asset}:{name}: extension "
+                                        f"version {pkg.get('version')!r} "
+                                        f"!= canonical {canon}")
+                            violations += _asset_text_violations(
+                                asset, name, text, canon)
+            except Exception as e:
+                violations.append(f"{asset}: cannot read vsix ({e})")
+        elif asset.endswith(".tar.gz"):
             with tarfile.open(asset, "r:gz") as tar:
                 members = []
                 for m in tar.getmembers():

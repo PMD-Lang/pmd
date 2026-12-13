@@ -1,4 +1,4 @@
-# Repair loop — measured behaviour and limits (1.0.26)
+# Repair loop — measured behaviour and limits (1.0.27)
 
 `pmd repair <file.pds> [--json] [--max-rounds N] [--write]
 [--allow-capability-escalation] [--allow a,b] [--deny a,b]` and
@@ -31,8 +31,8 @@ declared class:
   or a dynamic runtime error); repair returns it byte-for-byte
   unchanged.
 
-Result at 1.0.26: **54/54 pass** (48 CLI + 6 MCP). Before the
-1.0.26 rules below, the same corpus measured 38/48: lane fixes
+Result at 1.0.27: **54/54 pass** (48 CLI + 6 MCP). Before the
+1.0.27 rules below, the same corpus measured 38/48: lane fixes
 were never applied, clear opcode typos with a distant second
 candidate were blocked, and function/label typos had no patch.
 
@@ -87,7 +87,7 @@ candidate were blocked, and function/label typos had no patch.
   the patch matches intent. Judge suggestions against an
   oracle, as the corpus does.
 
-## Correctness rules (1.0.26)
+## Correctness rules (1.0.27)
 
 - Declared capabilities for the repair policy come from
   the assembled program, so `cap` spelled with tabs,

@@ -19,6 +19,7 @@ cargo build --release
 - Pmd Web: 핸들러를 Pmd 자체로 작성하는 HTTP/1.1 서버(keep-alive, chunked, gzip)
 - 패키지 관리자: 경로/레지스트리 디렉터리/git 의존성과 체크섬 잠금 파일
 - MCP 서버(tools/resources/prompts), LSP(완성/호버/정의), 프레임 디버거
+- **AI 에이전트 확장** — Claude Code 플러그인 + 자체 호스팅 마켓플레이스(`claude plugin marketplace add PMD-Lang/pmd`), Codex 플러그인/스킬, Cursor 규칙, VS Code 확장(`.vsix`, LSP 클라이언트와 MCP 제공자 포함), Gemini CLI 확장, Cline 규칙, 휴대용 스킬 `skills/pmd/`. MCP 설정은 항상 `command: "pmd"` + `args: ["mcp"]`이며, 도구에는 읽기 전용 분석과 실행을 구분하는 annotations가 있습니다. 가이드: `docs/AGENT_EXTENSIONS.md`.
 - AWS Lambda 커스텀 런타임
 
 ## Web / Cloud
@@ -56,7 +57,7 @@ cargo build --release
 
 ## 상태
 
-버전 1.0.26(9단계). 전체 사양은 SPEC.md(영어)이며, 이 페이지는 요약입니다.
+버전 1.0.27(9단계). 전체 사양은 SPEC.md(영어)이며, 이 페이지는 요약입니다.
 
 ## 알려진 제한
 
@@ -104,4 +105,4 @@ Formal soundness verification: a 21-opcode i64/bool core fragment carries a typi
 
 Application hardening and example applications: Application-hardening fixes and example applications: native x86_64 host-effect opcodes inside functions no longer segfault (segment stack alignment), interpreter stdout streams as lines print (survives runtime errors and FFI exit, ordered against FFI write), ZoneMap site detection no longer drops prunable sites after derived-vector filter-reduce, and examples/apps adds a REST+SQLite web app, CLI/JSON/FFI tools, and a data pipeline with independent acceptance suites; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 279 tests.
 
-- 1.0.25: Repair hardening and static SQLite: Repair-loop hardening measured on a 48-program broken-code corpus (oracle-judged, 54/54 with MCP parity): lane fixes apply when downstream lanes disambiguate, opcode typos apply with a clear edit-distance margin, function/label/global/arena name typos repair like value typos, bounds diagnostics classify as PMD_BOUNDS; SQLite linked statically (vendored public-domain amalgamation 3.55.0) so cap db works in musl builds, AArch64 glibc asset added; kv_store and repair_lab example apps; version-consistency audit gate; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 293 tests.
+- 1.0.25: Repair hardening and static SQLite: Repair-loop hardening measured on a 48-program broken-code corpus (oracle-judged, 54/54 with MCP parity): lane fixes apply when downstream lanes disambiguate, opcode typos apply with a clear edit-distance margin, function/label/global/arena name typos repair like value typos, bounds diagnostics classify as PMD_BOUNDS; SQLite linked statically (vendored public-domain amalgamation 3.55.0) so cap db works in musl builds, AArch64 glibc asset added; kv_store and repair_lab example apps; version-consistency audit gate; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 301 tests.

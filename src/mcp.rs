@@ -107,6 +107,13 @@
 //!   exact execution counts per opcode/frame. Counts
 //!   only; no operand values are recorded.
 //!
+//! Every tool in `tools/list` carries MCP `annotations`
+//! (`readOnlyHint` / `destructiveHint` / `idempotentHint` /
+//! `openWorldHint`) so clients can gate approvals: analysis tools
+//! are read-only, execution tools (`run` / `benchmark` / `record` /
+//! `telemetry`) are destructive + open-world, `new` / `autotune`
+//! write files/cache. Hints only — capabilities remain the gate.
+//!
 //! Every tool result carries both human-readable `content` text and a
 //! `structuredContent` object for programmatic clients. Tool failures
 //! carry `ok: false`, the `error` message, a stable diagnostic `code`
@@ -268,12 +275,53 @@ fn source_or_path_schema() -> JsonValue {
     program_schema(vec![])
 }
 
+/// MCP tool annotations (1.0.27): tell clients which tools only
+/// read/analyse, which execute the program they are given (and can
+/// therefore mutate the outside world through its declared
+/// capabilities), and which are safe to retry. Clients use these
+/// hints for approval UX; they are hints, not a security boundary —
+/// the capability declarations in the program remain the gate.
+///
+/// - Analysis tools (`check`, `inspect`, `fmt`, `decompile`,
+///   `explain`, `repair`, `audit`, `diff`, `budget`, `certify`,
+///   `verify_cert`, `ownership`, `formal`, `columnar`) never execute
+///   the program and never write files: read-only + idempotent.
+/// - `replay` re-executes with recorded effects only (no clock/RNG,
+///   no file access, no FFI): read-only + idempotent.
+/// - `difftest` executes only generated stdio-only programs (plus a
+///   native build of a subset in a temp file): not read-only in the
+///   strict sense, but not destructive and not open-world.
+/// - `run`, `benchmark`, `record`, `telemetry` execute the given
+///   program with its declared capabilities: not read-only,
+///   potentially destructive, open-world, not idempotent.
+/// - `new` writes files when `path` is given; `autotune` writes its
+///   per-CPU cache. Neither is read-only or idempotent.
+fn tool_annotations(name: &str) -> JsonValue {
+    let (read_only, destructive, idempotent, open_world) = match name {
+        "check" | "inspect" | "fmt" | "decompile" | "explain" | "repair" | "audit" | "diff"
+        | "budget" | "certify" | "verify_cert" | "ownership" | "formal" | "columnar" | "replay" => {
+            (true, false, true, false)
+        }
+        "difftest" => (false, false, true, false),
+        "run" | "benchmark" | "record" | "telemetry" => (false, true, false, true),
+        // "new" (writes scaffold files) and "autotune" (writes cache)
+        _ => (false, false, false, false),
+    };
+    obj(vec![
+        ("readOnlyHint", JsonValue::Bool(read_only)),
+        ("destructiveHint", JsonValue::Bool(destructive)),
+        ("idempotentHint", JsonValue::Bool(idempotent)),
+        ("openWorldHint", JsonValue::Bool(open_world)),
+    ])
+}
+
 fn tools_list() -> JsonValue {
     let tool = |name: &str, description: &str, schema: JsonValue| {
         obj(vec![
             ("name", text(name)),
             ("description", text(description)),
             ("inputSchema", schema),
+            ("annotations", tool_annotations(name)),
         ])
     };
     obj(vec![(

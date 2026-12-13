@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "pmd": {
+      "command": "pmd",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

@@ -515,7 +515,9 @@ fn mcp_new_tools_over_real_stdio() {
     }
     let new_structured = structured_of(by_id(3.0));
     assert_eq!(get(&new_structured, "written"), &JsonValue::Bool(false));
-    assert_eq!(as_arr(get(&new_structured, "files")).len(), 3);
+    // hello template: main.pds + pmd.toml + README.md + AGENTS.md
+    // + .mcp.json (agent files added to every scaffold).
+    assert_eq!(as_arr(get(&new_structured, "files")).len(), 5);
     let explain_structured = structured_of(by_id(4.0));
     assert_eq!(
         get(get(&explain_structured, "diagnostic"), "code").as_str(),

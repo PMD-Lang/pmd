@@ -1,14 +1,14 @@
 # Pmd Roadmap
 
-This roadmap describes where Pmd Language is today (version 1.0.26,
-released 2026-12-13) and what is planned next. It follows section 18 of
+This roadmap describes where Pmd Language is today (version 1.0.27,
+released 2026-12-14) and what is planned next. It follows section 18 of
 [`SPEC.md`](SPEC.md), which remains the normative description of the
 format, opcodes, and verifier rules. Items below are intentions, not
 release commitments; ordering may change as the design settles.
 
 ## Where Pmd is now
 
-Pmd 1.0.26 is a working language and toolchain core:
+Pmd 1.0.27 is a working language and toolchain core:
 
 - **Format and language.** The `.pd` binary format (version 1.2) with
   fixed 16-byte instruction frames, a symbolic `.pds` assembler form, and
@@ -40,14 +40,21 @@ Pmd 1.0.26 is a working language and toolchain core:
   prompts; 22 tools including the differential testing
   engine, per-instruction telemetry, the autotuner, the
   ownership evidence tool, the columnar
-  execution tool, and the formal soundness tool), LSP
+  execution tool, and the formal soundness tool; every tool
+  carries MCP annotations), LSP
   server (diagnostics, formatting, completion, hover,
   definition), formatter, a frame-level debugger/tracer, proof
   certificates with static bounds evidence and formal
   core-fragment evidence, and deterministic replay. Building
   Pmd itself needs only Cargo; there are no external crate dependencies.
+- **Agent extensions.** A portable skill plus Claude Code
+  plugin + self-hosted marketplace, Codex plugin/skill, Cursor
+  rules, VS Code extension, Gemini CLI extension, and Cline
+  rules ship in the repository (`docs/AGENT_EXTENSIONS.md`);
+  `pmd new` scaffolds `AGENTS.md` + `.mcp.json`.
 - **Releases.** Musl tarballs for x86_64 and AArch64, glibc dynamic
-  tarballs for x86_64 and AArch64, an amd64 `.deb`,
+  tarballs for x86_64 and AArch64, an amd64 `.deb`, a VS Code
+  `.vsix`,
   and `SHA256SUMS`, built by `scripts/package-release.sh`; `install.sh`
   installs from a tarball or from GitHub Releases
   (<https://github.com/PMD-Lang/pmd>). Documentation is available in
@@ -142,7 +149,7 @@ replacement for a mature toolchain.
   (native host-effect opcodes inside functions, streaming
   interpreter stdout, ZoneMap site detection;
   `examples/apps/`), and repair-loop hardening with statically
-  linked SQLite shipped in 1.0.26 (oracle-judged repair corpus,
+  linked SQLite shipped in 1.0.27 (oracle-judged repair corpus,
   lane/opcode/name auto-apply rules, `cap db` in musl builds,
   AArch64 glibc asset, version-audit gate). Widening the formal fragment
   beyond the core, or a proof-assistant development of the

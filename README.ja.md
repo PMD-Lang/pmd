@@ -13,7 +13,7 @@
 **Pmd は、AI エージェントが書き、検証し、実行するために設計されたバイナリプログラミング言語です。** プログラムは固定 16 バイトの命令フレームのグラフです。静的検証器が実行前に構造、境界、型、呼び出し制限、能力の許可を検査し、シンボリックアセンブリ形式（`.pds`）により人間にもエージェントにも読みやすくなっています。
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.26](https://img.shields.io/badge/Version-1.0.26-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.27](https://img.shields.io/badge/Version-1.0.27-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -24,10 +24,11 @@
 - Linux x86_64 と AArch64 を完全にカバーするネイティブ AOT コンパイラ、SIMD ベクトルコード生成
 - Pmd Web：ハンドラを Pmd 自体で書く HTTP/1.1 サーバー
 - AWS Lambda カスタムランタイム、パッケージマネージャ、MCP・LSP サーバー、フォーマッタ、フレーム単位のデバッガ
+- **AI エージェント拡張** — Claude Code プラグイン + 自己ホスト型マーケットプレイス（`claude plugin marketplace add PMD-Lang/pmd`）、Codex プラグイン/スキル、Cursor ルール、VS Code 拡張（`.vsix`、LSP クライアントと MCP プロバイダ付き）、Gemini CLI 拡張、Cline ルール、ポータブルスキル `skills/pmd/`。MCP 設定は常に `command: "pmd"` + `args: ["mcp"]` で、ツールには読み取り専用分析と実行を区別する annotations 付き。ガイド：`docs/AGENT_EXTENSIONS.md`。
 - 外部クレートなし。ビルドには Cargo のみが必要
 - **拡張 SIMD 演算子融合** — ネイティブ x86_64 の融合ベクトルチェーンは、最大 3 つの連鎖した f64 binop に任意の cmp/select_zero フィルタを組み合わせ、reduce_sum または格納されるベクトルで終わる形に加え、裸の filter-reduce と 1 binop の map-reduce をカバーします。単独の vec cmp/select/select_zero は AVX2 を生成します（SSE2/スカラーフォールバックは不変、width cap は引き続き SSE2 を強制し、fusion=off はチェーン融合を無効化して同一の結果を返します）。新規オペコードなし（116）、バイナリ形式 1.2 は不変、MCP は 20 ツールのまま、246 テスト。AArch64 NEON 生成とインタプリタは不変で、packed reduce_sum は従来どおり再結合します。
 - **リニアスキャンレジスタ割り当て** — ネイティブ x86_64 AOT は SSA 生存区間のリニアスキャンでスカラー i64/bool/f64 を r8..r11 に割り当てます。フレームスロットがスピル先、区間は呼び出し/マージ/ループ境界で終了、`PMD_REGALLOC=off` で純フレームスロット生成に戻ります。AArch64 とインタプリタ不変。新オペコードなし (116)、バイナリ形式 1.2 不変、MCP 20 ツール、251 テスト。
-- **1.0.24** — Application hardening + example apps: Application-hardening fixes and example applications: native x86_64 host-effect opcodes inside functions no longer segfault (segment stack alignment), interpreter stdout streams as lines print (survives runtime errors and FFI exit, ordered against FFI write), ZoneMap site detection no longer drops prunable sites after derived-vector filter-reduce, and examples/apps adds a REST+SQLite web app, CLI/JSON/FFI tools, and a data pipeline with independent acceptance suites; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 293 tests.
+- **1.0.24** — Application hardening + example apps: Application-hardening fixes and example applications: native x86_64 host-effect opcodes inside functions no longer segfault (segment stack alignment), interpreter stdout streams as lines print (survives runtime errors and FFI exit, ordered against FFI write), ZoneMap site detection no longer drops prunable sites after derived-vector filter-reduce, and examples/apps adds a REST+SQLite web app, CLI/JSON/FFI tools, and a data pipeline with independent acceptance suites; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 301 tests.
 - **形式的健全性検証** — 21個の i64/bool コアオペコード断片は型導出の証明オブジェクトを持ち、独立したチェッカーがプログラムから再導出します。偽造・編集・再封印・別プログラムの証明は拒否されます。定理 `core-soundness/1`：参照セマンティクスでの評価は決して行き詰まらず、通常終了するか定義済みエラー（オーバーフロー、ゼロ除算、呼び出し深さ、呼び出し予算）で `(call_budget + 1) * frames` ステップ以内に終わります。定義性/支配性が必須で、他の95オペコード、ネイティブAOTコード生成、ホストのメモリ安全性は明示的に対象外です（`docs/FORMAL.md`）。`pmd formal`、MCP `formal` ツール、証明書の `formalEvidence` 経由。新規オペコードなし（116）、バイナリ形式 1.2 不変、MCP は22ツールに、273テスト。
 - **カラム型実行** — ホスト側の型付きカラムエンジンが行形式データ（JSONオブジェクト配列、`sqlite_query` の形、またはプログラムの arena/owned バッファ）を、妥当性ビットマップとブロックごとの zone-map メタデータを持つ f64/i64/bool/辞書エンコード文字列カラムに変換します。比較フィルタ1つ＋`count`/`sum`/`min`/`max`/`avg` 集計1つを1024行バッチでブロックスキップ付きで実行し、`pmd columnar` と MCP `columnar` ツールから使えます。null はフィルタに一致せず集計でスキップされ、合計は行スキャンとビット同一、`PMD_COLUMNAR=off` がその行フォールバックです。変換には実時間がかかります：100万行では新規データへの単一クエリは行スキャンに負け（初回クエリ比 約0.19x）、約5回の繰り返しクエリで損益分岐します。新規オペコードなし（116）、バイナリ形式 1.2 不変、MCP は21ツールに、265テスト。
 - **ZoneMap ブロックスキップ** — インタプリタは arena/owned `vec<f64>` バッファのブロックごと min/max メタデータをキャッシュし（所有権 generation 単位）、cmp+select_zero+reduce_sum または cmp+reduce_count パターンに一致し得ないブロックをスキップします。結果はビット同一、`PMD_ZONEMAP=off` で無効化、`pmd zonemap` でメタデータを報告。musl 静的版に加え glibc 動的 Linux 版も提供（musl は dlopen 不可のためインタプリタの SQLite/FFI/TLS には glibc/.deb が必要）、ネイティブコンパイラの空 main panic も修正。新規オペコードなし（116）、バイナリ形式 1.2 不変、MCP 20 ツール、258 テスト。
@@ -49,6 +50,7 @@
 
 | バージョン | 主な変更点 |
 |---|---|
+| 1.0.27 | AI agent extensions: portable skill, Claude Code plugin + self-hosted marketplace, Codex plugin/skill, Cursor rules, VS Code extension (.vsix with LSP client + MCP provider), Gemini CLI extension, Cline rules; MCP tool annotations (read-only analysis vs destructive/open-world execution), pmd new scaffolds AGENTS.md + .mcp.json, MCP config samples fixed to command "pmd" + args ["mcp"]; 301 tests, MCP 22 tools, 116 opcodes, binary format 1.2. |
 | 1.0.26 | Correctness fixes: repair capability policy reads declared caps from the assembled program (cap whitespace variants cannot bypass --deny), native frame stack sized from declared call depth (deep recursion with many locals no longer segfaults), MCP run keeps partial stdout, JSON -0 keeps its sign, arena seq_mod validation, suggest-only number-to-path/SQL conversions, packaged-asset audit with LICENSE-APACHE and 644/755 permissions; 293 tests, MCP 22 tools, 116 opcodes, binary format 1.2. |
 | 1.0.25 | Repair-loop hardening measured on a 48-program broken-code corpus (oracle-judged, 54/54 with MCP parity): lane fixes apply when downstream lanes disambiguate, opcode typos apply with a clear edit-distance margin, function/label/global/arena name typos repair like value typos, bounds diagnostics classify as PMD_BOUNDS; SQLite linked statically (vendored public-domain amalgamation 3.55.0) so cap db works in musl builds, AArch64 glibc asset added; kv_store and repair_lab example apps; version-consistency audit gate; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 285 tests. |
 | 1.0.24 | Application-hardening fixes and example applications: native x86_64 host-effect opcodes inside functions no longer segfault (segment stack alignment), interpreter stdout streams as lines print (survives runtime errors and FFI exit, ordered against FFI write), ZoneMap site detection no longer drops prunable sites after derived-vector filter-reduce, and examples/apps adds a REST+SQLite web app, CLI/JSON/FFI tools, and a data pipeline with independent acceptance suites; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 279 tests. |
@@ -78,7 +80,7 @@
 
 ## インストール
 
-[GitHub Releases](https://github.com/PMD-Lang/pmd/releases) から Pmd 1.0.26 をダウンロードしてください。Linux x86_64 / AArch64 向け tarball と Debian パッケージがあり、`SHA256SUMS` で検証できます。
+[GitHub Releases](https://github.com/PMD-Lang/pmd/releases) から Pmd 1.0.27 をダウンロードしてください。Linux x86_64 / AArch64 向け tarball と Debian パッケージがあり、`SHA256SUMS` で検証できます。
 
 ```sh
 ./install.sh
@@ -88,6 +90,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-現在の安定版は 1.0.26 です。完全な仕様は [SPEC.md](SPEC.md)（英語）をご覧ください。本ページは要約です。
+現在の安定版は 1.0.27 です。完全な仕様は [SPEC.md](SPEC.md)（英語）をご覧ください。本ページは要約です。
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

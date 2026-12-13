@@ -1,0 +1,136 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Pmd",
+  "scopeName": "source.pmd",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#directives"
+    },
+    {
+      "include": "#functions"
+    },
+    {
+      "include": "#ssa"
+    },
+    {
+      "include": "#opcodes"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#lanes"
+    },
+    {
+      "include": "#labels"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.number-sign.pmd",
+          "match": "#.*$"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.pmd",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.pmd",
+              "match": "\\\\."
+            }
+          ]
+        }
+      ]
+    },
+    "directives": {
+      "patterns": [
+        {
+          "name": "keyword.control.directive.pmd",
+          "match": "\\b(cap|limit|arena|schedule|use|own)\\b"
+        },
+        {
+          "name": "support.type.capability.pmd",
+          "match": "\\b(stdio|fs_read|fs_write|net|clock|random|ffi|db)\\b"
+        }
+      ]
+    },
+    "functions": {
+      "patterns": [
+        {
+          "name": "keyword.control.pmd",
+          "match": "\\b(fn|loop|label)\\b"
+        },
+        {
+          "match": "\\bfn\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "entity.name.function.pmd"
+            }
+          }
+        }
+      ]
+    },
+    "ssa": {
+      "patterns": [
+        {
+          "name": "variable.other.ssa.pmd",
+          "match": "%[A-Za-z_][A-Za-z0-9_]*"
+        }
+      ]
+    },
+    "opcodes": {
+      "patterns": [
+        {
+          "name": "support.function.opcode.pmd",
+          "match": "\\b(result_unwrap_or|random_next_i64|file_append_str|str_starts_with|json_stringify|json_from_bool|file_write_str|result_err_msg|assert_finite|jump_if_false|array_i64_new|array_f64_new|array_i64_get|array_i64_set|array_f64_get|array_f64_set|json_from_i64|json_from_f64|json_from_str|file_read_str|str_ends_with|result_unwrap|reduce_count|bytes_concat|str_to_bytes|bytes_to_str|str_contains|json_as_bool|random_range|str_index_of|call_closure|result_is_ok|ffi_call_i64|ffi_call_str|sqlite_query|sqlite_close|select_zero|const_bytes|bytes_slice|json_as_i64|json_as_f64|json_as_str|time_now_ms|random_seed|file_exists|closure_new|sqlite_open|sqlite_exec|load_arena|reduce_sum|loop_start|loop_index|const_bool|str_concat|i64_to_str|f64_to_str|str_to_i64|str_to_f64|print_bool|i64_to_f64|f64_to_i64|json_parse|random_f64|json_valid|global_get|global_set|result_err|result_try|const_f64|const_i64|const_str|bytes_len|print_str|str_slice|bytes_get|array_len|json_type|json_null|json_push|result_ok|cmp_gt_f|cmp_lt_f|cmp_eq_f|cmp_gt_i|cmp_lt_i|cmp_eq_i|loop_end|arg_push|bytes_eq|not_bool|and_bool|json_get|json_len|json_set|print_f|print_i|str_len|str_cmp|or_bool|json_at|capture|select|return|str_eq|add_f|sub_f|mul_f|div_f|neg_f|add_i|sub_i|mul_i|div_i|param|call|arg)\\b"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.pmd",
+          "match": "\\b-?(0x[0-9a-fA-F]+|[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)?)\\b"
+        },
+        {
+          "name": "constant.language.boolean.pmd",
+          "match": "\\b(true|false)\\b"
+        }
+      ]
+    },
+    "lanes": {
+      "patterns": [
+        {
+          "name": "support.type.lane.pmd",
+          "match": "\\b(i64|f64|bool|str|bytes|json|vec<f64>|array_i64|array_f64)\\b"
+        }
+      ]
+    },
+    "labels": {
+      "patterns": [
+        {
+          "name": "entity.name.label.pmd",
+          "match": "^\\s*label\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*:",
+          "captures": {
+            "1": {
+              "name": "entity.name.label.pmd"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

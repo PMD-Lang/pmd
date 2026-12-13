@@ -1,0 +1,11 @@
+{
+  "servers": {
+    "pmd": {
+      "type": "stdio",
+      "command": "pmd",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

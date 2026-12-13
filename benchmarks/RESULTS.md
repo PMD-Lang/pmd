@@ -825,3 +825,24 @@ new repair/MCP helpers recovered most of an earlier ~5%
 JSON code-layout shift. Native startup includes the extra
 frame-stack mmap and did not regress. Difftest seed
 20261213: 10,000/10,000 + 200 native, 751 ms; 293 tests.
+
+## 1.0.27 AI agent extensions (2026-12-14)
+
+Packaging-only release for the language core (skill/plugins/
+editor extension, MCP tool annotations, scaffold agent files);
+no opcode or runtime change. Focused regression gate vs the
+1.0.26 static release binary (same machine, interleaved
+best/median of 9, outputs asserted identical):
+
+| Workload | Interp 1.0.26 | Interp 1.0.27 | Native 1.0.26 | Native 1.0.27 |
+|---|---:|---:|---:|---:|
+| fib(27) recursion | 205.4 (206.7) | 201.4 (206.1) | 3.0 (3.1) | 2.8 (2.9) |
+| strings slice/concat/len/index x200k | 38.2 (38.4) | 38.3 (38.9) | 6.2 (6.7) | 6.1 (6.3) |
+| json parse/get/stringify x200k | 208.2 (210.4) | 205.1 (210.4) | 77.7 (106.8) | 77.2 (78.9) |
+| vector arena 1M f64, 10 passes | 79.9 (91.2) | 79.6 (81.7) | 7.2 (7.4) | 7.0 (7.1) |
+| arrays create/set/get x200k (size 16) | 47.6 (49.0) | 48.0 (48.8) | 1.9 (2.0) | 1.8 (1.8) |
+| arrays scan get x100k (size 100k) | 10.4 (10.7) | 10.3 (10.5) | 0.7 (0.9) | 0.7 (0.8) |
+| startup (print hello) | 1.8 (1.9) | 1.7 (1.9) | 0.4 (0.4) | 0.3 (0.3) |
+
+No workload regressed beyond shared-host noise. Difftest seed
+20261214: 10,000/10,000 + 200 native, 844 ms; 301 tests.

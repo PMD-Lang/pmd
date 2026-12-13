@@ -1,0 +1,126 @@
+{
+  "name": "pmd",
+  "displayName": "Pmd Language",
+  "description": "Pmd (.pds/.pd) language support: syntax highlighting for all 116 opcodes, diagnostics/formatting/completion/hover/definition via pmd lsp, check/run/repair/audit commands, and the pmd MCP server (22 tools) for VS Code agent mode. Requires the pmd binary on PATH.",
+  "version": "1.0.27",
+  "publisher": "pmd-lang",
+  "license": "MIT OR Apache-2.0",
+  "icon": "icon.png",
+  "homepage": "https://pmdlang.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/PMD-Lang/pmd.git"
+  },
+  "bugs": {
+    "url": "https://github.com/PMD-Lang/pmd/issues"
+  },
+  "engines": {
+    "vscode": "^1.102.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Formatters",
+    "Snippets",
+    "AI",
+    "Chat"
+  ],
+  "keywords": [
+    "pmd",
+    "programming language",
+    "mcp",
+    "ai agents",
+    "compiler",
+    "lsp"
+  ],
+  "activationEvents": [
+    "onLanguage:pmd",
+    "onMcpServerDefinitionProvider:pmd"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "pmd",
+        "aliases": [
+          "Pmd",
+          "pmd"
+        ],
+        "extensions": [
+          ".pds",
+          ".pd"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "pmd",
+        "scopeName": "source.pmd",
+        "path": "./syntaxes/pmd.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "pmd",
+        "path": "./snippets/pmd.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "pmd.checkFile",
+        "title": "Pmd: Check File"
+      },
+      {
+        "command": "pmd.runFile",
+        "title": "Pmd: Run File"
+      },
+      {
+        "command": "pmd.repairFile",
+        "title": "Pmd: Repair File (suggest verified patches)"
+      },
+      {
+        "command": "pmd.auditFile",
+        "title": "Pmd: Audit Capabilities"
+      },
+      {
+        "command": "pmd.restartLanguageServer",
+        "title": "Pmd: Restart Language Server"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "pmd.runFile",
+          "when": "editorLangId == pmd",
+          "group": "navigation"
+        },
+        {
+          "command": "pmd.checkFile",
+          "when": "editorLangId == pmd",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Pmd",
+      "properties": {
+        "pmd.path": {
+          "type": "string",
+          "default": "pmd",
+          "description": "Path to the pmd binary used for the language server (pmd lsp), commands, and the MCP server (pmd mcp)."
+        }
+      }
+    },
+    "mcpServerDefinitionProviders": [
+      {
+        "id": "pmd",
+        "label": "Pmd"
+      }
+    ]
+  },
+  "scripts": {
+    "package": "python3 ../../scripts/package-vsix.py",
+    "lint": "node --check extension.js"
+  }
+}

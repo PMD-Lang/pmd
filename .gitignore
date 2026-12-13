@@ -2,3 +2,4 @@
 *.pd
 .pmd/
 /dist/
+__pycache__/

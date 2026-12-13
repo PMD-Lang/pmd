@@ -1,0 +1,70 @@
+{
+  "Pmd program": {
+    "prefix": "pmd-program",
+    "body": [
+      "cap stdio",
+      "limit call_depth 64",
+      "limit call_budget 10000",
+      "",
+      "%msg = const_str \"$1\"",
+      "%printed = print_str %msg",
+      "$0"
+    ],
+    "description": "Minimal Pmd program with capabilities and limits"
+  },
+  "Pmd function": {
+    "prefix": "pmd-fn",
+    "body": [
+      "fn $1($2) -> $3 {",
+      "  %arg = param 0",
+      "  $0",
+      "  %out = return %arg",
+      "}"
+    ],
+    "description": "Pmd function definition"
+  },
+  "Pmd web handler": {
+    "prefix": "pmd-web-handler",
+    "body": [
+      "cap net, stdio",
+      "",
+      "fn handle(str, str, str, str, str) -> str {",
+      "  %method = param 0",
+      "  %path = param 1",
+      "  %query = param 2",
+      "  %body = param 3",
+      "  %headers = param 4",
+      "  %resp = const_str \"200\\ntext/plain; charset=utf-8\\nhello from Pmd\"",
+      "  %out = return %resp",
+      "}",
+      "",
+      "%hint = const_str \"Start with: pmd serve .\"",
+      "%printed = print_str %hint"
+    ],
+    "description": "Pmd Web handle() contract"
+  },
+  "Pmd counted loop": {
+    "prefix": "pmd-loop",
+    "body": [
+      "%count = const_i64 $1",
+      "loop %count {",
+      "  %i = loop_index",
+      "  %p = print_i %i",
+      "}"
+    ],
+    "description": "Counted loop with loop_index"
+  },
+  "Pmd JSON response": {
+    "prefix": "pmd-json",
+    "body": [
+      "%empty = json_null",
+      "%key = const_str \"$1\"",
+      "%value_s = const_str \"$2\"",
+      "%value = json_from_str %value_s",
+      "%obj = json_set %empty %key %value",
+      "%text = json_stringify %obj",
+      "%printed = print_str %text"
+    ],
+    "description": "Build and print a JSON object"
+  }
+}

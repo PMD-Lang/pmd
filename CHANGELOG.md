@@ -9,6 +9,75 @@ for the toolchain. The `.pd` binary format is versioned separately; see
 
 ## [Unreleased]
 
+## [1.0.27] - 2026-12-14
+
+AI agent extensions: the agent workflow is now packaged for the
+major AI coding agents. No opcode is added (116), binary format
+1.2 is unchanged, and MCP stays at 22 tools; the test suite grows
+to 301 tests.
+
+### Added
+
+- **Portable agent skill** (`skills/pmd/SKILL.md` with workflow /
+  MCP-tools references and a runnable example), with identical
+  copies in `.claude/skills/pmd/` and `.agents/skills/pmd/` for
+  Claude Code / Codex project discovery.
+- **Claude Code plugin + self-hosted marketplace** at the
+  repository root (`.claude-plugin/plugin.json`,
+  `.claude-plugin/marketplace.json`, `.mcp.json`):
+  `claude plugin marketplace add PMD-Lang/pmd`, then
+  `claude plugin install pmd@pmd-lang` — no directory approval
+  needed.
+- **Codex plugin** (`.codex-plugin/plugin.json` + `skills/` +
+  `.mcp.json`), **Cursor rules + MCP config** (`.cursor/`),
+  **Gemini CLI extension** (`gemini-extension.json` +
+  `GEMINI.md`), **Cline rules** (`.muserules/`), and per-client
+  MCP config samples (`agents/configs/`). Install guide:
+  `docs/AGENT_EXTENSIONS.md`.
+- **VS Code extension** (`editors/vscode/`): `.pds`/`.pd`
+  highlighting for all 116 opcodes, snippets, a dependency-free
+  `pmd lsp` client (diagnostics, formatting, completion, hover,
+  definition), check/run/repair/audit commands, and an MCP
+  server definition provider for agent mode. Each release ships
+  `pmd-<version>.vsix` (built by `scripts/package-vsix.py`,
+  validated with vsce); Marketplace publication still needs a
+  Microsoft publisher account owned by the project.
+- **MCP tool annotations.** Every tool in `tools/list` carries
+  `readOnlyHint` / `destructiveHint` / `idempotentHint` /
+  `openWorldHint`: analysis tools and `replay` are read-only,
+  `run`/`benchmark`/`record`/`telemetry` are destructive +
+  open-world, `new`/`autotune` write files/cache, `difftest`
+  executes only generated stdio programs. Hints for approval
+  UX; capability declarations remain the gate.
+- **Scaffold agent files.** `pmd new` (hello/web/lambda, CLI and
+  MCP `new`) now also generates `AGENTS.md` + `.mcp.json` in
+  the new project.
+- **Agent-pack gate.** `scripts/check-agent-pack.py` validates
+  manifests/configs (including the command/args split), skill
+  copy identity, and version sync; it runs in CI lint. The
+  version audit also inspects `.vsix` assets, and release
+  tarballs ship the agent pack.
+
+### Fixed
+
+- **MCP config samples.** Website pages (12 languages),
+  `/.well-known/mcp.json`, and generator templates wrote
+  `"command": "pmd mcp"` with empty args, which MCP clients
+  cannot exec; all now use `"command": "pmd"`,
+  `"args": ["mcp"]`.
+- **llms sync.** Repository and website `llms.txt` /
+  `llms-full.txt` are identical again, including the agent
+  extensions section; a stale test count in the 1.0.25 history
+  entry is corrected (285, not 293).
+
+Known limits unchanged: musl builds cannot dlopen (FFI/TLS need
+a glibc build or the .deb; SQLite is static), formal soundness
+covers the 21-opcode core fragment only, Windows/macOS AOT is
+the 59-opcode core subset. Directory listings that need owner
+accounts/review (VS Code Marketplace, Anthropic/OpenAI plugin
+directories, MCP Registry) are not claimed; the in-repo
+packages install without them.
+
 ## [1.0.26] - 2026-12-13
 
 Correctness fixes from adversarial review of the previous

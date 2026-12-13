@@ -21,11 +21,11 @@ binary native độc lập, nhỏ gọn — không cần LLVM, không cần link
 - Website: <https://pmdlang.com>
 - Mã nguồn: <https://github.com/PMD-Lang/pmd>
 - Liên hệ: <thuong@pmdlang.com>
-- Bản phát hành hiện tại: **Pmd 1.0.26**
+- Bản phát hành hiện tại: **Pmd 1.0.27**
 - Giấy phép: **MIT OR Apache-2.0**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.26](https://img.shields.io/badge/Version-1.0.26-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.27](https://img.shields.io/badge/Version-1.0.27-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -250,7 +250,7 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
   giữ thứ tự với FFI `write`, khớp native; ZoneMap không còn
   đánh rơi site khi derived-vector filter-reduce đứng sau. Không
   opcode mới (116), binary format 1.2 không đổi, MCP vẫn 22
-  tools, 293 tests.
+  tools, 301 tests.
 - **Kiểm chứng soundness hình thức (formal)** — fragment lõi
   21 opcode i64/bool (`const_i64`, `const_bool`, `param`, `arg`,
   `arg_push`, `call`, `return`, `add_i`, `sub_i`, `mul_i`, `div_i`,
@@ -370,7 +370,7 @@ binary toolchain `pmd` là 3,131,864 B; build sạch toolchain
 
 ## Cài đặt
 
-> **Trạng thái:** Pmd 1.0.26 là bản phát hành ổn định hiện tại. Pmd **chưa
+> **Trạng thái:** Pmd 1.0.27 là bản phát hành ổn định hiện tại. Pmd **chưa
 > có trong kho gói Ubuntu chính thức** — `sudo apt install pmd` hiện chưa
 > dùng được. Các đường hỗ trợ là gói `.deb`, tarball phát hành, script cài
 > đặt, hoặc build từ mã nguồn bằng Cargo. Kho APT riêng và, dài hạn, đưa
@@ -380,12 +380,12 @@ binary toolchain `pmd` là 3,131,864 B; build sạch toolchain
 
 ### Ubuntu / Debian (gói `.deb`)
 
-Tải `pmd_1.0.26_amd64.deb` từ trang phát hành tại
+Tải `pmd_1.0.27_amd64.deb` từ trang phát hành tại
 <https://github.com/PMD-Lang/pmd/releases> (hoặc từ <https://pmdlang.com>),
 rồi cài bằng APT để phụ thuộc được xử lý tự động:
 
 ```bash
-sudo apt install ./pmd_1.0.26_amd64.deb
+sudo apt install ./pmd_1.0.27_amd64.deb
 pmd --version
 ```
 
@@ -395,14 +395,14 @@ việc hoặc VPS.
 ### Tarball Linux
 
 Tarball phát hành có cho `x86_64` và `AArch64`
-(`pmd-1.0.26-linux-x86_64.tar.gz`, `pmd-1.0.26-linux-aarch64.tar.gz`), kèm
+(`pmd-1.0.27-linux-x86_64.tar.gz`, `pmd-1.0.27-linux-aarch64.tar.gz`), kèm
 `SHA256SUMS` để kiểm tra. Archive giải nén thành thư mục con
-`pmd-1.0.26-linux-x86_64/` chứa binary `pmd`, các file giấy phép và script
+`pmd-1.0.27-linux-x86_64/` chứa binary `pmd`, các file giấy phép và script
 cài đặt:
 
 ```bash
-tar -xzf pmd-1.0.26-linux-x86_64.tar.gz
-cd pmd-1.0.26-linux-x86_64
+tar -xzf pmd-1.0.27-linux-x86_64.tar.gz
+cd pmd-1.0.27-linux-x86_64
 ./install.sh            # mặc định cài vào ~/.local
 pmd --version
 ```
@@ -414,8 +414,8 @@ hoặc tải archive phát hành phù hợp từ GitHub Releases:
 
 ```bash
 ./install.sh                          # từ thư mục này / tarball
-PMD_DOWNLOAD=1 ./install.sh           # tải Pmd 1.0.26 từ GitHub
-PMD_VERSION=1.0.26 PMD_DOWNLOAD=1 ./install.sh ~/.local
+PMD_DOWNLOAD=1 ./install.sh           # tải Pmd 1.0.27 từ GitHub
+PMD_VERSION=1.0.27 PMD_DOWNLOAD=1 ./install.sh ~/.local
 ```
 
 Script nằm ở [`install.sh`](./install.sh) trong repo; hãy đọc trước khi
@@ -697,7 +697,40 @@ repo cùng các chương trình chạy được trong `examples/agent/` cung c�
 nền tảng tương tự. Trỏ MCP client của bạn vào lệnh `pmd mcp`; nó chờ
 trên stdin, nên đừng chạy trần trong terminal. `pmd lsp` phục vụ trình
 soạn thảo với chẩn đoán, định dạng, hoàn thành, hover và nhảy tới định
-nghĩa.
+nghĩa. Mọi MCP tool đều có annotations (`readOnlyHint` /
+`destructiveHint` / `idempotentHint` / `openWorldHint`) để client phân
+biệt công cụ phân tích chỉ-đọc với công cụ thực thi (`run` /
+`benchmark` / `record` / `telemetry`) khi xét duyệt.
+
+### Extension cho AI agent
+
+Repo đóng gói sẵn cho các AI coding agent chính, tất cả dùng chung
+skill + MCP server (cần binary `pmd` trên PATH; gói không kèm binary):
+
+- **Claude Code** — plugin + marketplace tự host:
+  `claude plugin marketplace add PMD-Lang/pmd`, rồi
+  `claude plugin install pmd@pmd-lang`.
+- **Codex** — `AGENTS.md` + skill dự án (`.agents/skills/pmd/`), MCP
+  qua `[mcp_servers.pmd]` trong `config.toml`, và plugin Codex
+  (`.codex-plugin/`).
+- **Cursor / Grok Build** — `.cursor/rules/pmd.mdc` (globs
+  `**/*.pds`) + `.cursor/mcp.json`.
+- **VS Code** — extension trong `editors/vscode/` (highlight đủ 116
+  opcode, chẩn đoán/định dạng/hoàn thành/hover/định nghĩa qua
+  `pmd lsp`, lệnh check/run/repair/audit, MCP provider cho agent
+  mode); cài `.vsix` của release bằng
+  `code --install-extension pmd-<version>.vsix`.
+- **Gemini CLI** — `gemini extensions install
+  https://github.com/PMD-Lang/pmd`.
+- **Cline / Devin / generic** — `.muserules/pmd.md`, `AGENTS.md`,
+  skill dùng chung trong `skills/pmd/`, và config MCP mẫu từng
+  client trong `agents/configs/`.
+
+Config MCP luôn là executable + args —
+`{ "mcpServers": { "pmd": { "command": "pmd", "args": ["mcp"] } } }`
+— không bao giờ là `"command": "pmd mcp"`. `pmd new` sinh sẵn
+`AGENTS.md` + `.mcp.json` trong dự án mới. Hướng dẫn đầy đủ:
+[docs/AGENT_EXTENSIONS.md](./docs/AGENT_EXTENSIONS.md).
 
 ## Tài liệu và ngôn ngữ
 
@@ -749,10 +782,10 @@ Hướng dẫn cloud nằm trên website tại <https://pmdlang.com/cloud/>.
 
 ## Trạng thái dự án và lộ trình
 
-Pmd 1.0.26 là bản phát hành ổn định hiện tại: ngôn ngữ, bộ kiểm chứng,
+Pmd 1.0.27 là bản phát hành ổn định hiện tại: ngôn ngữ, bộ kiểm chứng,
 trình biên dịch native, framework web, runtime Lambda, quản lý gói, máy
 chủ MCP/LSP, trình định dạng và debugger đều hoàn chỉnh và đã kiểm tra —
-293 test (Linux), với CI chạy định dạng, clippy, toàn bộ bộ test và kiểm tra build
+301 test (Linux), với CI chạy định dạng, clippy, toàn bộ bộ test và kiểm tra build
 AArch64 ở mỗi lần push. Gói phát hành (`.deb`, tarball `x86_64` và
 `AArch64`, `SHA256SUMS`) được xuất bản trên GitHub Releases, và website
 chính thức <https://pmdlang.com> đang hoạt động. Các giới hạn đã biết được
@@ -803,6 +836,7 @@ liệu trích dẫn nằm trong [`CITATION.cff`](./CITATION.cff).
 
 | Phiên bản | Điểm nổi bật |
 |---|---|
+| 1.0.27 | AI agent extensions: portable skill, Claude Code plugin + self-hosted marketplace, Codex plugin/skill, Cursor rules, VS Code extension (.vsix with LSP client + MCP provider), Gemini CLI extension, Cline rules; MCP tool annotations (read-only analysis vs destructive/open-world execution), pmd new scaffolds AGENTS.md + .mcp.json, MCP config samples fixed to command "pmd" + args ["mcp"]; 301 tests, MCP 22 tools, 116 opcodes, binary format 1.2. |
 | 1.0.26 | Correctness fixes: repair capability policy reads declared caps from the assembled program (cap whitespace variants cannot bypass --deny), native frame stack sized from declared call depth (deep recursion with many locals no longer segfaults), MCP run keeps partial stdout, JSON -0 keeps its sign, arena seq_mod validation, suggest-only number-to-path/SQL conversions, packaged-asset audit with LICENSE-APACHE and 644/755 permissions; 293 tests, MCP 22 tools, 116 opcodes, binary format 1.2. |
 | 1.0.25 | Repair-loop hardening measured on a 48-program broken-code corpus (oracle-judged, 54/54 with MCP parity): lane fixes apply when downstream lanes disambiguate, opcode typos apply with a clear edit-distance margin, function/label/global/arena name typos repair like value typos, bounds diagnostics classify as PMD_BOUNDS; SQLite linked statically (vendored public-domain amalgamation 3.55.0) so cap db works in musl builds, AArch64 glibc asset added; kv_store and repair_lab example apps; version-consistency audit gate; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 285 tests. |
 | 1.0.24 | Application-hardening fixes and example applications: native x86_64 host-effect opcodes inside functions no longer segfault (segment stack alignment), interpreter stdout streams as lines print (survives runtime errors and FFI exit, ordered against FFI write), ZoneMap site detection no longer drops prunable sites after derived-vector filter-reduce, and examples/apps adds a REST+SQLite web app, CLI/JSON/FFI tools, and a data pipeline with independent acceptance suites; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 279 tests. |
