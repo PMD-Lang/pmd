@@ -477,3 +477,68 @@ again; native snapshot ties. Interpreter mutation is about 2.1x
 the plain add chain because every mutation clones the operand
 vector — stated plainly, not hidden. Native mutation aliases the
 installed vector slot (no clone) and ties the plain chain.
+
+## Expanded SIMD operator fusion round (1.0.19, recorded 2026-12-13)
+
+Same-session measurements on this shared VM (AMD EPYC 9D25,
+4 vCPU, AVX2 + AVX-512F), release builds, native x86_64
+binaries in a counted loop, interleaved best/median of 15
+including startup, outputs identical in every variant.
+1.0.18 baseline built from source on the same machine/toolchain.
+Absolute numbers carry neighbor noise; small differences are
+ties. Release verification: `pmd difftest --seed 20261213
+--count 10000 --native 200` passed 10,000/10,000 with 200
+native x86_64 executions in 756 ms; 246 tests (241 previous +
+5 new fusion equivalence tests).
+
+Median ms per program run (best in parentheses for 1.0.19):
+
+| Pattern | Size (reps) | 1.0.19 fused | fusion=off | 1.0.18 |
+|---|---:|---:|---:|---:|
+| map-reduce (1 binop + reduce) | 4,096 (x2,000) | 1.8 (1.5) | 8.4 | 8.4 |
+| chain3 + filter-reduce | 4,096 (x2,000) | 3.0 (2.8) | 34.6 | 9.4 |
+| bare filter-reduce | 4,096 (x2,000) | 2.1 (1.9) | 13.1 | 16.3 |
+| chain2 vector result | 4,096 (x2,000) | 13.4 (12.2) | 19.3 | 19.0 |
+| standalone cmp/select/select_zero | 4,096 (x2,000) | 22.5 (21.5) | 22.5 | 29.2 |
+| old chain2 filter-reduce | 4,096 (x2,000) | 2.4 (2.3) | 29.5 | 2.7 |
+| map-reduce | 65,536 (x200) | 2.7 (2.2) | 13.7 | 13.8 |
+| chain3 + filter-reduce | 65,536 (x200) | 4.6 (4.4) | 74.4 | 16.2 |
+| bare filter-reduce | 65,536 (x200) | 3.2 (3.0) | 21.4 | 26.2 |
+| chain2 vector result | 65,536 (x200) | 20.5 (20.1) | 30.3 | 30.7 |
+| standalone cmp/select/select_zero | 65,536 (x200) | 38.5 (36.6) | 38.0 | 46.2 |
+| old chain2 filter-reduce | 65,536 (x200) | 4.0 (3.8) | 44.8 | 4.2 |
+| map-reduce | 1,000,000 (x20) | 13.2 (12.5) | 31.4 | 31.4 |
+| chain3 + filter-reduce | 1,000,000 (x20) | 14.6 (14.3) | 122.3 | 35.0 |
+| bare filter-reduce | 1,000,000 (x20) | 13.4 (12.4) | 43.7 | 50.0 |
+| chain2 vector result | 1,000,000 (x20) | 43.5 (41.9) | 66.3 | 61.3 |
+| standalone cmp/select/select_zero | 1,000,000 (x20) | 72.2 (69.5) | 71.9 | 85.9 |
+| old chain2 filter-reduce | 1,000,000 (x20) | 14.3 (13.7) | 82.6 | 14.7 |
+
+Honest reading: fusion-off is slow partly because every
+intermediate allocates a fresh vector in the never-freeing
+native bump allocator — avoiding those allocations and memory
+passes is exactly what fusion is for, but the fusion-off
+column is not a pure arithmetic comparison. Standalone
+cmp/select ties fusion on/off (standalone AVX2 is width
+dispatch, not fusion) and beats 1.0.18 by about 1.2-1.3x from
+the new AVX2 emission. The pre-existing two-binop filter chain
+ties 1.0.18 (already fused). Small sizes (16/64/256 elements,
+best/median of 9) show no fusion regression: map-reduce at 16
+elements 1.8/2.0 ms fused vs 4.2/4.6 fusion-off vs 4.5/4.9
+1.0.18; bare filter-reduce 1.9/2.0 vs 6.7/6.9 vs 10.3/10.9.
+AArch64 NEON and the interpreter are unchanged in 1.0.19.
+
+Focused regression gate, 1.0.18 baseline vs 1.0.19,
+interleaved, best (median) of 15 including startup:
+
+| Workload | Interp 1.0.18 | Interp 1.0.19 | Native 1.0.18 | Native 1.0.19 |
+|---|---:|---:|---:|---:|
+| fib(27) | 195.3 (201.4) | 194.7 (202.3) | 2.9 (2.9) | 2.6 (2.8) |
+| strings x200k | 36.8 (38.0) | 37.3 (37.9) | 6.1 (6.3) | 5.8 (6.3) |
+| json x200k | 204.5 (208.2) | 206.6 (214.0) | 77.4 (81.1) | 76.9 (82.1) |
+| vector 1M f64, 10 passes | 83.4 (89.0) | 83.3 (86.4) | 7.2 (7.6) | 7.0 (7.4) |
+| arrays create/set/get x200k | 51.4 (52.2) | 52.0 (53.2) | 2.0 (2.1) | 1.7 (1.9) |
+| arrays scan x100k | 10.5 (10.7) | 10.5 (10.9) | 0.8 (1.0) | 0.7 (0.9) |
+| startup | 1.6 (1.8) | 1.7 (1.9) | 0.4 (0.4) | 0.3 (0.4) |
+
+No workload regressed beyond shared-host noise.

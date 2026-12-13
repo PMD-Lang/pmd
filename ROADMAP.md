@@ -1,6 +1,6 @@
 # Pmd Roadmap
 
-This roadmap describes where Pmd Language is today (version 1.0.18,
+This roadmap describes where Pmd Language is today (version 1.0.19,
 released 2026-12-13) and what is planned next. It follows section 18 of
 [`SPEC.md`](SPEC.md), which remains the normative description of the
 format, opcodes, and verifier rules. Items below are intentions, not
@@ -8,7 +8,7 @@ release commitments; ordering may change as the design settles.
 
 ## Where Pmd is now
 
-Pmd 1.0.18 is a working language and toolchain core:
+Pmd 1.0.19 is a working language and toolchain core:
 
 - **Format and language.** The `.pd` binary format (version 1.2) with
   fixed 16-byte instruction frames, a symbolic `.pds` assembler form, and
@@ -93,9 +93,13 @@ replacement for a mature toolchain.
   (advice-only hints, verified autotune candidates), and
   versioned memory ownership shipped in 1.0.18 (owned `vec<f64>`
   buffers in main code, generation tokens checked statically and
-  at runtime; see `docs/LIMITATIONS.md` for the honest scope).
-  Next, in order: expanded SIMD fusion beyond the current fused
-  vector chain, and a linear-scan register allocator evaluated
+  at runtime; see `docs/LIMITATIONS.md` for the honest scope),
+  and expanded SIMD operator fusion shipped in 1.0.19 (native
+  x86_64 fused chains up to three binops with optional
+  cmp/select_zero filter ending in reduce_sum or a vector
+  result, bare filter-reduce, map-reduce, standalone AVX2
+  cmp/select/select_zero). Next, in order: a linear-scan
+  register allocator evaluated
   against the current frame-slot codegen (adopted only if
   measurements prove a win) — each gated by `pmd difftest` and
   same-session benchmarks. ZoneMap block skipping and columnar
@@ -105,8 +109,7 @@ replacement for a mature toolchain.
 
 - **Richer types:** generic closure signatures and generic result types,
   beyond today's fixed `fn(i64) -> i64` closures and `result_i64`.
-- **Native performance:** a freeing allocator for AOT programs and
-  standalone AVX2 cmp/select_zero emission.
+- **Native performance:** a freeing allocator for AOT programs.
 - **Windows/macOS parity:** host-operation runtime for the PE and
   Mach-O backends beyond the 59-opcode core subset.
 - **AOT-compiled web serving**, so the Pmd Web host loop itself runs as

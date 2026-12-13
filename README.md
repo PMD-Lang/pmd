@@ -22,11 +22,11 @@ linker.
 - Website: <https://pmdlang.com>
 - Source repository: <https://github.com/PMD-Lang/pmd>
 - Contact: <thuong@pmdlang.com>
-- Current release: **Pmd 1.0.18**
+- Current release: **Pmd 1.0.19**
 - License: **MIT OR Apache-2.0**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.18](https://img.shields.io/badge/Version-1.0.18-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.19](https://img.shields.io/badge/Version-1.0.19-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -247,6 +247,17 @@ Pmd removes that text layer from the machine-facing side of programming:
   [--json]` (MCP `ownership`) reports the static evidence;
   `examples/ownership.pds` is runnable. Scope is `vec<f64>`
   main-code buffers only, not the whole heap.
+- **Expanded SIMD operator fusion (1.0.19)** — native x86_64
+  fused vector chains now cover up to three chained f64 binops
+  with an optional cmp/select_zero filter, ending in reduce_sum
+  or a stored vector, plus bare filter-reduce and one-binop
+  map-reduce; standalone vec cmp/select/select_zero emit AVX2
+  (SSE2/scalar fallback unchanged, width cap still forces SSE2,
+  fusion=off disables chain fusion with identical results). No
+  new opcodes (116), binary format 1.2 unchanged, MCP still 20
+  tools, 246 tests. AArch64 NEON emission and the interpreter
+  are unchanged; packed reduce_sum still reassociates like
+  before.
 - **No external dependencies** — the toolchain builds with Cargo alone; the
   embedded native runtime is compiled from `runtime/pmd_rt.rs` and shipped
   in-tree.
@@ -332,7 +343,7 @@ toolchain binary is 3,131,864 B; a clean toolchain build takes
 
 ## Installation
 
-> **Status:** Pmd 1.0.18 is the current stable release. Pmd is **not yet in
+> **Status:** Pmd 1.0.19 is the current stable release. Pmd is **not yet in
 > the official Ubuntu package archive** — `sudo apt install pmd` does not
 > work today. The supported routes are the `.deb` package, the release
 > tarball, the install script, or building from source with Cargo. A
@@ -343,12 +354,12 @@ toolchain binary is 3,131,864 B; a clean toolchain build takes
 
 ### Ubuntu / Debian (`.deb` package)
 
-Download `pmd_1.0.18_amd64.deb` from the release page at
+Download `pmd_1.0.19_amd64.deb` from the release page at
 <https://github.com/PMD-Lang/pmd/releases> (or from <https://pmdlang.com>),
 then install it with APT so dependencies are resolved automatically:
 
 ```bash
-sudo apt install ./pmd_1.0.18_amd64.deb
+sudo apt install ./pmd_1.0.19_amd64.deb
 pmd --version
 ```
 
@@ -358,14 +369,14 @@ or a VPS.
 ### Linux tarball
 
 Release tarballs are published for `x86_64` and `AArch64`
-(`pmd-1.0.18-linux-x86_64.tar.gz`, `pmd-1.0.18-linux-aarch64.tar.gz`),
+(`pmd-1.0.19-linux-x86_64.tar.gz`, `pmd-1.0.19-linux-aarch64.tar.gz`),
 together with `SHA256SUMS` for verification. The archive extracts into a
-`pmd-1.0.18-linux-x86_64/` subdirectory containing the `pmd` binary, the
+`pmd-1.0.19-linux-x86_64/` subdirectory containing the `pmd` binary, the
 license files, and an install script:
 
 ```bash
-tar -xzf pmd-1.0.18-linux-x86_64.tar.gz
-cd pmd-1.0.18-linux-x86_64
+tar -xzf pmd-1.0.19-linux-x86_64.tar.gz
+cd pmd-1.0.19-linux-x86_64
 ./install.sh            # installs to ~/.local by default
 pmd --version
 ```
@@ -378,8 +389,8 @@ Releases:
 
 ```bash
 ./install.sh                          # from this directory / tarball
-PMD_DOWNLOAD=1 ./install.sh           # download Pmd 1.0.18 from GitHub
-PMD_VERSION=1.0.18 PMD_DOWNLOAD=1 ./install.sh ~/.local
+PMD_DOWNLOAD=1 ./install.sh           # download Pmd 1.0.19 from GitHub
+PMD_VERSION=1.0.19 PMD_DOWNLOAD=1 ./install.sh ~/.local
 ```
 
 The script is [`install.sh`](./install.sh) in this repository; read it
@@ -395,7 +406,7 @@ git clone https://github.com/PMD-Lang/pmd.git
 cd pmd
 cargo build --release
 ./target/release/pmd --version
-# pmd 1.0.18
+# pmd 1.0.19
 ```
 
 Building Pmd itself needs only Cargo — there are no external crates.
@@ -714,9 +725,9 @@ The cloud guide is on the website at <https://pmdlang.com/cloud/>.
 
 ## Project Status and Roadmap
 
-Pmd 1.0.18 is the current stable release: the language, verifier, native
+Pmd 1.0.19 is the current stable release: the language, verifier, native
 compiler, web framework, Lambda runtime, package manager, MCP/LSP servers,
-formatter, and debugger are complete and tested — 241 tests (Linux), with CI
+formatter, and debugger are complete and tested — 246 tests (Linux), with CI
 running format, clippy, the full test suite, and an AArch64 build check on
 every push. Release packages (`.deb`, `x86_64` and `AArch64` tarballs,
 `SHA256SUMS`) are published on GitHub Releases, and the official website,
@@ -772,6 +783,7 @@ Redistributions must preserve the attribution notice in
 
 | Version | Highlights |
 |---|---|
+| 1.0.19 | Expanded SIMD operator fusion: native x86_64 fused chains up to three binops with optional cmp/select_zero filter ending in reduce_sum or a vector result, bare filter-reduce, map-reduce, standalone AVX2 cmp/select/select_zero; -0.0 fused-tail fix; no new opcodes, binary format 1.2 unchanged, MCP 20 tools, 246 tests. |
 | 1.0.18 | Versioned memory ownership for owned `vec<f64>` buffers (`own`/`own_snapshot`/`own_mutate`, generation tokens verified statically, runtime generation check always on; main code only, no new opcodes, binary format 1.2 unchanged, `pmd ownership`); MCP grows to 20 tools. |
 | 1.0.17 | Hardware schedule hints (`schedule` directive, `--schedule`, `PMD_SCHEDULE`; advice only, bit-identical results, binary format 1.2 unchanged) and automatic hardware tuning (`pmd autotune`, verified candidates, per-CPU cache); MCP grows to 19 tools. |
 | 1.0.16 | Differential testing engine (`pmd difftest`, 10,000 seeded programs vs oracle + native subset), static bounds evidence in proof certificates (constant + interval analysis), opt-in per-instruction telemetry (`pmd telemetry`); MCP grows to 18 tools. |

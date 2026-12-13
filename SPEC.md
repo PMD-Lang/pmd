@@ -1332,8 +1332,9 @@ FFI system library, Windows Lambda `bootstrap.cmd`), and the
 error test, escaped Windows host paths in generated `.pds`
 source). the 1.0.16 differential testing engine, bounds evidence, and
 telemetry (§19), schedule hints with automatic hardware tuning
-(§20), and versioned memory ownership (§21; MCP server at 20
-tools). Toolchain version 1.0.18; no external crates (git dependencies use the system git CLI;
+(§20), versioned memory ownership (§21), and expanded SIMD
+operator fusion (§22; MCP server at 20
+tools). Toolchain version 1.0.19; no external crates (git dependencies use the system git CLI;
 the embedded runtime blobs are built from `runtime/pmd_rt.rs` with
 rustc and committed; building Pmd itself needs only cargo).
 
@@ -1571,3 +1572,49 @@ example. Measured cost is recorded in `benchmarks/RESULTS.md`,
 including that interpreter mutation clones the operand vector
 (about 2.1x a plain add chain in the recorded x2,000-mutation
 measurement) while native mutation ties the plain chain.
+
+## 22. Expanded SIMD operator fusion (1.0.19)
+
+Native x86_64 AOT emission fuses consecutive elementwise vector
+frames into one loop with no intermediate vector allocations.
+A fused chain is up to three chained f64 binops (`add_f`,
+`sub_f`, `mul_f`, `div_f`; each later binop consumes the
+previous result and one external vec<f64> or scalar f64 operand
+on either side), optionally followed by a compare
+(`cmp_gt_f`/`cmp_lt_f`/`cmp_eq_f` against an external operand on
+either side) and `select_zero`, ending either in `reduce_sum`
+or as a stored vector result. Two shorter shapes fuse as well:
+one binop ending in `reduce_sum` (map-reduce) and a bare
+`cmp`/`select_zero`/`reduce_sum` filter-reduce on an external
+vector. Every intermediate must be used only inside the chain,
+no jump may land inside it, and all vector operands must have
+equal length (checked at runtime exactly as unfused). Before
+1.0.19 only the single shape binop/binop/cmp/select_zero/
+reduce_sum fused.
+
+Standalone vector `cmp_*_f`, `select`, and `select_zero` frames
+(not part of a chain) now emit AVX2 4-wide loops on x86_64
+(`vcmppd`/`vmovmskpd` with mask-bit expansion for compares,
+mask-byte expansion via `vpmovzxbd`/`vpmovsxdq`/`vpcmpeqq` for
+selects) when the runtime CPU/OS dispatch allows AVX2 and at
+least four elements remain; the SSE2 pair loop and scalar tail
+handle the rest and the fallback, and a schedule width cap
+(`width <= 2`, §20) still forces the non-AVX2 path. The
+schedule `fusion=off` hint disables chain fusion (frames then
+execute one by one); standalone AVX2 emission is width
+dispatch, not fusion, and is unaffected by `fusion=off`.
+
+Semantics are unchanged: elementwise results are identical
+fused or unfused, NaN compares false so NaN lanes are dropped
+by the filter exactly as unfused cmp/select_zero drops them,
+dropped lanes contribute +0.0 to a fused reduce (a sum over
+only dropped lanes is +0.0, not the -0.0 identity — the fused
+scalar tail previously skipped the add and got this sign
+wrong for short vectors), and packed `reduce_sum` accumulation
+reassociates as it already did, so last bits may differ from
+the interpreter's sequential sum for non-exact inputs.
+AArch64 NEON emission and the interpreter are unchanged in
+1.0.19; no opcode is added (116) and binary format 1.2 is
+unchanged. Measured same-session numbers, including the
+fusion-off allocation cost and the standalone on/off tie, are
+recorded in `benchmarks/RESULTS.md`.

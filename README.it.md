@@ -13,7 +13,7 @@
 **Pmd è un linguaggio di programmazione binario progettato perché gli agenti IA lo scrivano, lo verifichino e lo eseguano.** I programmi sono grafi di frame di istruzioni fissi da 16 byte. Un verificatore statico controlla struttura, limiti, tipi, limiti di chiamata e permessi di capacità prima dell'esecuzione, e la forma assembler simbolica (`.pds`) mantiene i programmi leggibili per umani e agenti.
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.18](https://img.shields.io/badge/Version-1.0.18-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.19](https://img.shields.io/badge/Version-1.0.19-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -25,6 +25,7 @@
 - Pmd Web: server HTTP/1.1 i cui handler sono scritti in Pmd stesso
 - Runtime personalizzato AWS Lambda, gestore di pacchetti, server MCP e LSP, formattatore e debugger per frame
 - Nessuna crate esterna; per compilare basta Cargo
+- **Fusione di operatori SIMD estesa (1.0.19)** — le catene vettoriali fuse native x86_64 coprono ora fino a tre binop f64 concatenati con un filtro cmp/select_zero opzionale, terminando in reduce_sum o in un vettore memorizzato, più filter-reduce semplice e map-reduce con un binop; i vec cmp/select/select_zero autonomi emettono AVX2 (fallback SSE2/scalare invariato, il width cap forza ancora SSE2, fusion=off disattiva la fusione delle catene con risultati identici). Nessun nuovo opcode (116), formato binario 1.2 invariato, MCP sempre 20 strumenti, 246 test. Emissione AArch64 NEON e interprete invariati; il reduce_sum impacchettato riassocia ancora come prima.
 
 **Benchmark e supporto IA (1.0.6):** gli stessi carichi misurati in 11 linguaggi (Pmd interprete/nativo, Rust, Go, C, C++, Java, Zig, Node, Deno, Bun, Python; migliore di 5 avvio incluso, riga di avvio migliore di 20, output verificati uguali; metodo, tabelle e limiti completi in `benchmarks/RESULTS.md`, riproducibile con `python3 benchmarks/bench.py`). Questa misura è girata su un host condiviso diverso e più occupato (AMD EPYC 9D64) rispetto alla registrazione 1.0.6, quindi i numeri assoluti non sono direttamente confrontabili tra versioni; `benchmarks/RESULTS.md` registra anche misure prima/dopo della stessa sessione. Differenze sotto ~20 % sono pareggi. Pmd nativo è il più veloce in vector (7.5 ms), all'avvio (0.6 ms) e nella scansione array (1.3 ms), e pareggia con Zig in scrittura+lettura file (93.6 contro 94.0 ms); fib (8.0 ms) perde contro C/C++/Zig/Rust/Go e batte Bun/Java/Node/Deno/Python; le stringhe (18.8 ms) perdono contro Go/C/Zig/Bun e battono Rust/C++/Java/Node/Deno/Python; JSON (201.5 ms) batte Go/Zig/Java/Node/Deno/Python e perde contro Bun e i parser Rust/C/C++ scritti a mano (non confrontabile — vedi RESULTS.md); arrays (7.1 ms) perdono contro Rust/Go/C/Zig. HTTP su una singola connessione keep-alive: Pmd `/api/hello` 4964 req/s contro Go `net/http` 4893 (`/health` 5790 contro 4996, `/` 3713 contro 4649). Il verificatore ha controllato un programma da 100k frame in 171.4 ms. Il server MCP espone **20 strumenti** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`, `difftest`, `telemetry`, `autotune`, `ownership`) con diagnostica strutturata (codice errore stabile, posizione frame/riga, suggerimento di correzione), più `llms.txt`, `llms-full.txt`, `AGENTS.md` e programmi eseguibili `examples/agent/` per agenti IA.
 
@@ -43,6 +44,7 @@
 
 | Versione | Novità principali |
 |---|---|
+| 1.0.19 | Fusione di operatori SIMD estesa: catene fuse native x86_64 fino a tre binop con filtro cmp/select_zero opzionale terminando in reduce_sum o in un risultato vettoriale, filter-reduce semplice, map-reduce, cmp/select/select_zero autonomi in AVX2; correzione -0.0 nella coda fusa; nessun nuovo opcode, formato binario 1.2 invariato, MCP 20 strumenti, 246 test. |
 | 1.0.18 | Proprietà della memoria versionata per buffer `vec<f64>` posseduti (`own`/`own_snapshot`/`own_mutate`, token di generazione verificati staticamente, controllo di generazione a runtime sempre attivo; solo codice principale, nessun nuovo opcode, formato binario 1.2 invariato, `pmd ownership`); MCP sale a 20 strumenti. |
 | 1.0.17 | Suggerimenti di scheduling hardware (direttiva `schedule`, `--schedule`, `PMD_SCHEDULE`; solo consigli, risultati identici bit a bit, formato binario 1.2 invariato) e tuning hardware automatico (`pmd autotune`, candidati verificati, cache per CPU); MCP sale a 19 strumenti. |
 | 1.0.16 | Motore di test differenziale (`pmd difftest`, 10.000 programmi con seed contro oracolo + sottoinsieme nativo), evidenza statica dei limiti nei certificati (analisi di costanti e intervalli), telemetria per istruzione opt-in (`pmd telemetry`); MCP sale a 18 strumenti. |
@@ -64,7 +66,7 @@ Dettagli completi di ogni versione: [CHANGELOG.md](./CHANGELOG.md).
 
 ## Installazione
 
-Scarica Pmd 1.0.18 da [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): archivi tar per Linux x86_64 e AArch64 o pacchetto Debian, verificabili con `SHA256SUMS`.
+Scarica Pmd 1.0.19 da [GitHub Releases](https://github.com/PMD-Lang/pmd/releases): archivi tar per Linux x86_64 e AArch64 o pacchetto Debian, verificabili con `SHA256SUMS`.
 
 ```sh
 ./install.sh
@@ -74,6 +76,6 @@ pmd new --web myweb
 pmd serve myweb
 ```
 
-La versione stabile attuale è 1.0.18. La specifica completa è in [SPEC.md](SPEC.md) (in inglese); questa pagina è un riassunto.
+La versione stabile attuale è 1.0.19. La specifica completa è in [SPEC.md](SPEC.md) (in inglese); questa pagina è un riassunto.
 
 Copyright (c) 2026 Pham Van Thuong <thuong@pmdlang.com> · https://pmdlang.com

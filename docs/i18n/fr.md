@@ -56,7 +56,7 @@ cargo build --release
 
 ## Statut
 
-Version 1.0.18 (phase 9). La spécification complète est SPEC.md (anglais) ; cette page est un résumé.
+Version 1.0.19 (phase 9). La spécification complète est SPEC.md (anglais) ; cette page est un résumé.
 
 ## Limites connues
 
@@ -82,10 +82,14 @@ L'écrivain PE Windows émet désormais l'octet SIB pour les locales `[rsp+disp]
 
 Repair n'ajoute jamais de capability par défaut : approuvez avec `--allow-capability-escalation` ou `--allow a,b` (`--deny` l'emporte toujours) ; chaque décision de capability figure dans la piste d'audit. Les correctifs de repair sont sensibles aux types et vérifiés par réassemblage avant d'être renvoyés (`add_i` sur i64+str ne suggère plus `add_f`) ; les variables non définies ne sont corrigées automatiquement que pour un candidat unique et vérifié. Le vérificateur rejette désormais les indices de tableau statiquement prouvés hors limites (indice constant + longueur connue, indice négatif, tableau vide) ; les indices dynamiques conservent le contrôle à l'exécution. Les certificats de preuve intègrent leur portée/TCB et rejettent les anciennes versions, les octets modifiés, les capabilities changées, les champs inconnus et les programmes non correspondants. Les échecs de chargement SQLite nomment chaque candidat essayé, l'erreur du chargeur du système et tout symbole `sqlite3_*` manquant (`PMD_SQLITE_LIBRARY` épingle une bibliothèque). Des tests différentiels/fuzz avec graine comparent interpréteur, oracle et natif. Les limites honnêtes (syntaxe verbeuse, grands programmes, économie de tokens non prouvée, HTTP natif, compréhension de l'intention par repair) sont dans `docs/LIMITATIONS.md` ; aucun chiffre d'économie de tokens n'est revendiqué. Format binaire 1.2, 116 opcodes, 16 outils MCP inchangés.
 
-## Tests différentiels, preuve de bornes, télémétrie (1.0.17)
+## Tests différentiels, preuve de bornes, télémétrie (1.0.16)
 
 Moteur de tests différentiels (`pmd difftest`, 10 000 programmes à graine contre oracle + sous-ensemble natif), preuve statique de bornes dans les certificats (analyse de constantes et d'intervalles), télémétrie par instruction en opt-in (`pmd telemetry`) ; MCP passe à 18 outils.
 
 ## Propriété mémoire versionnée (1.0.18)
 
 Propriété mémoire versionnée pour les tampons `vec<f64>` possédés dans le code principal : `own NAME vec_f64 COUNT gen KIND [PARAM]` déclare un tampon, `%s = own_snapshot NAME` prend un instantané immuable avec jeton de génération, et `%n = own_mutate %token %vec` consomme le jeton vivant, installe le nouveau vecteur et renvoie la génération suivante. Le vérificateur suit le jeton vivant de chaque tampon et rejette jetons périmés, conflits d’alias, double mutation, instantanés après mutation, mutation en boucle comptée, mutation conditionnelle suivie d’une autre mutation et propriété dans les fonctions ; les anciens instantanés restent lisibles comme vecteurs ordinaires. Le contrôle de génération à l’exécution n’est jamais désactivé. Aucun nouvel opcode (toujours 116), format binaire 1.2 inchangé (les tampons possédés utilisent le descripteur d’arène kind=1, que les anciens vérificateurs rejettent en fail-closed, plus un octet de flags sur la trame `load_arena`). `pmd ownership <file> [--json]` et l’outil MCP `ownership` rapportent l’évidence ; MCP passe à 20 outils.
+
+## Fusion d'opérateurs SIMD étendue (1.0.19)
+
+Les chaînes vectorielles fusionnées natives x86_64 couvrent désormais jusqu'à trois binops f64 enchaînés avec un filtre cmp/select_zero optionnel, se terminant par reduce_sum ou un vecteur stocké, plus le filter-reduce nu et le map-reduce à un binop. Les vec cmp/select/select_zero autonomes émettent de l'AVX2, tandis que le repli SSE2/scalaire reste inchangé, que le width cap force toujours SSE2 et que fusion=off désactive la fusion de chaînes avec des résultats identiques. Aucun nouvel opcode (116), format binaire 1.2 inchangé, MCP toujours 20 outils et 246 tests. L'émission AArch64 NEON et l'interpréteur sont inchangés, et le reduce_sum packé réassocie toujours comme avant.

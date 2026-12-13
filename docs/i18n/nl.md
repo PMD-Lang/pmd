@@ -56,7 +56,7 @@ cargo build --release
 
 ## Status
 
-Versie 1.0.18 (fase 9). De volledige specificatie is SPEC.md (Engels); deze pagina is een samenvatting.
+Versie 1.0.19 (fase 9). De volledige specificatie is SPEC.md (Engels); deze pagina is een samenvatting.
 
 ## Bekende grenzen
 
@@ -82,10 +82,14 @@ De Windows-PE-schrijver emitteert nu de SIB-byte voor `[rsp+disp]`-locals in zij
 
 Repair voegt standaard nooit een capability toe: keur goed met `--allow-capability-escalation` of `--allow a,b` (`--deny` wint altijd); elke capability-beslissing staat in het audittrail. Repair-patches zijn typebewust en worden vóór teruggave geverifieerd door opnieuw te assembleren (`add_i` bij i64+str stelt geen `add_f` meer voor); ongedefinieerde variabelen worden alleen automatisch hersteld bij één unieke geverifieerde kandidaat. De verifier weigert nu statisch bewijsbaar ongeldige array-indexen (constante index + bekende lengte, negatieve index, lege array); dynamische indexen behouden de runtime-controle. Proof-certificaten bevatten hun reikwijdte/TCB en weigeren oude versies, gewijzigde bytes, gewijzigde capabilities, onbekende velden en niet-overeenkomende programma's. SQLite-laadfouten noemen elke geprobeerde kandidaat, de OS-loaderfout en ontbrekende `sqlite3_*`-symbolen (`PMD_SQLITE_LIBRARY` pint een bibliotheek). Geseede differentiële/fuzz-tests vergelijken interpreter, oracle en native. Eerlijke grenzen (breedsprakige syntaxis, grote programma's, onbewezen tokenbesparing, native HTTP, intentiebegrip van repair) staan in `docs/LIMITATIONS.md`; er wordt geen tokenbesparingscijfer geclaimd. Binair formaat 1.2, 116 opcodes, 16 MCP-tools ongewijzigd.
 
-## Differentiële tests, bounds-bewijs, telemetrie (1.0.17)
+## Differentiële tests, bounds-bewijs, telemetrie (1.0.16)
 
 Differentiële testengine (`pmd difftest`, 10.000 programma's met seed tegen oracle + native subset), statisch bounds-bewijs in proof-certificaten (constante- + intervalanalyse), opt-in telemetrie per instructie (`pmd telemetry`); MCP groeit naar 19 tools.
 
 ## Geversioneerd geheugeneigendom (1.0.18)
 
 Geversioneerd geheugeneigendom voor eigen `vec<f64>`-buffers in main-code: `own NAME vec_f64 COUNT gen KIND [PARAM]` declareert een buffer, `%s = own_snapshot NAME` neemt een onveranderlijke snapshot plus generatietoken, en `%n = own_mutate %token %vec` verbruikt het levende token, installeert de nieuwe vector en geeft de volgende generatie terug. De verifier volgt het levende token per buffer en wijst verouderde tokens, aliasconflicten, dubbele mutatie, snapshots na mutatie, mutatie in getelde loops, voorwaardelijke mutatie gevolgd door verdere mutatie en eigendom in functies af; oudere snapshots blijven als gewone vectoren leesbaar. De runtime-generatiecontrole wordt nooit uitgeschakeld. Geen nieuwe opcodes (nog steeds 116), binair formaat 1.2 ongewijzigd (eigen buffers gebruiken arena-descriptor kind=1, die oudere verifiers fail-closed afwijzen, plus een flags-byte op het `load_arena`-frame). `pmd ownership <file> [--json]` en de MCP-tool `ownership` rapporteren het bewijs; MCP groeit naar 20 tools.
+
+## Uitgebreide SIMD-operatorfusie (1.0.19)
+
+Native gefuseerde vectorketens op x86_64 dekken nu tot drie aaneengeschakelde f64-binops met een optioneel cmp/select_zero-filter, eindigend in reduce_sum of een opgeslagen vector, plus kale filter-reduce en map-reduce met één binop. Zelfstandige vec cmp/select/select_zero emitteren AVX2, terwijl de SSE2-/scalaire fallback ongewijzigd blijft, de width cap nog steeds SSE2 afdwingt en fusion=off ketenfusie uitschakelt met identieke resultaten. Geen nieuwe opcodes (116), binair formaat 1.2 ongewijzigd, MCP nog steeds 20 tools en 246 tests. AArch64 NEON-emissie en de interpreter zijn ongewijzigd, en packed reduce_sum reassocieert nog steeds zoals voorheen.

@@ -7,6 +7,81 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 for the toolchain. The `.pd` binary format is versioned separately; see
 `SPEC.md`.
 
+## [1.0.19] - 2026-12-13
+
+Expanded SIMD operator fusion release (next proposal-audit item
+after versioned memory ownership, reimplemented clean-room; no
+code copied). Binary format 1.2 and the 116-opcode set are
+unchanged: there is no new opcode. MCP stays at 20 tools.
+
+### Added
+
+- **Expanded fused vector chains** in native x86_64 AOT. A chain
+  is now up to three chained f64 binops (each later binop
+  consumes the previous result and one external `vec<f64>` or
+  scalar f64 operand on either side), optionally followed by a
+  `cmp_gt_f`/`cmp_lt_f`/`cmp_eq_f` filter and `select_zero`,
+  ending either in `reduce_sum` or as a stored vector result.
+  Two shorter shapes fuse as well: one binop ending in
+  `reduce_sum` (map-reduce) and a bare
+  cmp/select_zero/reduce_sum filter-reduce on an external
+  vector. Before 1.0.19 only the single shape
+  binop/binop/cmp/select_zero/reduce_sum fused. Intermediates
+  must be used only inside the chain, no jump may land inside
+  it, and vector lengths are checked exactly as unfused. The
+  schedule `fusion=off` hint disables chain fusion with
+  identical results.
+- **Standalone AVX2 cmp/select emission** on x86_64: vector
+  `cmp_*_f` frames emit `vcmppd`/`vmovmskpd` with mask-bit
+  expansion, and vector `select`/`select_zero` expand mask
+  bytes with `vpmovzxbd`/`vpmovsxdq`/`vpcmpeqq` and blend
+  4-wide, when runtime dispatch allows AVX2 and at least four
+  elements remain. The SSE2 pair loop and scalar tail handle
+  the rest and the fallback; a schedule width cap
+  (`width <= 2`) still forces the non-AVX2 path. Standalone
+  AVX2 is width dispatch, not fusion, so `fusion=off` does not
+  disable it.
+- Honest scope: the expansion is native x86_64 only. AArch64
+  NEON emission and the interpreter are unchanged; packed
+  `reduce_sum` still reassociates, so last bits may differ from
+  the interpreter's sequential sum for non-exact inputs; NaN
+  compares false, so NaN lanes are dropped by the filter
+  exactly as unfused.
+- Measured same-session on a shared AMD EPYC 9D25 VM (native,
+  interleaved best/median of 15, outputs identical in every
+  variant; full table in `benchmarks/RESULTS.md`): at 65,536
+  elements, median map-reduce 2.7 ms fused vs 13.7 ms
+  fusion-off vs 13.8 ms 1.0.18; three-binop filter-reduce
+  4.6 vs 74.4 vs 16.2 ms; bare filter-reduce 3.2 vs 21.4 vs
+  26.2 ms; two-binop vector-result chain 20.5 vs 30.3 vs
+  30.7 ms; standalone cmp/select 38.5 vs 38.0 (fusion on/off
+  tie, as expected) vs 46.2 ms 1.0.18; the pre-existing
+  two-binop filter chain is essentially tied with 1.0.18
+  (4.0 vs 4.2 ms). Fusion-off numbers include one vector
+  allocation per intermediate in a never-freeing native
+  allocator, which is part of what fusion avoids. Focused
+  regression gate vs 1.0.18 (fib/strings/JSON/vector/arrays/
+  startup, interleaved): no workload regressed beyond
+  shared-host noise.
+
+### Fixed
+
+- Fused-chain scalar tail skipped the add for filter-dropped
+  lanes, so a short vector whose lanes were all dropped summed
+  to -0.0 instead of +0.0 (select_zero's dropped lane is +0.0,
+  and -0.0 identity + +0.0 = +0.0). Dropped lanes now add
+  +0.0. Found by the new 1.0.19 equivalence tests at length 1.
+
+### Verification
+
+- `pmd difftest --seed 20261213 --count 10000 --native 200`
+  passes 10,000/10,000 with 200 native x86_64 executions in
+  756 ms; 246 tests (241 previous + 5 new in
+  `tests/review119.rs`: every chain shape, all three
+  comparisons, both operand sides, lengths 0..41, fusion
+  on/off/SSE2-cap native vs interpreter, NaN/Inf/-0.0 lanes,
+  chains in functions and loops).
+
 ## [1.0.18] - 2026-12-13
 
 Versioned memory ownership release (next proposal-audit item after

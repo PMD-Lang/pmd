@@ -1,7 +1,7 @@
-# Pmd — known limitations and honest scope (1.0.18)
+# Pmd — known limitations and honest scope (1.0.19)
 
 This page states what Pmd does **not** do, or has not proven, as of
-1.0.18. It exists so nobody has to infer guarantees from marketing
+1.0.19. It exists so nobody has to infer guarantees from marketing
 copy. Items are keyed to the v1.0.13 technical review IDs
 (PMD-001..013) where applicable. The normative specification is
 `SPEC.md`; measured performance is in `benchmarks/RESULTS.md`.
@@ -144,14 +144,30 @@ CPU/RAM/I/O quotas beyond call depth/budget and loop bounds.
 Run untrusted Pmd the way you would run untrusted native code:
 in an OS-level sandbox you control.
 
-## Proposal audit: techniques not yet implemented (1.0.18)
+## Proposal audit: techniques not yet implemented (1.0.19)
 
 A 2026-12-12 proposal review (`PMD-Rul-inspired-improvements.md`,
 techniques reimplemented clean-room where adopted) was audited
-against the source. Shipped in 1.0.16: differential testing
+against the source. Only the listed techniques are adopted, as
+Pmd-native implementations: no Rul code, design, semantics, or
+identity is copied, and Pmd's nature does not change — a 128-bit
+binary `.pd` language for AI agents with capability security,
+proof certificates, MCP tooling, and native AOT. Where a listed
+technique would conflict with that nature, its scope is adjusted
+and documented instead of changing Pmd into something else. Shipped in 1.0.16: differential testing
 engine, static bounds evidence, per-instruction telemetry.
 Shipped in 1.0.17: hardware schedule hints and automatic hardware
-tuning. Shipped in 1.0.18: versioned memory ownership. Honest
+tuning. Shipped in 1.0.18: versioned memory ownership. Shipped
+in 1.0.19: expanded SIMD operator fusion. Honest scope of
+fusion: native x86_64 only — fused chains of up to three binops
+with an optional cmp/select_zero filter ending in reduce_sum or
+a vector result, bare filter-reduce, map-reduce, and standalone
+AVX2 cmp/select/select_zero with SSE2/scalar fallback. AArch64
+NEON emission and the interpreter did not change in 1.0.19;
+packed reduce_sum still reassociates (last bits may differ from
+the sequential interpreter sum for non-exact inputs), and
+fusion=off disables chain fusion with identical results while
+standalone AVX2 is width dispatch. Honest
 scope of ownership: owned `vec<f64>` buffers in main code only
 (`own`/`own_snapshot`/`own_mutate`, generation tokens tracked by
 the verifier, runtime generation check never disabled) — it does
@@ -173,11 +189,10 @@ schedule for that shape and size on that CPU, not a guarantee for
 other programs.
 Already present in part before 1.0.16: SIMD operator fusion for
 the binop/binop/cmp/select_zero/reduce_sum vector chain (AVX2/
-SSE2/NEON; standalone AVX2 cmp/select_zero are not separately
-emitted), static bounds analysis (extended in 1.0.16), arena
-descriptors with generation kinds, copy-on-write arrays/JSON.
-Not implemented, in planned order: expanded SIMD fusion beyond
-the one fused chain, linear-scan
+SSE2/NEON; expanded in 1.0.19 as above), static bounds analysis
+(extended in 1.0.16), arena descriptors with generation kinds,
+copy-on-write arrays/JSON.
+Not implemented, in planned order: linear-scan
 register allocation (native codegen uses a frame-slot model with
 rax caching, not a register allocator), ZoneMap block skipping
 and columnar execution (no columnar kernel exists), and formal

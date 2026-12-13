@@ -56,7 +56,7 @@ cargo build --release
 
 ## 상태
 
-버전 1.0.18(9단계). 전체 사양은 SPEC.md(영어)이며, 이 페이지는 요약입니다.
+버전 1.0.19(9단계). 전체 사양은 SPEC.md(영어)이며, 이 페이지는 요약입니다.
 
 ## 알려진 제한
 
@@ -82,10 +82,14 @@ Windows PE 라이터는 이제 `write_all` 헬퍼의 `[rsp+disp]` 로컬에 SIB 
 
 Repair는 기본적으로 capability를 추가하지 않습니다. `--allow-capability-escalation` 또는 `--allow a,b`로 승인하고(`--deny`가 항상 우선), 모든 capability 결정은 감사 기록에 남습니다. Repair 패치는 타입을 인식하며 반환 전에 다시 어셈블해 검증합니다(i64+str의 `add_i`가 더 이상 `add_f`를 제안하지 않음). 정의되지 않은 변수는 후보가 유일하고 검증된 경우에만 자동 수정됩니다. Verifier는 정적으로 증명 가능한 배열 범위 초과 인덱스(상수 인덱스+알려진 길이, 음수 인덱스, 빈 배열)를 거부합니다. 동적 인덱스는 런타임 검사를 유지합니다. Proof certificate는 범위/TCB를 포함하며 오래된 버전, 수정된 바이트, 변경된 capability, 알 수 없는 필드, 일치하지 않는 프로그램을 거부합니다. SQLite 로더 실패는 시도한 모든 후보, OS 로더 오류, 누락된 `sqlite3_*` 심볼을 표시합니다(`PMD_SQLITE_LIBRARY`로 라이브러리 고정 가능). 시드 기반 차분/퍼즈 테스트가 인터프리터, oracle, 네이티브를 비교합니다. 정직한 한계(구문의 장황함, 대형 프로그램, 증명되지 않은 토큰 절약, 네이티브 HTTP, repair의 의도 이해)는 `docs/LIMITATIONS.md`에 문서화되어 있으며 토큰 절약 수치는 주장하지 않습니다. 바이너리 형식 1.2, 116 opcode, 16 MCP 도구는 변경 없습니다.
 
-## 차등 테스트, 경계 증거, 텔레메트리 (1.0.17)
+## 차등 테스트, 경계 증거, 텔레메트리 (1.0.16)
 
 차등 테스트 엔진(`pmd difftest`, 시드 기반 10,000개 프로그램을 oracle + 네이티브 부분집합과 비교), 증명 인증서의 정적 경계 증거(상수 + 구간 분석), 옵트인 명령어 단위 텔레메트리(`pmd telemetry`); MCP 18개 도구로 확장.
 
 ## 버전 관리 메모리 소유권 (1.0.18)
 
 메인 코드의 소유 `vec<f64>` 버퍼에 대한 버전 관리 메모리 소유권: `own NAME vec_f64 COUNT gen KIND [PARAM]`로 버퍼를 선언하고, `%s = own_snapshot NAME`으로 불변 스냅샷과 세대 토큰을 얻으며, `%n = own_mutate %token %vec`로 현재 토큰을 소비해 새 벡터를 설치하고 다음 세대를 반환합니다. 검증기는 버퍼별 현재 토큰을 추적해 오래된 토큰, 별칭 충돌, 이중 변경, 변경 후 스냅샷, 카운트 루프 내 변경, 조건부 변경 후 추가 변경, 함수 내 소유권을 거부합니다. 이전 스냅샷은 일반 벡터로 계속 읽을 수 있습니다. 런타임 세대 검사는 절대 비활성화되지 않습니다. 새 opcode 없음(116개 유지), 바이너리 형식 1.2 불변(소유 버퍼는 arena descriptor kind=1을 사용하며 구 검증기는 fail-closed로 거부하고, `load_arena` 프레임에 flags 바이트 추가). `pmd ownership <file> [--json]`와 MCP 도구 `ownership`이 증거를 보고하며 MCP는 20개 도구가 됩니다.
+
+## 확장된 SIMD 연산자 융합 (1.0.19)
+
+네이티브 x86_64 융합 벡터 체인은 이제 선택적 cmp/select_zero 필터를 갖춘 최대 세 개의 연결된 f64 binop를 reduce_sum 또는 저장되는 벡터로 끝나는 형태까지, 여기에 bare filter-reduce와 binop 하나짜리 map-reduce까지 지원합니다. 독립적인 vec cmp/select/select_zero는 AVX2를 생성하고, SSE2/스칼라 폴백은 불변이며, width cap은 여전히 SSE2를 강제하고, fusion=off는 체인 융합을 비활성화하며 결과는 동일합니다. 새 opcode는 없고(116), 바이너리 형식 1.2는 불변이며, MCP는 여전히 20개 도구이고 테스트는 246개입니다. AArch64 NEON 생성과 인터프리터는 불변이며, packed reduce_sum은 이전처럼 재결합합니다.

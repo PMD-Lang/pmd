@@ -1,6 +1,6 @@
 # Pmd — full reference for AI agents
 
-> Pmd (`.pd`) 1.0.18: a general-purpose programming language designed
+> Pmd (`.pd`) 1.0.19: a general-purpose programming language designed
 > for AI agents to write software in. Fixed 16-byte (128-bit) binary
 > instruction frames in SSA form, 116 opcodes, typed lanes, declared
 > capabilities, bounded recursion, single-pass static verification,
@@ -889,3 +889,7 @@ cap stdio, fs_read, fs_write
 - There is no garbage collector to tune and no async runtime;
   concurrency is the host's (HTTP connections, Lambda invocations),
   not the language's.
+
+## Expanded SIMD operator fusion (1.0.19)
+
+Native x86_64 fused vector chains now cover up to three chained f64 binops with an optional cmp/select_zero filter, ending in reduce_sum or a stored vector, plus bare filter-reduce and one-binop map-reduce; standalone vec cmp/select/select_zero emit AVX2 (SSE2/scalar fallback unchanged, width cap still forces SSE2, fusion=off disables chain fusion with identical results). No new opcodes (116), binary format 1.2 unchanged, MCP still 20 tools, 246 tests. AArch64 NEON emission and the interpreter are unchanged; packed reduce_sum still reassociates like before. NaN compares false, so filter lanes with NaN are dropped exactly as unfused; dropped lanes contribute +0.0 to a fused reduce. Write chains as consecutive SSA frames with intermediates used only inside the chain to get fusion. See SPEC.md section 22 and benchmarks/RESULTS.md for measured numbers.

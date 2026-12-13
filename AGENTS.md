@@ -1,6 +1,6 @@
 # AGENTS.md — writing Pmd as an AI agent
 
-Pmd 1.0.18 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
+Pmd 1.0.19 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
 language designed for AI agents to write software in. This file is the short
 operating manual for writing correct `.pds` programs. The full
 reference is `llms-full.txt`; the specification is `SPEC.md`; runnable
@@ -189,6 +189,25 @@ CLI subcommands with `--json`, and MCP tools of the same names:
   executing the program. Runnable example:
   `examples/ownership.pds`. Scope is `vec<f64>` main-code buffers
   only, not the whole heap.
+
+## Expanded SIMD operator fusion (1.0.19)
+
+- Native x86_64 AOT fuses vector chains of up to three chained
+  f64 binops with an optional `cmp_*_f`/`select_zero` filter,
+  ending in `reduce_sum` or a stored vector, plus bare
+  filter-reduce (`cmp`/`select_zero`/`reduce_sum`) and one-binop
+  map-reduce. Intermediates must be used only inside the chain;
+  write chains as consecutive SSA frames to get fusion.
+- Standalone vector `cmp_*_f`/`select`/`select_zero` emit AVX2
+  on x86_64; SSE2/scalar fallback is unchanged, a schedule width
+  cap (`width <= 2`) still forces the non-AVX2 path, and
+  `fusion=off` disables chain fusion with identical results.
+- No new opcodes (116), binary format 1.2 unchanged, MCP still
+  20 tools. AArch64 NEON emission and the interpreter are
+  unchanged. Packed `reduce_sum` reassociates as before, so last
+  bits may differ from the interpreter for non-exact inputs;
+  NaN compares false, so filter lanes with NaN are dropped
+  exactly as unfused.
 
 ## Performance (1.0.6)
 

@@ -56,7 +56,7 @@ cargo build --release
 
 ## Trạng thái
 
-Phiên bản 1.0.18 (Giai đoạn 9). Đặc tả đầy đủ ở SPEC.md (tiếng Anh); trang này là bản tóm tắt.
+Phiên bản 1.0.19 (Giai đoạn 9). Đặc tả đầy đủ ở SPEC.md (tiếng Anh); trang này là bản tóm tắt.
 
 ## Giới hạn đã biết
 
@@ -91,3 +91,7 @@ Gợi ý lịch phần cứng (directive `schedule`, `pmd run/build --schedule`,
 ## Quyền sở hữu bộ nhớ theo phiên bản (1.0.18)
 
 Quyền sở hữu bộ nhớ theo phiên bản cho buffer `vec<f64>` thuộc sở hữu trong main code: `own NAME vec_f64 COUNT gen KIND [PARAM]` khai báo buffer, `%s = own_snapshot NAME` lấy snapshot bất biến kèm generation token, và `%n = own_mutate %token %vec` tiêu thụ token hiện hành, cài vector mới và trả generation kế tiếp. Verifier theo dõi live token của mỗi buffer và reject stale token, alias conflict, double mutation, snapshot sau mutation, mutate trong counted loop, mutate điều kiện rồi mutate tiếp, và ownership trong function; snapshot cũ vẫn đọc được như vec thường. Runtime generation check không bao giờ bị bỏ. Không opcode mới (vẫn 116) và binary format 1.2 không đổi (buffer thuộc sở hữu dùng arena descriptor kind=1 mà verifier cũ reject fail-closed, cộng flags byte trên frame `load_arena`). `pmd ownership <file> [--json]` và MCP tool `ownership` báo cáo bằng chứng; MCP tăng lên 20 tool.
+
+## Hợp nhất toán tử SIMD mở rộng (1.0.19)
+
+Chuỗi vector hợp nhất native x86_64 nay bao phủ tối đa ba binop f64 nối chuỗi với bộ lọc cmp/select_zero tùy chọn, kết thúc bằng reduce_sum hoặc vector được lưu, cộng filter-reduce đơn thuần và map-reduce một binop. Vec cmp/select/select_zero độc lập phát AVX2, trong khi fallback SSE2/scalar không đổi, width cap vẫn ép SSE2 và fusion=off tắt hợp nhất chuỗi với kết quả giống hệt. Không opcode mới (116), binary format 1.2 không đổi, MCP vẫn 20 tool và có 246 test. Phát mã AArch64 NEON cùng interpreter không đổi, và packed reduce_sum vẫn reassociate như trước.

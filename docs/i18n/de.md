@@ -56,7 +56,7 @@ cargo build --release
 
 ## Status
 
-Version 1.0.18 (Phase 9). Die vollständige Spezifikation ist SPEC.md (Englisch); diese Seite ist eine Zusammenfassung.
+Version 1.0.19 (Phase 9). Die vollständige Spezifikation ist SPEC.md (Englisch); diese Seite ist eine Zusammenfassung.
 
 ## Bekannte Grenzen
 
@@ -93,3 +93,7 @@ Hardware-Schedule-Hints (`schedule`-Direktive, `pmd run/build --schedule`, `PMD_
 ## Versionierte Memory Ownership (1.0.18)
 
 Versionierte Memory Ownership für eigene `vec<f64>`-Puffer im Main-Code: `own NAME vec_f64 COUNT gen KIND [PARAM]` deklariert einen Puffer, `%s = own_snapshot NAME` nimmt einen unveränderlichen Snapshot plus Generation-Token, und `%n = own_mutate %token %vec` verbraucht das lebende Token, installiert den neuen Vektor und gibt die nächste Generation zurück. Der Verifizierer verfolgt das lebende Token pro Puffer und lehnt veraltete Tokens, Alias-Konflikte, doppelte Mutation, Snapshots nach Mutation, Mutation in gezählten Schleifen, bedingte Mutation mit weiterer Mutation und Ownership in Funktionen ab; ältere Snapshots bleiben als gewöhnliche Vektoren lesbar. Die Laufzeit-Generationsprüfung wird nie deaktiviert. Keine neuen Opcodes (weiter 116), Binärformat 1.2 unverändert (eigene Puffer nutzen Arena-Deskriptor kind=1, den ältere Verifizierer fail-closed ablehnen, plus Flags-Byte im `load_arena`-Frame). `pmd ownership <file> [--json]` und das MCP-Tool `ownership` melden die Evidenz; MCP wächst auf 20 Tools.
+
+## Erweiterte SIMD-Operatorfusion (1.0.19)
+
+Native fusionierte Vektorketten auf x86_64 umfassen jetzt bis zu drei verkettete f64-Binops mit optionalem cmp/select_zero-Filter, endend in reduce_sum oder einem gespeicherten Vektor, plus Filter-Reduce ohne Binop und Map-Reduce mit einem Binop. Eigenständige vec cmp/select/select_zero emittieren AVX2, während der SSE2-/Skalar-Fallback unverändert bleibt, der Width-Cap weiterhin SSE2 erzwingt und fusion=off die Kettenfusion mit identischen Ergebnissen deaktiviert. Keine neuen Opcodes (116), Binärformat 1.2 unverändert, MCP weiterhin 20 Tools und 246 Tests. AArch64-NEON-Emission und Interpreter sind unverändert, und gepacktes reduce_sum reassoziert weiterhin wie bisher.

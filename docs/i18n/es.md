@@ -56,7 +56,7 @@ cargo build --release
 
 ## Estado
 
-Versión 1.0.18 (fase 9). La especificación completa es SPEC.md (inglés); esta página es un resumen.
+Versión 1.0.19 (fase 9). La especificación completa es SPEC.md (inglés); esta página es un resumen.
 
 ## Límites conocidos
 
@@ -82,10 +82,14 @@ El escritor PE de Windows ahora emite el byte SIB para los locales `[rsp+disp]` 
 
 Repair nunca añade una capability por defecto: apruebe con `--allow-capability-escalation` o `--allow a,b` (`--deny` siempre gana); cada decisión de capability queda en el registro de auditoría. Los parches de repair son conscientes de los tipos y se verifican reensamblando antes de devolverlos (`add_i` con i64+str ya no sugiere `add_f`); las variables no definidas solo se corrigen automáticamente con un candidato único y verificado. El verificador ahora rechaza índices de arreglo estáticamente probados fuera de rango (índice constante + longitud conocida, índice negativo, arreglo vacío); los índices dinámicos conservan la comprobación en tiempo de ejecución. Los certificados de prueba incorporan su alcance/TCB y rechazan versiones antiguas, bytes modificados, capabilities cambiadas, campos desconocidos y programas que no coinciden. Los fallos de carga de SQLite nombran cada candidato probado, el error del cargador del sistema y cualquier símbolo `sqlite3_*` ausente (`PMD_SQLITE_LIBRARY` fija una biblioteca). Pruebas diferenciales/fuzz con semilla comparan intérprete, oracle y nativo. Los límites honestos (sintaxis verbosa, programas grandes, ahorro de tokens no probado, HTTP nativo, comprensión de la intención en repair) están en `docs/LIMITATIONS.md`; no se afirma ninguna cifra de ahorro de tokens. Formato binario 1.2, 116 opcodes, 16 herramientas MCP sin cambios.
 
-## Pruebas diferenciales, evidencia de límites, telemetría (1.0.17)
+## Pruebas diferenciales, evidencia de límites, telemetría (1.0.16)
 
 Motor de pruebas diferenciales (`pmd difftest`, 10.000 programas con semilla contra oráculo + subconjunto nativo), evidencia estática de límites en certificados (análisis de constantes e intervalos), telemetría por instrucción opt-in (`pmd telemetry`); MCP crece a 18 herramientas.
 
 ## Propiedad de memoria versionada (1.0.18)
 
 Propiedad de memoria versionada para búferes `vec<f64>` propios en el código principal: `own NAME vec_f64 COUNT gen KIND [PARAM]` declara un búfer, `%s = own_snapshot NAME` toma una instantánea inmutable con token de generación, y `%n = own_mutate %token %vec` consume el token vivo, instala el vector nuevo y devuelve la siguiente generación. El verificador sigue el token vivo de cada búfer y rechaza tokens obsoletos, conflictos de alias, doble mutación, instantáneas tras mutación, mutación en bucles contados, mutación condicional seguida de otra mutación y propiedad dentro de funciones; las instantáneas antiguas siguen legibles como vectores ordinarios. La comprobación de generación en tiempo de ejecución nunca se desactiva. Sin opcodes nuevos (siguen 116) y formato binario 1.2 sin cambios (los búferes propios usan descriptor de arena kind=1, que los verificadores antiguos rechazan fail-closed, más un byte de flags en el frame `load_arena`). `pmd ownership <file> [--json]` y la herramienta MCP `ownership` informan la evidencia; MCP crece a 20 herramientas.
+
+## Fusión de operadores SIMD ampliada (1.0.19)
+
+Las cadenas vectoriales fusionadas nativas x86_64 ahora cubren hasta tres binops f64 encadenados con un filtro cmp/select_zero opcional, terminando en reduce_sum o un vector almacenado, además de filter-reduce simple y map-reduce de un binop. Los vec cmp/select/select_zero independientes emiten AVX2, mientras que el respaldo SSE2/escalar no cambia, el width cap sigue forzando SSE2 y fusion=off desactiva la fusión de cadenas con resultados idénticos. Sin opcodes nuevos (116), formato binario 1.2 sin cambios, MCP sigue con 20 herramientas y hay 246 pruebas. La emisión AArch64 NEON y el intérprete no cambian, y el reduce_sum empaquetado sigue reasociando como antes.

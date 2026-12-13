@@ -56,7 +56,7 @@ cargo build --release
 
 ## Status
 
-Version 1.0.18 (Phase 9). The full specification is SPEC.md (English); this page is a summary.
+Version 1.0.19 (Phase 9). The full specification is SPEC.md (English); this page is a summary.
 
 ## Known limits
 
@@ -91,3 +91,7 @@ Hardware schedule hints (`schedule` directive, `pmd run/build --schedule`, `PMD_
 ## Versioned memory ownership (1.0.18)
 
 Versioned memory ownership for owned `vec<f64>` buffers in main code: `own NAME vec_f64 COUNT gen KIND [PARAM]` declares a buffer, `%s = own_snapshot NAME` takes an immutable snapshot plus generation token, and `%n = own_mutate %token %vec` consumes the live token, installs the new vector, and returns the next generation. The verifier tracks the live token per buffer and rejects stale tokens, alias conflicts, double mutation, snapshots after mutation, mutation in counted loops, conditional mutation followed by further mutation, and ownership inside functions; older snapshots stay readable as ordinary vectors. The runtime generation check is never disabled. No new opcodes (still 116) and binary format 1.2 is unchanged (owned buffers use arena descriptor kind=1, which older verifiers reject fail-closed, plus a flags byte on the `load_arena` frame). `pmd ownership <file> [--json]` and the MCP `ownership` tool report the evidence; MCP grows to 20 tools.
+
+## Expanded SIMD operator fusion (1.0.19)
+
+Native x86_64 fused vector chains now cover up to three chained f64 binops with an optional cmp/select_zero filter, ending in reduce_sum or a stored vector, plus bare filter-reduce and one-binop map-reduce; standalone vec cmp/select/select_zero emit AVX2 (SSE2/scalar fallback unchanged, width cap still forces SSE2, fusion=off disables chain fusion with identical results). No new opcodes (116), binary format 1.2 unchanged, MCP still 20 tools, 246 tests. AArch64 NEON emission and the interpreter are unchanged; packed reduce_sum still reassociates like before.

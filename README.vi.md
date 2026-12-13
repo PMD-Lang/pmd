@@ -21,11 +21,11 @@ binary native độc lập, nhỏ gọn — không cần LLVM, không cần link
 - Website: <https://pmdlang.com>
 - Mã nguồn: <https://github.com/PMD-Lang/pmd>
 - Liên hệ: <thuong@pmdlang.com>
-- Bản phát hành hiện tại: **Pmd 1.0.18**
+- Bản phát hành hiện tại: **Pmd 1.0.19**
 - Giấy phép: **MIT OR Apache-2.0**
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-APACHE)
-[![Version: 1.0.18](https://img.shields.io/badge/Version-1.0.18-informational.svg)](./CHANGELOG.md)
+[![Version: 1.0.19](https://img.shields.io/badge/Version-1.0.19-informational.svg)](./CHANGELOG.md)
 [![Spec: 116 opcodes](https://img.shields.io/badge/Spec-116%20opcodes-success.svg)](./SPEC.md)
 [![Website: pmdlang.com](https://img.shields.io/badge/Website-pmdlang.com-blue.svg)](https://pmdlang.com)
 
@@ -238,6 +238,15 @@ Pmd loại bỏ lớp văn bản đó ở phía máy của lập trình:
   `load_arena`). `pmd ownership <file> [--json]` (MCP `ownership`)
   báo cáo bằng chứng tĩnh; `examples/ownership.pds` chạy được.
   Phạm vi chỉ buffer `vec<f64>` ở main code, không áp toàn heap.
+- **Hợp nhất toán tử SIMD mở rộng (1.0.19)** — chuỗi vector hợp nhất
+  native x86_64 nay bao phủ tối đa ba binop f64 nối chuỗi với bộ lọc
+  cmp/select_zero tùy chọn, kết thúc bằng reduce_sum hoặc vector được
+  lưu, cộng filter-reduce đơn thuần và map-reduce một binop; vec
+  cmp/select/select_zero độc lập phát AVX2 (fallback SSE2/scalar không
+  đổi, width cap vẫn ép SSE2, fusion=off tắt hợp nhất chuỗi với kết quả
+  giống hệt). Không opcode mới (116), binary format 1.2 không đổi, MCP
+  vẫn 20 tool, 246 test. Phát mã AArch64 NEON và interpreter không
+  đổi; packed reduce_sum vẫn reassociate như trước.
 - **Không phụ thuộc ngoài** — toolchain chỉ cần Cargo để build; runtime
   native nhúng được biên dịch từ `runtime/pmd_rt.rs` và đi kèm trong repo.
 
@@ -321,7 +330,7 @@ binary toolchain `pmd` là 3,131,864 B; build sạch toolchain
 
 ## Cài đặt
 
-> **Trạng thái:** Pmd 1.0.18 là bản phát hành ổn định hiện tại. Pmd **chưa
+> **Trạng thái:** Pmd 1.0.19 là bản phát hành ổn định hiện tại. Pmd **chưa
 > có trong kho gói Ubuntu chính thức** — `sudo apt install pmd` hiện chưa
 > dùng được. Các đường hỗ trợ là gói `.deb`, tarball phát hành, script cài
 > đặt, hoặc build từ mã nguồn bằng Cargo. Kho APT riêng và, dài hạn, đưa
@@ -331,12 +340,12 @@ binary toolchain `pmd` là 3,131,864 B; build sạch toolchain
 
 ### Ubuntu / Debian (gói `.deb`)
 
-Tải `pmd_1.0.18_amd64.deb` từ trang phát hành tại
+Tải `pmd_1.0.19_amd64.deb` từ trang phát hành tại
 <https://github.com/PMD-Lang/pmd/releases> (hoặc từ <https://pmdlang.com>),
 rồi cài bằng APT để phụ thuộc được xử lý tự động:
 
 ```bash
-sudo apt install ./pmd_1.0.18_amd64.deb
+sudo apt install ./pmd_1.0.19_amd64.deb
 pmd --version
 ```
 
@@ -346,14 +355,14 @@ việc hoặc VPS.
 ### Tarball Linux
 
 Tarball phát hành có cho `x86_64` và `AArch64`
-(`pmd-1.0.18-linux-x86_64.tar.gz`, `pmd-1.0.18-linux-aarch64.tar.gz`), kèm
+(`pmd-1.0.19-linux-x86_64.tar.gz`, `pmd-1.0.19-linux-aarch64.tar.gz`), kèm
 `SHA256SUMS` để kiểm tra. Archive giải nén thành thư mục con
-`pmd-1.0.18-linux-x86_64/` chứa binary `pmd`, các file giấy phép và script
+`pmd-1.0.19-linux-x86_64/` chứa binary `pmd`, các file giấy phép và script
 cài đặt:
 
 ```bash
-tar -xzf pmd-1.0.18-linux-x86_64.tar.gz
-cd pmd-1.0.18-linux-x86_64
+tar -xzf pmd-1.0.19-linux-x86_64.tar.gz
+cd pmd-1.0.19-linux-x86_64
 ./install.sh            # mặc định cài vào ~/.local
 pmd --version
 ```
@@ -365,8 +374,8 @@ hoặc tải archive phát hành phù hợp từ GitHub Releases:
 
 ```bash
 ./install.sh                          # từ thư mục này / tarball
-PMD_DOWNLOAD=1 ./install.sh           # tải Pmd 1.0.18 từ GitHub
-PMD_VERSION=1.0.18 PMD_DOWNLOAD=1 ./install.sh ~/.local
+PMD_DOWNLOAD=1 ./install.sh           # tải Pmd 1.0.19 từ GitHub
+PMD_VERSION=1.0.19 PMD_DOWNLOAD=1 ./install.sh ~/.local
 ```
 
 Script nằm ở [`install.sh`](./install.sh) trong repo; hãy đọc trước khi
@@ -382,7 +391,7 @@ git clone https://github.com/PMD-Lang/pmd.git
 cd pmd
 cargo build --release
 ./target/release/pmd --version
-# pmd 1.0.18
+# pmd 1.0.19
 ```
 
 Build chính Pmd chỉ cần Cargo — không có crate ngoài nào. Cài binary vào
@@ -696,10 +705,10 @@ Hướng dẫn cloud nằm trên website tại <https://pmdlang.com/cloud/>.
 
 ## Trạng thái dự án và lộ trình
 
-Pmd 1.0.18 là bản phát hành ổn định hiện tại: ngôn ngữ, bộ kiểm chứng,
+Pmd 1.0.19 là bản phát hành ổn định hiện tại: ngôn ngữ, bộ kiểm chứng,
 trình biên dịch native, framework web, runtime Lambda, quản lý gói, máy
 chủ MCP/LSP, trình định dạng và debugger đều hoàn chỉnh và đã kiểm tra —
-241 test (Linux), với CI chạy định dạng, clippy, toàn bộ bộ test và kiểm tra build
+246 test (Linux), với CI chạy định dạng, clippy, toàn bộ bộ test và kiểm tra build
 AArch64 ở mỗi lần push. Gói phát hành (`.deb`, tarball `x86_64` và
 `AArch64`, `SHA256SUMS`) được xuất bản trên GitHub Releases, và website
 chính thức <https://pmdlang.com> đang hoạt động. Các giới hạn đã biết được
@@ -750,6 +759,7 @@ liệu trích dẫn nằm trong [`CITATION.cff`](./CITATION.cff).
 
 | Phiên bản | Điểm nổi bật |
 |---|---|
+| 1.0.19 | Hợp nhất toán tử SIMD mở rộng: chuỗi hợp nhất native x86_64 tối đa ba binop với bộ lọc cmp/select_zero tùy chọn kết thúc bằng reduce_sum hoặc kết quả vector, filter-reduce đơn thuần, map-reduce, cmp/select/select_zero độc lập AVX2; sửa -0.0 ở đuôi hợp nhất; không opcode mới, binary format 1.2 không đổi, MCP 20 tool, 246 test. |
 | 1.0.18 | Quyền sở hữu bộ nhớ theo phiên bản cho buffer `vec<f64>` thuộc sở hữu (`own`/`own_snapshot`/`own_mutate`, generation token kiểm chứng tĩnh, runtime generation check luôn bật; chỉ main code, không opcode mới, binary format 1.2 không đổi, `pmd ownership`); MCP tăng lên 20 tool. |
 | 1.0.17 | Gợi ý lịch phần cứng (directive `schedule`, `--schedule`, `PMD_SCHEDULE`; chỉ là gợi ý, kết quả giống hệt từng bit, binary format 1.2 không đổi) và tự động tinh chỉnh phần cứng (`pmd autotune`, ứng viên được kiểm chứng, cache theo CPU); MCP tăng lên 19 tool. |
 | 1.0.16 | Engine kiểm thử differential (`pmd difftest`, 10.000 chương trình có seed đối chiếu oracle + tập con native), bằng chứng bounds tĩnh trong proof certificate (phân tích hằng số + khoảng), telemetry theo từng instruction dạng opt-in (`pmd telemetry`); MCP tăng lên 18 tool. |

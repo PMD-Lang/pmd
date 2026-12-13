@@ -1,10 +1,10 @@
-# Ubuntu에 Pmd 1.0.18 설치하기
+# Ubuntu에 Pmd 1.0.19 설치하기
 
 [en](INSTALL_UBUNTU.md) · [vi](INSTALL_UBUNTU.vi.md) · [zh](INSTALL_UBUNTU.zh.md) · [ja](INSTALL_UBUNTU.ja.md) · **ko** · [ru](INSTALL_UBUNTU.ru.md) · [de](INSTALL_UBUNTU.de.md) · [fr](INSTALL_UBUNTU.fr.md) · [es](INSTALL_UBUNTU.es.md) · [pt](INSTALL_UBUNTU.pt.md) · [it](INSTALL_UBUNTU.it.md) · [nl](INSTALL_UBUNTU.nl.md)
 
-Pmd 1.0.18은 단일 `pmd` 바이너리로 배포됩니다. 이 가이드에서는 Ubuntu(및 기타 Debian 기반 배포판)에 설치하는 네 가지 방법, 즉 `.deb` 패키지, 릴리스 tarball, 함께 제공되는 `install.sh` 스크립트, Cargo로 소스에서 빌드하는 방법을 설명합니다.
+Pmd 1.0.19은 단일 `pmd` 바이너리로 배포됩니다. 이 가이드에서는 Ubuntu(및 기타 Debian 기반 배포판)에 설치하는 네 가지 방법, 즉 `.deb` 패키지, 릴리스 tarball, 함께 제공되는 `install.sh` 스크립트, Cargo로 소스에서 빌드하는 방법을 설명합니다.
 
-> **참고:** Pmd는 **아직 Ubuntu/Debian 공식 apt 저장소에 없으므로** `apt install pmd`는 동작하지 않습니다. 아래 패키지를 GitHub 릴리스에서 다운로드하세요: <https://github.com/PMD-Lang/pmd/releases/tag/v1.0.18>.
+> **참고:** Pmd는 **아직 Ubuntu/Debian 공식 apt 저장소에 없으므로** `apt install pmd`는 동작하지 않습니다. 아래 패키지를 GitHub 릴리스에서 다운로드하세요: <https://github.com/PMD-Lang/pmd/releases/tag/v1.0.19>.
 
 ## 요구 사항
 
@@ -14,20 +14,20 @@ Pmd 1.0.18은 단일 `pmd` 바이너리로 배포됩니다. 이 가이드에서�
 
 ## 방법 1 — .deb 패키지(x86_64, 권장)
 
-v1.0.18 릴리스에서 `pmd_1.0.18_amd64.deb`를 다운로드한 뒤, 의존성이 자동 해결되도록 apt로 설치합니다:
+v1.0.19 릴리스에서 `pmd_1.0.19_amd64.deb`를 다운로드한 뒤, 의존성이 자동 해결되도록 apt로 설치합니다:
 
 ```bash
-sudo apt install ./pmd_1.0.18_amd64.deb
+sudo apt install ./pmd_1.0.19_amd64.deb
 ```
 
-(동등한 명령: `sudo dpkg -i pmd_1.0.18_amd64.deb`.) 바이너리는 `/usr/bin/pmd`에 설치됩니다. `.deb`는 현재 amd64용만 제공되며, arm64에서는 아래 tarball이나 `install.sh`를 사용하세요.
+(동등한 명령: `sudo dpkg -i pmd_1.0.19_amd64.deb`.) 바이너리는 `/usr/bin/pmd`에 설치됩니다. `.deb`는 현재 amd64용만 제공되며, arm64에서는 아래 tarball이나 `install.sh`를 사용하세요.
 
 ## 방법 2 — 릴리스 tarball(x86_64 또는 AArch64)
 
-아키텍처에 맞는 tarball(`pmd-1.0.18-linux-x86_64.tar.gz` 또는 `pmd-1.0.18-linux-aarch64.tar.gz`)을 다운로드한 뒤 압축을 풀고 바이너리를 설치합니다:
+아키텍처에 맞는 tarball(`pmd-1.0.19-linux-x86_64.tar.gz` 또는 `pmd-1.0.19-linux-aarch64.tar.gz`)을 다운로드한 뒤 압축을 풀고 바이너리를 설치합니다:
 
 ```bash
-tar -xzf pmd-1.0.18-linux-x86_64.tar.gz   # 또는 ...-aarch64.tar.gz
+tar -xzf pmd-1.0.19-linux-x86_64.tar.gz   # 또는 ...-aarch64.tar.gz
 sudo install -m 755 pmd /usr/local/bin/pmd
 ```
 
@@ -42,7 +42,7 @@ install -m 755 pmd ~/.local/bin/pmd
 
 릴리스에는 `install.sh` 스크립트가 포함되어 있습니다. 기본적으로 `$HOME/.local`에 설치되며(바이너리는 `$HOME/.local/bin/pmd`), 접두사를 전달하면 변경할 수 있습니다(예: `./install.sh /usr/local`).
 
-GitHub Releases에서 고정된 릴리스(1.0.18)를 다운로드해 설치:
+GitHub Releases에서 고정된 릴리스(1.0.19)를 다운로드해 설치:
 
 ```bash
 PMD_DOWNLOAD=1 ./install.sh
@@ -51,7 +51,7 @@ PMD_DOWNLOAD=1 ./install.sh
 이미 다운로드한 tarball에서 설치:
 
 ```bash
-PMD_TARBALL=./pmd-1.0.18-linux-x86_64.tar.gz ./install.sh
+PMD_TARBALL=./pmd-1.0.19-linux-x86_64.tar.gz ./install.sh
 ```
 
 `PMD_VERSION`을 설정하면 다른 버전으로 고정할 수 있습니다. 스크립트는 x86_64와 AArch64를 자동 감지하고, 설치 디렉터리가 `PATH`에 없으면 경고합니다.
@@ -71,7 +71,7 @@ sudo install -m 755 target/release/pmd /usr/local/bin/pmd
 
 ```bash
 pmd --version
-# pmd 1.0.18
+# pmd 1.0.19
 ```
 
 선택 사항으로 내장 웹 서버(현재 디렉터리와 `/health`, `/metrics` 제공)를 간단히 테스트할 수 있습니다:

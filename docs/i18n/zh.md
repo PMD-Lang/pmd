@@ -56,7 +56,7 @@ cargo build --release
 
 ## 状态
 
-版本 1.0.18（第 9 阶段）。完整规范见 SPEC.md（英文）；本页为摘要。
+版本 1.0.19（第 9 阶段）。完整规范见 SPEC.md（英文）；本页为摘要。
 
 ## 已知限制
 
@@ -82,10 +82,14 @@ Windows PE 写入器现在为 `write_all` 辅助函数中的 `[rsp+disp]` 局部
 
 Repair 默认绝不添加 capability：用 `--allow-capability-escalation` 或 `--allow a,b` 批准（`--deny` 始终优先），每个 capability 决策都记录在审计轨迹中。Repair 补丁是类型感知的，返回前会重新汇编验证（i64+str 的 `add_i` 不再建议 `add_f`）；未定义变量仅在候选唯一且已验证时自动修复。Verifier 现在拒绝静态证明越界的数组索引（常量索引+已知长度、负索引、空数组）；动态索引保留运行时检查。Proof certificate 内嵌其范围/TCB，并拒绝旧版本、被修改的字节、被更改的 capability、未知字段和不匹配的程序。SQLite 加载失败会列出每个尝试的候选、操作系统加载器错误以及缺失的 `sqlite3_*` 符号（`PMD_SQLITE_LIBRARY` 可固定库）。带种子的差分/模糊测试对比解释器、oracle 与原生代码。诚实的限制（语法冗长、大型程序、未经证明的 token 节省、原生 HTTP、repair 不理解意图）记录在 `docs/LIMITATIONS.md` 中——不宣称任何 token 节省数字。二进制格式 1.2、116 个 opcode、16 个 MCP 工具不变。
 
-## 差分测试、边界证据与遥测 (1.0.17)
+## 差分测试、边界证据与遥测 (1.0.16)
 
 差分测试引擎（`pmd difftest`，10,000 个带种子的程序与 oracle 对照 + 原生子集）、证明证书中的静态边界证据（常量 + 区间分析）、可选的逐指令遥测（`pmd telemetry`）；MCP 增至 18 个工具。
 
 ## 版本化内存所有权 (1.0.18)
 
 主代码中自有 `vec<f64>` 缓冲区的版本化内存所有权：`own NAME vec_f64 COUNT gen KIND [PARAM]` 声明缓冲区，`%s = own_snapshot NAME` 取得不可变快照和代次令牌，`%n = own_mutate %token %vec` 消耗当前令牌、安装新向量并返回下一代。验证器跟踪每个缓冲区的当前令牌，拒绝过期令牌、别名冲突、双重变更、变更后快照、计数循环内变更、条件变更后再变更以及函数内所有权；旧快照仍可作为普通向量读取。运行时代次检查永不禁用。无新操作码（仍为 116），二进制格式 1.2 不变（自有缓冲区使用 arena descriptor kind=1，旧验证器以 fail-closed 方式拒绝，另加 `load_arena` 帧上的 flags 字节）。`pmd ownership <file> [--json]` 和 MCP 工具 `ownership` 报告证据；MCP 增至 20 个工具。
+
+## 扩展 SIMD 算子融合 (1.0.19)
+
+原生 x86_64 融合向量链现在涵盖最多三个串联的 f64 binop，可带可选的 cmp/select_zero 过滤器，以 reduce_sum 或存储的向量结尾，外加裸 filter-reduce 和单 binop map-reduce。独立的 vec cmp/select/select_zero 发出 AVX2，而 SSE2/标量回退不变，width cap 仍强制 SSE2，fusion=off 禁用链融合且结果完全相同。无新操作码（116），二进制格式 1.2 不变，MCP 仍为 20 个工具，共 246 个测试。AArch64 NEON 发射与解释器不变，packed reduce_sum 仍像以前一样重结合。
