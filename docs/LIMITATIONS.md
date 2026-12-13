@@ -1,7 +1,7 @@
-# Pmd — known limitations and honest scope (1.0.24)
+# Pmd — known limitations and honest scope (1.0.25)
 
 This page states what Pmd does **not** do, or has not proven, as of
-1.0.24. It exists so nobody has to infer guarantees from marketing
+1.0.25. It exists so nobody has to infer guarantees from marketing
 copy. Items are keyed to the v1.0.13 technical review IDs
 (PMD-001..013) where applicable. The normative specification is
 `SPEC.md`; measured performance is in `benchmarks/RESULTS.md`.
@@ -50,10 +50,23 @@ effect still has to be measured.
 
 ## System library compatibility (PMD-001/009)
 
-SQLite (`cap db`) and TLS load **system** libraries at run time
-(`libsqlite3`, OpenSSL); nothing is bundled. Compatibility
-therefore depends on the host: library presence, architecture,
-ABI, and transitive dependencies. Since 1.0.15 the loader
+Release binaries link SQLite **statically** (1.0.25: vendored
+public-domain amalgamation 3.55.0, `PMD_STATIC_SQLITE=1` at
+packaging time), so `cap db` works in every Linux flavour
+including musl static builds that cannot dlopen. Builds from
+source without that flag, and any build with
+`PMD_SQLITE_LIBRARY` set, load the **system** `libsqlite3` at
+run time instead. TLS still loads system OpenSSL at run time,
+and FFI is dynamic loading by definition: in musl static
+builds both fail with "Dynamic loading not supported" — use a
+glibc build for FFI/TLS from the interpreter. Static OpenSSL
+and rustls were evaluated and not adopted: OpenSSL static
+linking carries license/patent-notice and update-cadence
+obligations, and rustls would add the first external crate
+dependency; neither is forced. Compatibility of the dynamic
+paths therefore still depends on the host: library presence,
+architecture, ABI, and transitive dependencies. Since 1.0.15
+the loader
 diagnostics name every candidate tried, the OS loader error for
 each (`dlerror`/`GetLastError`), and the first missing
 `sqlite3_*` symbol when a library loads but is not a complete
@@ -207,7 +220,7 @@ CPU/RAM/I/O quotas beyond call depth/budget and loop bounds.
 Run untrusted Pmd the way you would run untrusted native code:
 in an OS-level sandbox you control.
 
-## Compiler techniques: shipped scope and remaining work (1.0.24)
+## Compiler techniques: shipped scope and remaining work (1.0.25)
 
 Shipped in 1.0.16: differential testing engine, static bounds
 evidence, per-instruction telemetry. Shipped in 1.0.17: hardware
@@ -224,6 +237,12 @@ Shipped in 1.0.23: formal soundness verification for the
 application-hardening fixes (native host-effect opcodes
 inside functions, streaming interpreter stdout, ZoneMap
 site detection) and complete example applications.
+Shipped in 1.0.25: repair-loop hardening measured on an
+oracle-judged broken-code corpus (docs/REPAIR.md),
+statically linked SQLite in release binaries, AArch64 glibc
+asset, kv_store/repair_lab apps, version-audit gate. Repair
+still does not fix business logic or dynamic runtime
+errors, and FFI/TLS still need dlopen (glibc build).
 Honest scope of fusion: native x86_64 only — fused chains of up to
 three binops with an optional cmp/select_zero filter ending in
 reduce_sum or a vector result, bare filter-reduce, map-reduce, and

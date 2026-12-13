@@ -1,6 +1,6 @@
 # AGENTS.md — writing Pmd as an AI agent
 
-Pmd 1.0.24 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
+Pmd 1.0.25 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
 language designed for AI agents to write software in. This file is the short
 operating manual for writing correct `.pds` programs. The full
 reference is `llms-full.txt`; the specification is `SPEC.md`; runnable
@@ -275,6 +275,24 @@ fixed-name config file for parameters, FFI
 `write(2, ...)` + `exit(code)` for stderr/exit codes, and
 `file_read_str "/dev/stdin"` (Linux only, UTF-8, 16 MiB
 cap) for stdin. See `examples/apps/cli_tools/`.
+
+## Repair hardening and static SQLite (1.0.25)
+
+- `pmd repair` / MCP `repair` auto-apply only unambiguous
+  verified fixes: unique close name typos (value, function,
+  label, global, arena), opcode typos with a clear
+  edit-distance margin, lane fixes where exactly one total
+  candidate makes the whole program verify, and
+  policy-approved capability additions (deny always wins).
+  Ambiguous or partial-conversion fixes are suggestions.
+  Repair never changes verifying logic; judge suggestions
+  against an oracle. Measured corpus:
+  `examples/apps/repair_lab/`; rules and limits:
+  `docs/REPAIR.md`.
+- Release binaries link SQLite statically (vendored
+  public-domain amalgamation), so `cap db` works in musl
+  builds; FFI/TLS still need dlopen (glibc build). Source
+  builds opt in with `PMD_STATIC_SQLITE=1`.
 
 ## Formal soundness verification (1.0.23)
 

@@ -156,7 +156,11 @@ fn repair_fixes_capability_name_typo() {
 }
 
 #[test]
-fn repair_suggests_lane_fix_without_applying() {
+fn repair_applies_lane_fix_when_downstream_disambiguates() {
+    // 1.0.25: print_i downstream means only the swap makes the
+    // whole program verify, so it is applied; the conversion
+    // stays a listed alternative. (Ambiguous lane fixes are
+    // still suggest-only; see tests/review125.rs.)
     let broken = "\
 cap stdio
 %x = const_i64 40
@@ -165,15 +169,14 @@ cap stdio
 %p = print_i %sum
 ";
     let report = repair_source(broken, 8);
-    assert!(!report.ok);
-    assert_eq!(report.applied_patches(), 0);
+    assert!(report.ok, "{}", report.to_human());
+    assert_eq!(report.applied_patches(), 1);
     let kinds: Vec<&str> = report.steps[0].patches.iter().map(|p| p.kind).collect();
     assert_eq!(kinds, vec!["swap_lane_opcode", "insert_conversion"]);
     let swap = &report.steps[0].patches[0];
+    assert!(swap.applied);
     assert_eq!(swap.after.as_deref(), Some("%sum = add_i %x %y"));
-    // The agent applies the suggested patch itself and re-runs repair.
-    let fixed = broken.replace("add_f", "add_i");
-    assert!(repair_source(&fixed, 8).ok);
+    assert!(report.repaired_source.contains("add_i"));
 }
 
 #[test]
@@ -734,11 +737,12 @@ fn cli_repair_audit_diff_budget() {
     assert_eq!(code, 0);
     assert_eq!(stdout.trim(), "42");
 
-    // Unrepairable (lane) exits 1 and does not write.
+    // Ambiguous lane fix (result unused: swap and conversion
+    // both verify) exits 1 and does not write.
     let lane = dir.join("lane.pds");
     std::fs::write(
         &lane,
-        "cap stdio\n%x = const_i64 1\n%y = const_i64 2\n%s = add_f %x %y\n%p = print_i %s\n",
+        "cap stdio\n%x = const_i64 1\n%y = const_i64 2\n%s = add_f %x %y\n%p = print_i %x\n",
     )
     .unwrap();
     let lane = lane.to_str().unwrap().to_string();

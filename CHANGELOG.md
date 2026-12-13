@@ -922,6 +922,20 @@ Binary format 1.2, 116 opcodes, and 16 MCP tools are unchanged.
 
 ## [Unreleased]
 
+## [1.0.25] - 2026-12-13
+
+- **Repair-loop hardening, statically linked SQLite, and two
+  more example applications**: Repair-loop hardening measured on a 48-program broken-code corpus (oracle-judged, 54/54 with MCP parity): lane fixes apply when downstream lanes disambiguate, opcode typos apply with a clear edit-distance margin, function/label/global/arena name typos repair like value typos, bounds diagnostics classify as PMD_BOUNDS; SQLite linked statically (vendored public-domain amalgamation 3.55.0) so cap db works in musl builds, AArch64 glibc asset added; kv_store and repair_lab example apps; version-consistency audit gate; no new opcodes (116), binary format 1.2 unchanged, MCP still 22 tools, 285 tests.
+  Measured: repair corpus 54/54 (48 broken programs + 6 MCP
+  parity, oracle-judged; 38/48 before the new rules); musl
+  static binary runs `examples/sqlite.pds` and the kv_store
+  acceptance suite, FFI still fails there with the documented
+  dlopen limitation; binary size grows about 1.4 MB from the
+  amalgamation; focused regression gate vs 1.0.24 with no
+  workload regressed beyond shared-host noise (a `#[cold]`
+  diagnostic classifier restored JSON interpreter parity);
+  difftest 10,000/10,000 + 200 native; tests 279 → 285.
+
 ## [1.0.6] - 2026-12-12
 
 Performance release targeting the three rows that trailed the

@@ -1826,3 +1826,15 @@ codes from FFI `write(2, ...)`/`exit(code)`, stdin from
 `file_read_str "/dev/stdin"` on Linux only (UTF-8, 16 MiB
 cap); JSON input is capped at about 16 MiB. See
 `docs/LIMITATIONS.md`.
+
+## 28. Repair hardening and static SQLite (1.0.25)
+
+No opcode is added (116) and binary format 1.2 is unchanged.
+Repair-loop hardening measured on a 48-program broken-code corpus (oracle-judged, 54/54 with MCP parity); SQLite linked statically (vendored public-domain amalgamation 3.55.0) so cap db works in musl builds; AArch64 glibc asset; kv_store and repair_lab example apps; version-consistency audit gate; 285 tests, MCP 22 tools, 116 opcodes. Repair auto-apply rules and measured limits are in
+`docs/REPAIR.md`; the corpus is `examples/apps/repair_lab/`.
+Release binaries link the vendored SQLite amalgamation
+(`vendor/sqlite3/`, public domain) when built with
+`PMD_STATIC_SQLITE=1`; `PMD_SQLITE_LIBRARY` still forces the
+system library. FFI and TLS remain dynamic-loading features
+and fail in musl static builds with "Dynamic loading not
+supported".

@@ -17,7 +17,7 @@
 | Contact email | thuong@pmdlang.com |
 | Website | https://pmdlang.com |
 | Source code | https://github.com/PMD-Lang/pmd |
-| Current version | 1.0.24 |
+| Current version | 1.0.25 |
 | Legal entity / founding date | [to fill in before submitting] |
 | Country | Vietnam |
 | AWS account | [to fill in — Activate Founders requires an AWS account on a Paid Tier plan] |
@@ -50,7 +50,7 @@ Pmd already targets AWS workloads directly:
   least-privilege Lambda functions.
 - **Graviton / AArch64** — the AOT compiler emits native AArch64 Linux
   executables and the 1.0.24 release ships an aarch64 tarball
-  (`pmd-1.0.24-linux-aarch64.tar.gz`), so Pmd programs and the toolchain itself
+  (`pmd-1.0.25-linux-aarch64.tar.gz`), so Pmd programs and the toolchain itself
   run natively on Graviton-based EC2 and Lambda (arm64) without emulation.
 - **Web server** — Pmd Web is a built-in HTTP/1.1 server (`pmd serve`) with
   handlers written in Pmd, static-file serving, and built-in `/health` and
@@ -101,5 +101,5 @@ public.
 
 - Website: https://pmdlang.com
 - GitHub: https://github.com/PMD-Lang/pmd
-- Releases (v1.0.24): https://github.com/PMD-Lang/pmd/releases/tag/v1.0.24
+- Releases (v1.0.25): https://github.com/PMD-Lang/pmd/releases/tag/v1.0.25
 - Contact: Pham Van Thuong <thuong@pmdlang.com>

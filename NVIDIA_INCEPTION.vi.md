@@ -95,5 +95,5 @@ và kiểm chứng workload agent đã kiểm chứng trên phần cứng NVIDIA
 
 - Website: https://pmdlang.com
 - GitHub: https://github.com/PMD-Lang/pmd
-- Bản phát hành (v1.0.24): https://github.com/PMD-Lang/pmd/releases/tag/v1.0.24
+- Bản phát hành (v1.0.25): https://github.com/PMD-Lang/pmd/releases/tag/v1.0.25
 - Liên hệ: Pham Van Thuong <thuong@pmdlang.com>

@@ -17,7 +17,7 @@
 | Contact email | thuong@pmdlang.com |
 | Website | https://pmdlang.com |
 | Source code | https://github.com/PMD-Lang/pmd |
-| Current version | 1.0.24 |
+| Current version | 1.0.25 |
 | Legal entity / founding date | [to fill in before submitting] |
 | Country | Vietnam |
 | Stage | Early-stage, founder-led open-source project (MIT) |
@@ -93,5 +93,5 @@ verified agent workloads on NVIDIA hardware.
 
 - Website: https://pmdlang.com
 - GitHub: https://github.com/PMD-Lang/pmd
-- Releases (v1.0.24): https://github.com/PMD-Lang/pmd/releases/tag/v1.0.24
+- Releases (v1.0.25): https://github.com/PMD-Lang/pmd/releases/tag/v1.0.25
 - Contact: Pham Van Thuong <thuong@pmdlang.com>

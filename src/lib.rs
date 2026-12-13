@@ -1381,6 +1381,8 @@ fn closest_opcode(name: &str) -> Option<&'static str> {
 /// `PMD_UNKNOWN_NAME`, `PMD_ARG_COUNT`, `PMD_PARAM_INDEX`,
 /// `PMD_RETURN`, `PMD_JUMP`, `PMD_LOOP`, `PMD_BOUNDS`, `PMD_LIMIT`,
 /// `PMD_DUPLICATE`, `PMD_SYNTAX`, `PMD_RUNTIME`, `PMD_ERROR`.
+#[cold]
+#[inline(never)]
 pub fn diagnose_error(message: &str) -> Diagnostic {
     let frame = parse_prefixed_usize(message, "frame ");
     let line = parse_prefixed_usize(message, "line ").or_else(|| {
@@ -1389,7 +1391,12 @@ pub fn diagnose_error(message: &str) -> Diagnostic {
             digits.parse().ok()
         })
     });
-    let has = |needle: &str| message.contains(needle);
+    // Classify on the message head only: the embedded "; hint:"
+    // suffix mentions other constructs (e.g. the bounds hint
+    // mentions jump_if_false) and must not drive classification
+    // (1.0.25: statically-proven bounds errors were PMD_JUMP).
+    let head = message.split("; hint:").next().unwrap_or(message);
+    let has = |needle: &str| head.contains(needle);
     let (code, hint): (&'static str, Option<String>) = if has("capability policy") {
         (
             "PMD_POLICY",
@@ -1543,6 +1550,27 @@ pub fn diagnose_error(message: &str) -> Diagnostic {
                     .into(),
             ),
         )
+    } else if has("call depth") || has("call budget") || has("call_depth") || has("call_budget") {
+        (
+            "PMD_LIMIT",
+            Some(
+                "recursion is bounded by `limit call_depth N` (1..=256, \
+                 default 64) and `limit call_budget N` (1..=1000000, \
+                 default 10000); raise the limit at top level or reduce \
+                 the recursion"
+                    .into(),
+            ),
+        )
+    } else if has("out of bounds") || has("out of allowed range") || has("exceeds") {
+        (
+            "PMD_BOUNDS",
+            Some(
+                "indices and sizes are bounds-checked; guard with a \
+                 comparison + jump_if_false (or json_len / array_len / \
+                 str_len) before indexing"
+                    .into(),
+            ),
+        )
     } else if has("jump") {
         (
             "PMD_JUMP",
@@ -1568,27 +1596,6 @@ pub fn diagnose_error(message: &str) -> Diagnostic {
         (
             "PMD_DUPLICATE",
             Some("rename one of the two declarations; names must be unique".into()),
-        )
-    } else if has("call depth") || has("call budget") || has("call_depth") || has("call_budget") {
-        (
-            "PMD_LIMIT",
-            Some(
-                "recursion is bounded by `limit call_depth N` (1..=256, \
-                 default 64) and `limit call_budget N` (1..=1000000, \
-                 default 10000); raise the limit at top level or reduce \
-                 the recursion"
-                    .into(),
-            ),
-        )
-    } else if has("out of bounds") || has("out of allowed range") || has("exceeds") {
-        (
-            "PMD_BOUNDS",
-            Some(
-                "indices and sizes are bounds-checked; guard with a \
-                 comparison + jump_if_false (or json_len / array_len / \
-                 str_len) before indexing"
-                    .into(),
-            ),
         )
     } else if has("expected") || has("must come before") || has("inside a function") {
         (
@@ -5267,7 +5274,7 @@ struct Executor<'a, const TELEMETRY: bool> {
     /// Cache of prunable pattern sites by frame (pattern shape is
     /// static; only the threshold/data vary per execution).
     zonemap_sites: HashMap<usize, Option<zonemap::SiteEvidence>>,
-    /// Optional streaming sink for printed lines (1.0.24): when
+    /// Optional streaming sink for printed lines (1.0.25): when
     /// set, each line is handed to the sink as it is printed, so
     /// output already emitted survives a later runtime error or
     /// an FFI call that ends the process, and stays ordered
@@ -5594,7 +5601,7 @@ impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
             };
             // Bitmap indexed by pc - start: the per-frame check in
             // the array-set / json arms is an array read, not a
-            // hash lookup (1.0.24).
+            // hash lookup (1.0.25).
             let arc = if set.is_empty() {
                 None
             } else {
@@ -7204,8 +7211,81 @@ mod sqlite {
         library: String,
     }
 
+    /// Statically linked SQLite (1.0.25, `PMD_STATIC_SQLITE=1`
+    /// release builds): the vendored public-domain amalgamation
+    /// is linked into the binary, so `cap db` works where dlopen
+    /// cannot (musl static). An explicit `PMD_SQLITE_LIBRARY`
+    /// still forces the dynamic loader path below.
+    #[cfg(pmd_static_sqlite)]
+    fn load_static() -> Loaded {
+        extern "C" {
+            fn sqlite3_open(filename: *const c_char, db: *mut *mut c_void) -> i32;
+            fn sqlite3_exec(
+                db: *mut c_void,
+                sql: *const c_char,
+                callback: *mut c_void,
+                arg: *mut c_void,
+                errmsg: *mut *mut c_char,
+            ) -> i32;
+            fn sqlite3_prepare_v2(
+                db: *mut c_void,
+                sql: *const c_char,
+                nbyte: i32,
+                stmt: *mut *mut c_void,
+                tail: *mut *const c_char,
+            ) -> i32;
+            fn sqlite3_step(stmt: *mut c_void) -> i32;
+            fn sqlite3_column_count(stmt: *mut c_void) -> i32;
+            fn sqlite3_column_name(stmt: *mut c_void, i: i32) -> *const c_char;
+            fn sqlite3_column_type(stmt: *mut c_void, i: i32) -> i32;
+            fn sqlite3_column_int64(stmt: *mut c_void, i: i32) -> i64;
+            fn sqlite3_column_double(stmt: *mut c_void, i: i32) -> f64;
+            fn sqlite3_column_text(stmt: *mut c_void, i: i32) -> *const u8;
+            fn sqlite3_column_blob(stmt: *mut c_void, i: i32) -> *const c_void;
+            fn sqlite3_column_bytes(stmt: *mut c_void, i: i32) -> i32;
+            fn sqlite3_finalize(stmt: *mut c_void) -> i32;
+            fn sqlite3_close(db: *mut c_void) -> i32;
+            fn sqlite3_errmsg(db: *mut c_void) -> *const c_char;
+            fn sqlite3_free(p: *mut c_void);
+            fn sqlite3_changes(db: *mut c_void) -> i32;
+            fn sqlite3_busy_timeout(db: *mut c_void, ms: i32) -> i32;
+        }
+        Loaded {
+            api: Api {
+                open: sqlite3_open,
+                exec: sqlite3_exec,
+                prepare: sqlite3_prepare_v2,
+                step: sqlite3_step,
+                column_count: sqlite3_column_count,
+                column_name: sqlite3_column_name,
+                column_type: sqlite3_column_type,
+                column_int64: sqlite3_column_int64,
+                column_double: sqlite3_column_double,
+                column_text: sqlite3_column_text,
+                column_blob: sqlite3_column_blob,
+                column_bytes: sqlite3_column_bytes,
+                finalize: sqlite3_finalize,
+                close: sqlite3_close,
+                errmsg: sqlite3_errmsg,
+                free: sqlite3_free,
+                changes: sqlite3_changes,
+                busy_timeout: sqlite3_busy_timeout,
+            },
+            library: "statically linked SQLite 3.55.0 (vendored amalgamation)".to_string(),
+        }
+    }
+
     #[allow(clippy::missing_transmute_annotations)]
     fn load() -> Result<Loaded, String> {
+        #[cfg(pmd_static_sqlite)]
+        {
+            let explicit = std::env::var("PMD_SQLITE_LIBRARY")
+                .map(|v| !v.trim().is_empty())
+                .unwrap_or(false);
+            if !explicit {
+                return Ok(load_static());
+            }
+        }
         let explicit = std::env::var("PMD_SQLITE_LIBRARY")
             .map(|v| !v.trim().is_empty())
             .unwrap_or(false);
@@ -7584,7 +7664,7 @@ pub fn run(prog: &Program) -> Result<RunOutput, String> {
 }
 
 /// Like `run`, but each printed line is handed to `sink` as it is
-/// printed (1.0.24), before execution continues. The CLI uses this
+/// printed (1.0.25), before execution continues. The CLI uses this
 /// to write+flush stdout per line, so output survives a later
 /// runtime error or an FFI call that ends the process (`exit`)
 /// and stays ordered against direct FFI `write` calls — the same

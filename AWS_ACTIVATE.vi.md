@@ -50,7 +50,7 @@ Pmd đã hướng trực tiếp tới các workload trên AWS:
   tĩnh rất hợp với các hàm Lambda ngắn hạn, quyền tối thiểu.
 - **Graviton / AArch64** — trình biên dịch AOT sinh file thực thi Linux
   AArch64 native và bản phát hành 1.0.24 có tarball aarch64
-  (`pmd-1.0.24-linux-aarch64.tar.gz`), nên chương trình Pmd và chính toolchain
+  (`pmd-1.0.25-linux-aarch64.tar.gz`), nên chương trình Pmd và chính toolchain
   chạy native trên EC2 Graviton và Lambda (arm64) mà không cần giả lập.
 - **Web server** — Pmd Web là HTTP/1.1 server tích hợp (`pmd serve`) với
   handler viết bằng Pmd, phục vụ file tĩnh, cùng endpoint `/health` và
@@ -101,5 +101,5 @@ khai.
 
 - Website: https://pmdlang.com
 - GitHub: https://github.com/PMD-Lang/pmd
-- Bản phát hành (v1.0.24): https://github.com/PMD-Lang/pmd/releases/tag/v1.0.24
+- Bản phát hành (v1.0.25): https://github.com/PMD-Lang/pmd/releases/tag/v1.0.25
 - Liên hệ: Pham Van Thuong <thuong@pmdlang.com>

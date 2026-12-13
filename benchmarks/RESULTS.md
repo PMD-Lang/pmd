@@ -775,3 +775,22 @@ build:
 No workload regressed beyond shared-host noise.
 Verification: difftest seed 20261213, 10,000/10,000 + 200
 native, 731 ms; 279 tests.
+
+## 1.0.25 Repair hardening and static SQLite (2026-12-13)
+
+Repair-loop hardening measured on a 48-program broken-code corpus (oracle-judged, 54/54 with MCP parity); SQLite linked statically (vendored public-domain amalgamation 3.55.0) so cap db works in musl builds; AArch64 glibc asset; kv_store and repair_lab example apps; version-consistency audit gate; 285 tests, MCP 22 tools, 116 opcodes. Repair corpus: 54/54 (48 broken programs + 6 MCP
+parity, oracle-judged; 38/48 before the new auto-apply rules).
+Focused regression gate vs the 1.0.24 glibc release binary
+(same machine, interleaved best/median of 15, outputs asserted
+identical): fib interp 200.5 (204.4) -> 200.9 (203.8) ms,
+strings 37.0 (38.2) -> 36.8 (38.1), JSON 203.7 (206.3) ->
+204.3 (206.1), vector 80.4 (83.1) -> 79.4 (82.7), arrays
+create 47.2 (48.4) -> 46.9 (48.2), arrays scan 10.1 (10.7) ->
+10.3 (10.8), startup 1.6 (1.8) -> 1.7 (1.9); native equal or
+faster on every workload. An early build regressed JSON
+interpreter about 8% by code-layout shift; marking the
+diagnostic classifier `#[cold]` restored parity. Musl static
+binary grows about 1.4 MB from the SQLite amalgamation and
+runs `examples/sqlite.pds` plus the kv_store acceptance suite;
+FFI still fails there with the documented dlopen limitation.
+Difftest 10,000/10,000 + 200 native; 285 tests.

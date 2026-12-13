@@ -1,6 +1,6 @@
 # Pmd Roadmap
 
-This roadmap describes where Pmd Language is today (version 1.0.24,
+This roadmap describes where Pmd Language is today (version 1.0.25,
 released 2026-12-13) and what is planned next. It follows section 18 of
 [`SPEC.md`](SPEC.md), which remains the normative description of the
 format, opcodes, and verifier rules. Items below are intentions, not
@@ -8,7 +8,7 @@ release commitments; ordering may change as the design settles.
 
 ## Where Pmd is now
 
-Pmd 1.0.24 is a working language and toolchain core:
+Pmd 1.0.25 is a working language and toolchain core:
 
 - **Format and language.** The `.pd` binary format (version 1.2) with
   fixed 16-byte instruction frames, a symbolic `.pds` assembler form, and
@@ -30,7 +30,9 @@ Pmd 1.0.24 is a working language and toolchain core:
   built-in TLS via system OpenSSL
   (`--tls-cert`/`--tls-key`) or a reverse proxy, and an RFC 6455
   WebSocket echo endpoint at `/ws`. SQLite stdlib opcodes
-  (`cap db`) use the system `libsqlite3`. An AWS Lambda custom runtime is
+  (`cap db`) use statically linked SQLite in release binaries
+  (vendored public-domain amalgamation; system `libsqlite3` in
+  source builds without `PMD_STATIC_SQLITE=1`). An AWS Lambda custom runtime is
   scaffolded by `pmd new --lambda`.
 - **Tooling.** One `pmd` binary provides the interpreter, AOT compiler,
   package manager (path, registry, and git dependencies with a checksum
@@ -44,8 +46,8 @@ Pmd 1.0.24 is a working language and toolchain core:
   certificates with static bounds evidence and formal
   core-fragment evidence, and deterministic replay. Building
   Pmd itself needs only Cargo; there are no external crate dependencies.
-- **Releases.** Musl tarballs for x86_64 and AArch64, a glibc dynamic
-  x86_64 tarball, an amd64 `.deb`,
+- **Releases.** Musl tarballs for x86_64 and AArch64, glibc dynamic
+  tarballs for x86_64 and AArch64, an amd64 `.deb`,
   and `SHA256SUMS`, built by `scripts/package-release.sh`; `install.sh`
   installs from a tarball or from GitHub Releases
   (<https://github.com/PMD-Lang/pmd>). Documentation is available in
@@ -139,7 +141,10 @@ replacement for a mature toolchain.
   fixes and complete example applications shipped in 1.0.24
   (native host-effect opcodes inside functions, streaming
   interpreter stdout, ZoneMap site detection;
-  `examples/apps/`). Widening the formal fragment
+  `examples/apps/`), and repair-loop hardening with statically
+  linked SQLite shipped in 1.0.25 (oracle-judged repair corpus,
+  lane/opcode/name auto-apply rules, `cap db` in musl builds,
+  AArch64 glibc asset, version-audit gate). Widening the formal fragment
   beyond the core, or a proof-assistant development of the
   induction, would be new work gated by the same difftest and
   benchmark discipline; neither exists today.

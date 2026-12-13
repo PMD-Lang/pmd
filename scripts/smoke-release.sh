@@ -1,14 +1,16 @@
 #!/bin/sh
-# Smoke-test packaged release binaries (1.0.24).
+# Smoke-test packaged release binaries (1.0.25).
 #
 # Usage: scripts/smoke-release.sh [dist-dir]
 #
 # For each tarball in dist/ matching the host architecture, extract
 # it and run the packaged binary against examples/sqlite.pds and
 # examples/ffi.pds:
-#   - glibc dynamic build: both must pass (dlopen works);
-#   - musl static build: both must fail with the documented
-#     "Dynamic loading not supported" limitation, not crash.
+#   - sqlite.pds must pass in every flavour (SQLite is linked
+#     statically since 1.0.25);
+#   - ffi.pds must pass in the glibc build (dlopen works) and
+#     fail in the musl build with the documented "Dynamic
+#     loading not supported" limitation, not crash.
 # Also checks `pmd --version` and the .deb control Depends line.
 set -eu
 cd "$(dirname "$0")/.."
@@ -33,14 +35,14 @@ check() {
     esac
     for ex in sqlite ffi; do
         if out=$("$bin" run "examples/$ex.pds" 2>&1); then
-            if [ "$flavour" = glibc ]; then
+            if [ "$flavour" = glibc ] || [ "$ex" = sqlite ]; then
                 echo "ok   $label $ex.pds passes"
             else
                 echo "FAIL $label $ex.pds passed but musl build cannot dlopen"
                 fail=1
             fi
         else
-            if [ "$flavour" = musl ]; then
+            if [ "$flavour" = musl ] && [ "$ex" = ffi ]; then
                 case "$out" in
                     *"Dynamic loading not supported"*)
                         echo "ok   $label $ex.pds fails with documented dlopen limitation" ;;
@@ -71,8 +73,8 @@ deb="$DIST/pmd_${VERSION}_amd64.deb"
 if [ "$ARCH" = x86_64 ] && [ -f "$deb" ] && command -v dpkg-deb >/dev/null 2>&1; then
     depends=$(dpkg-deb -f "$deb" Depends)
     case "$depends" in
-        *libc6*libsqlite3-0*) echo "ok   .deb Depends: $depends" ;;
-        *) echo "FAIL .deb Depends '$depends' lacks libc6/libsqlite3-0"; fail=1 ;;
+        *libc6*) echo "ok   .deb Depends: $depends" ;;
+        *) echo "FAIL .deb Depends '$depends' lacks libc6"; fail=1 ;;
     esac
     mkdir -p "$TMP/deb"
     dpkg-deb -x "$deb" "$TMP/deb"

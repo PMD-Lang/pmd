@@ -6,17 +6,25 @@
 #   pmd-<version>-linux-aarch64-glibc.tar.gz  glibc dynamic, only
 #       when an aarch64 glibc cross toolchain is available
 #   pmd_<version>_amd64.deb                   glibc binary,
-#       Depends: libc6 (>= 2.34), libsqlite3-0
+#       Depends: libc6 (>= 2.34)
 #   SHA256SUMS
 #
 # Why two libc flavours (1.0.21): the musl static-pie binary has no
 # dynamic loader, so interpreter features that dlopen system
-# libraries — SQLite (libsqlite3), FFI, and TLS (system OpenSSL) —
-# fail with "Dynamic loading not supported" in that build. The
-# glibc dynamic build dlopens normally and is the one to use for
-# SQLite/FFI/TLS from the interpreter; the musl build remains for
-# environments without a suitable glibc and for native AOT output
-# (compiled programs do not depend on the toolchain's libc).
+# libraries — FFI and TLS (system OpenSSL) — fail with "Dynamic
+# loading not supported" in that build. The glibc dynamic build
+# dlopens normally and is the one to use for FFI/TLS from the
+# interpreter; the musl build remains for environments without a
+# suitable glibc and for native AOT output (compiled programs do
+# not depend on the toolchain's libc).
+#
+# SQLite (1.0.25): every release binary links the vendored
+# public-domain amalgamation statically (PMD_STATIC_SQLITE=1), so
+# `cap db` works in all flavours including musl. Cross C compiler
+# selection: $PMD_SQLITE_CC_<TARGET> wins; then a target gcc
+# (musl-gcc / aarch64-linux-musl-gcc / aarch64-linux-gnu-gcc /
+# aarch64-none-linux-gnu-gcc); then clang with
+# $PMD_MUSL_X86_SYSROOT / $PMD_MUSL_AARCH64_SYSROOT.
 set -eu
 cd "$(dirname "$0")/.."
 VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
@@ -40,9 +48,33 @@ stage() {
     echo "built $DIST/$name.tar.gz"
 }
 
+# sqlite_cc <env-name> <gcc-names...> -- sets SQLITE_CC/SQLITE_CFLAGS
+sqlite_cc() {
+    env_name=$1; shift
+    eval "override=\${$env_name:-}"
+    if [ -n "$override" ]; then
+        SQLITE_CC=$override; SQLITE_CFLAGS=${PMD_SQLITE_CFLAGS:-}; return 0
+    fi
+    for gcc in "$@"; do
+        if command -v "$gcc" >/dev/null 2>&1; then
+            SQLITE_CC=$gcc; SQLITE_CFLAGS=""; return 0
+        fi
+    done
+    return 1
+}
+
 # --- linux x86_64, musl static ---
 if rustup target list --installed 2>/dev/null | grep -qx 'x86_64-unknown-linux-musl'; then
-    cargo build --release --target x86_64-unknown-linux-musl
+    if sqlite_cc PMD_SQLITE_CC_X86_MUSL musl-gcc x86_64-linux-musl-gcc; then :;
+    elif [ -n "${PMD_MUSL_X86_SYSROOT:-}" ] && command -v clang >/dev/null 2>&1; then
+        SQLITE_CC=clang
+        SQLITE_CFLAGS="--target=x86_64-linux-musl --sysroot=$PMD_MUSL_X86_SYSROOT"
+    else
+        echo "ERROR: no musl C compiler for static SQLite (install musl-tools" >&2
+        echo "or set PMD_SQLITE_CC_X86_MUSL / PMD_MUSL_X86_SYSROOT)" >&2; exit 1
+    fi
+    PMD_STATIC_SQLITE=1 PMD_SQLITE_CC="$SQLITE_CC" PMD_SQLITE_CFLAGS="$SQLITE_CFLAGS" \
+        cargo build --release --target x86_64-unknown-linux-musl
     X86_MUSL_BIN=target/x86_64-unknown-linux-musl/release/pmd
     stage "pmd-$VERSION-linux-x86_64" "$X86_MUSL_BIN"
 else
@@ -50,13 +82,22 @@ else
 fi
 
 # --- linux x86_64, glibc dynamic ---
-cargo build --release --target x86_64-unknown-linux-gnu
+PMD_STATIC_SQLITE=1 cargo build --release --target x86_64-unknown-linux-gnu
 X86_GLIBC_BIN=target/x86_64-unknown-linux-gnu/release/pmd
 stage "pmd-$VERSION-linux-x86_64-glibc" "$X86_GLIBC_BIN"
 
 # --- linux aarch64, musl static ---
 if rustup target list --installed 2>/dev/null | grep -qx 'aarch64-unknown-linux-musl'; then
-    # rust-lld is self-contained for musl targets; no cross gcc needed.
+    # rust-lld is self-contained for musl targets; the amalgamation
+    # still needs a musl-target C compiler.
+    if sqlite_cc PMD_SQLITE_CC_AARCH64_MUSL aarch64-linux-musl-gcc; then :;
+    elif [ -n "${PMD_MUSL_AARCH64_SYSROOT:-}" ] && command -v clang >/dev/null 2>&1; then
+        SQLITE_CC=clang
+        SQLITE_CFLAGS="--target=aarch64-linux-musl --sysroot=$PMD_MUSL_AARCH64_SYSROOT"
+    else
+        echo "ERROR: no aarch64 musl C compiler for static SQLite" >&2; exit 1
+    fi
+    PMD_STATIC_SQLITE=1 PMD_SQLITE_CC="$SQLITE_CC" PMD_SQLITE_CFLAGS="$SQLITE_CFLAGS" \
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
         cargo build --release --target aarch64-unknown-linux-musl
     stage "pmd-$VERSION-linux-aarch64" \
@@ -68,17 +109,22 @@ else
 fi
 
 # --- linux aarch64, glibc dynamic (needs a cross sysroot) ---
-if command -v aarch64-linux-gnu-gcc >/dev/null 2>&1 && \
+AARCH64_GLIBC_GCC=""
+for gcc in aarch64-linux-gnu-gcc aarch64-none-linux-gnu-gcc; do
+    if command -v "$gcc" >/dev/null 2>&1; then AARCH64_GLIBC_GCC=$gcc; break; fi
+done
+if [ -n "$AARCH64_GLIBC_GCC" ] && \
    rustup target list --installed 2>/dev/null | grep -qx 'aarch64-unknown-linux-gnu'; then
-    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+    PMD_STATIC_SQLITE=1 PMD_SQLITE_CC="$AARCH64_GLIBC_GCC" \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="$AARCH64_GLIBC_GCC" \
         cargo build --release --target aarch64-unknown-linux-gnu
     stage "pmd-$VERSION-linux-aarch64-glibc" \
         target/aarch64-unknown-linux-gnu/release/pmd
 else
-    echo "note: no aarch64 glibc cross toolchain (aarch64-linux-gnu-gcc" >&2
-    echo "+ aarch64-unknown-linux-gnu target); skipping aarch64-glibc" >&2
-    echo "tarball. The aarch64 musl build has the dlopen limitation" >&2
-    echo "documented in INSTALL_UBUNTU.md." >&2
+    echo "note: no aarch64 glibc cross toolchain; skipping aarch64-glibc" >&2
+    echo "tarball (CI builds it natively on the ARM64 runner). The" >&2
+    echo "aarch64 musl build still has the FFI/TLS dlopen limitation" >&2
+    echo "documented in INSTALL_UBUNTU.md; SQLite is static since 1.0.25." >&2
 fi
 
 # --- .deb amd64 (glibc binary: dlopen works) ---
@@ -97,7 +143,7 @@ Version: $VERSION
 Section: devel
 Priority: optional
 Architecture: amd64
-Depends: libc6 (>= 2.34), libsqlite3-0
+Depends: libc6 (>= 2.34)
 Maintainer: Pham Van Thuong <thuong@pmdlang.com>
 Homepage: https://pmdlang.com
 Description: Pmd fixed-frame binary language for AI agents
@@ -105,7 +151,8 @@ Description: Pmd fixed-frame binary language for AI agents
  (x86_64/AArch64), Pmd Web HTTP server, package manager,
  MCP/LSP servers and a frame debugger. No external crates.
  This package ships the glibc dynamic build, so interpreter
- SQLite, FFI, and TLS can dlopen system libraries.
+ FFI and TLS can dlopen system libraries. SQLite is linked
+ statically (vendored public-domain amalgamation).
 CONTROL
     chmod 755 "$DEBROOT" "$DEBROOT/DEBIAN" "$DEBROOT/usr" "$DEBROOT/usr/bin" \
         "$DEBROOT/usr/share" "$DEBROOT/usr/share/doc" "$DEBROOT/usr/share/doc/pmd" \

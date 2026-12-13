@@ -407,6 +407,8 @@ impl AuditTrailEntry {
 pub struct Patch {
     /// `add_capability`, `fix_capability_name`, `fix_opcode`,
     /// `swap_lane_opcode`, `insert_conversion`, `fix_value_name`,
+    /// `fix_function_name`, `fix_label_name`, `fix_global_name`,
+    /// `fix_arena_name`,
     /// `clamp_limit`, or `manual`.
     pub kind: &'static str,
     pub description: String,
@@ -1007,24 +1009,39 @@ fn patches_for(
                         }
                     }
                 }
-                if verified_candidates.len() == 1 {
-                    let (mut patch, patched) = verified_candidates.pop().unwrap();
-                    let dist = candidates
-                        .iter()
-                        .find(|(c, _)| patch.description.contains(&format!("`{c}`")))
-                        .map(|(_, d)| *d)
-                        .unwrap_or(usize::MAX);
-                    if dist <= 2 {
+                if !verified_candidates.is_empty() {
+                    // Auto-apply only a clear winner (1.0.25): the
+                    // closest verified candidate at edit distance
+                    // <= 2 whose distance beats every other verified
+                    // candidate by at least 2 (`addd_i` -> `add_i`
+                    // at 1 vs `div_i` at 3 is a typo, not a guess;
+                    // `add` -> add_f/add_i tied at 2 stays a
+                    // suggestion). Candidates are in distance order.
+                    let dist_of = |patch: &Patch| {
+                        candidates
+                            .iter()
+                            .find(|(c, _)| patch.description.contains(&format!("`{c}`")))
+                            .map(|(_, d)| *d)
+                            .unwrap_or(usize::MAX)
+                    };
+                    let best_dist = dist_of(&verified_candidates[0].0);
+                    let clear = best_dist <= 2
+                        && verified_candidates[1..]
+                            .iter()
+                            .all(|(p, _)| dist_of(p) >= best_dist + 2);
+                    if clear {
+                        let (mut patch, patched) = verified_candidates.remove(0);
                         patch.applied = true;
+                        patch.description.push_str(
+                            "; applied: unique closest verified candidate \
+                             (edit-distance margin >= 2 over alternatives)",
+                        );
                         patches.push(patch);
+                        patches.extend(verified_candidates.into_iter().map(|(p, _)| p));
                         return (patches, Some(patched));
                     }
-                    patches.push(patch);
-                    return (patches, None);
-                }
-                if !verified_candidates.is_empty() {
-                    // Several type-compatible candidates: suggest
-                    // them, never guess (e.g. `add` -> add_f/add_i).
+                    // Several type-compatible candidates without a
+                    // clear winner: suggest them, never guess.
                     patches.extend(verified_candidates.into_iter().map(|(p, _)| p));
                     return (patches, None);
                 }
@@ -1104,6 +1121,12 @@ fn patches_for(
             })
             .unwrap_or_default();
         let first_got = got.first().map(|s| s.as_str()).unwrap_or("");
+        // (patch, patched source, total) — total means the fix
+        // cannot introduce a new runtime failure: a lane-sibling
+        // swap, or conversions that never fail (i64->f64/str,
+        // f64->str, str->bytes). Partial conversions (str->i64,
+        // f64->i64, bytes->str) are suggested, never auto-applied.
+        let mut lane_candidates: Vec<(Patch, String, bool)> = Vec::new();
         if let Some(sibling) = lane_sibling(op_name, first_got) {
             // The sibling's lane: the other side of the pair, or
             // the operand lane for print_*.
@@ -1120,20 +1143,24 @@ fn patches_for(
                         if let Some(new) = replace_token_on_line(&old, op_name, sibling) {
                             let patched = with_replaced_line(source, line, &new);
                             if patch_verified(&patched, diag) {
-                                patches.push(Patch {
-                                    kind: "swap_lane_opcode",
-                                    description: format!(
-                                        "`{op_name}` needs {want} operands but got {}; \
+                                lane_candidates.push((
+                                    Patch {
+                                        kind: "swap_lane_opcode",
+                                        description: format!(
+                                            "`{op_name}` needs {want} operands but got {}; \
                                          the {} sibling is `{sibling}` (verified)",
-                                        got.join(" and "),
-                                        got.join("/")
-                                    ),
-                                    line: Some(line),
-                                    before: Some(old),
-                                    after: Some(new),
-                                    applied: false,
-                                    verified: true,
-                                });
+                                            got.join(" and "),
+                                            got.join("/")
+                                        ),
+                                        line: Some(line),
+                                        before: Some(old),
+                                        after: Some(new),
+                                        applied: false,
+                                        verified: true,
+                                    },
+                                    patched,
+                                    true,
+                                ));
                             }
                         }
                     }
@@ -1149,6 +1176,7 @@ fn patches_for(
                         let mut inserts: Vec<String> = Vec::new();
                         let mut new_operands = operands.clone();
                         let mut convertible = true;
+                        let mut total = true;
                         let mut converted: Vec<String> = Vec::new();
                         for (i, got_lane) in got.iter().enumerate() {
                             if got_lane == want {
@@ -1156,6 +1184,12 @@ fn patches_for(
                             }
                             match conversion_op(got_lane, want) {
                                 Some(conv) => {
+                                    if !matches!(
+                                        conv,
+                                        "i64_to_f64" | "i64_to_str" | "f64_to_str" | "str_to_bytes"
+                                    ) {
+                                        total = false;
+                                    }
                                     let base = format!("{}_as_{}", operands[i], want);
                                     let mut fresh = base.clone();
                                     let mut suffix = 2;
@@ -1189,25 +1223,57 @@ fn patches_for(
                             );
                             let patched = with_inserted_lines(source, line, &inserts, &replacement);
                             if patch_verified(&patched, diag) {
-                                patches.push(Patch {
-                                    kind: "insert_conversion",
-                                    description: format!(
-                                        "convert {} explicitly before this line \
+                                lane_candidates.push((
+                                    Patch {
+                                        kind: "insert_conversion",
+                                        description: format!(
+                                            "convert {} explicitly before this line \
                                          (Pmd has no implicit conversion; verified)",
-                                        converted.join(", ")
-                                    ),
-                                    line: Some(line),
-                                    before: Some(old),
-                                    after: Some(format!("{}\n{replacement}", inserts.join("\n"))),
-                                    applied: false,
-                                    verified: true,
-                                });
+                                            converted.join(", ")
+                                        ),
+                                        line: Some(line),
+                                        before: Some(old),
+                                        after: Some(format!(
+                                            "{}\n{replacement}",
+                                            inserts.join("\n")
+                                        )),
+                                        applied: false,
+                                        verified: true,
+                                    },
+                                    patched,
+                                    total,
+                                ));
                             }
                         }
                     }
                 }
             }
         }
+        // Auto-apply (1.0.25) only when exactly one candidate
+        // makes the whole program verify and that candidate is
+        // total: downstream lanes then disambiguate intent
+        // (`add_f` on i64s feeding print_i -> swap; feeding
+        // print_f -> conversion). When both verify, or neither
+        // fully verifies, or the only full fix is a partial
+        // conversion, suggest and let the agent choose.
+        let full: Vec<usize> = lane_candidates
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, patched, _))| assemble(patched).is_ok())
+            .map(|(i, _)| i)
+            .collect();
+        if full.len() == 1 && lane_candidates[full[0]].2 {
+            let (mut patch, patched, _) = lane_candidates.remove(full[0]);
+            patch.applied = true;
+            patch.description.push_str(
+                "; applied: the only candidate that makes the whole \
+                 program verify",
+            );
+            patches.push(patch);
+            patches.extend(lane_candidates.into_iter().map(|(p, _, _)| p));
+            return (patches, Some(patched));
+        }
+        patches.extend(lane_candidates.into_iter().map(|(p, _, _)| p));
         if patches.is_empty() {
             patches.push(Patch {
                 kind: "manual",
@@ -1321,6 +1387,139 @@ fn patches_for(
             });
             return (patches, None);
         }
+    }
+
+    // Unknown function/label/global/arena name (1.0.25): same
+    // rule as unknown values — auto-fix only a unique close
+    // declared name at edit distance <= 2 whose patched source
+    // verifies past this error; ties are suggested, never chosen,
+    // and no declaration is invented.
+    for (what, kind) in [
+        ("function", "fix_function_name"),
+        ("label", "fix_label_name"),
+        ("global", "fix_global_name"),
+        ("arena", "fix_arena_name"),
+    ] {
+        let Some(rest) = message.split(&format!("unknown {what} ")).nth(1) else {
+            continue;
+        };
+        let name = rest.split([' ', ';', ':']).next().unwrap_or("");
+        if name.is_empty() {
+            continue;
+        }
+        // Declared names of this kind, from source declarations.
+        let mut declared: Vec<String> = Vec::new();
+        for line in source.lines() {
+            let code = line.split('#').next().unwrap_or("").trim();
+            let decl = match what {
+                "function" => code
+                    .strip_prefix("fn ")
+                    .and_then(|r| r.split('(').next())
+                    .map(|n| n.trim().to_string()),
+                "label" => code
+                    .strip_prefix("label ")
+                    .and_then(|r| r.split(':').next())
+                    .map(|n| n.trim().to_string()),
+                "global" => code
+                    .strip_prefix("global ")
+                    .and_then(|r| r.split_whitespace().next())
+                    .map(|n| n.to_string()),
+                _ => code
+                    .strip_prefix("arena ")
+                    .and_then(|r| r.split_whitespace().next())
+                    .map(|n| n.to_string()),
+            };
+            if let Some(decl) = decl {
+                if !decl.is_empty() && !declared.contains(&decl) {
+                    declared.push(decl);
+                }
+            }
+        }
+        // Use site: first line using the unknown name as a token
+        // that is not its own (nonexistent) declaration.
+        let use_line = source.lines().position(|line| {
+            let code = line.split('#').next().unwrap_or("");
+            code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .any(|t| t == name)
+                && !code.trim_start().starts_with(&format!("fn {name}"))
+                && !code.trim_start().starts_with(&format!("label {name}"))
+        });
+        let candidates: Vec<&str> = declared.iter().map(|d| d.as_str()).collect();
+        if let (Some((candidate, dist, unique)), Some(idx)) = (closest(name, &candidates), use_line)
+        {
+            let line = idx + 1;
+            if dist <= 3 {
+                if let Some(old) = source_line(source, line) {
+                    if unique {
+                        if let Some(new) = replace_token_on_line(&old, name, candidate) {
+                            let patched = with_replaced_line(source, line, &new);
+                            let verified = patch_verified(&patched, diag);
+                            let apply = dist <= 2 && verified;
+                            patches.push(Patch {
+                                kind,
+                                description: format!(
+                                    "unknown {what} `{name}`; the only close declared \
+                                     {what} is `{candidate}` (edit distance {dist}){}",
+                                    if apply {
+                                        "; applied after verification"
+                                    } else {
+                                        ""
+                                    }
+                                ),
+                                line: Some(line),
+                                before: Some(old),
+                                after: Some(new),
+                                applied: apply,
+                                verified,
+                            });
+                            if apply {
+                                return (patches, Some(patched));
+                            }
+                            return (patches, None);
+                        }
+                    } else {
+                        let tied: Vec<&str> = candidates
+                            .iter()
+                            .copied()
+                            .filter(|c| edit_distance(name, c) == dist)
+                            .take(4)
+                            .collect();
+                        for candidate in tied {
+                            if let Some(new) = replace_token_on_line(&old, name, candidate) {
+                                let patched = with_replaced_line(source, line, &new);
+                                patches.push(Patch {
+                                    kind,
+                                    description: format!(
+                                        "unknown {what} `{name}`; `{candidate}` is one of \
+                                         several equally close declared {what}s — \
+                                         ambiguous, so repair does not choose"
+                                    ),
+                                    line: Some(line),
+                                    before: Some(old.clone()),
+                                    after: Some(new),
+                                    applied: false,
+                                    verified: patch_verified(&patched, diag),
+                                });
+                            }
+                        }
+                        return (patches, None);
+                    }
+                }
+            }
+        }
+        patches.push(Patch {
+            kind: "manual",
+            description: format!(
+                "unknown {what} `{name}`; no close declared {what} in this \
+                 program (repair does not invent declarations)"
+            ),
+            line: use_line.map(|i| i + 1),
+            before: use_line.and_then(|i| source_line(source, i + 1)),
+            after: None,
+            applied: false,
+            verified: false,
+        });
+        return (patches, None);
     }
 
     // Out-of-range limit: suggest clamping to the allowed maximum.

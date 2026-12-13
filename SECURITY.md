@@ -9,13 +9,8 @@ want to hear about it privately first.
 
 | Version | Supported |
 | --- | --- |
-| 1.0.20 | Expanded SIMD operator fusion (native x86_64 fused chains, standalone AVX2 cmp/select). |
-| 1.0.18 | Versioned memory ownership (owned `vec<f64>` buffers, generation tokens). |
-| 1.0.17 | Hardware schedule hints, automatic hardware tuning (verified candidates). |
-| 1.0.16 | Differential testing engine, bounds evidence in certificates, telemetry. |
-| 1.0.15 | Yes |
-| 1.0.14 | Yes |
-| Older than 1.0.14 | No |
+| 1.0.25 | Yes |
+| Older than 1.0.25 | No |
 
 Security fixes are released as new versions of the `pmd` binary. Please
 upgrade to the latest release from

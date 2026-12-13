@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent acceptance test for rest_tasks (Pmd 1.0.24).
+"""Independent acceptance test for rest_tasks (Pmd 1.0.25).
 
 Starts `pmd serve` on a free loopback port with the database in a
 temporary working directory, then exercises the HTTP API from Python.
@@ -57,7 +57,7 @@ def find_pmd(tmp):
     if on_path:
         return on_path
     tarball = os.path.join(APP_DIR, "..", "..", "dist",
-                           "pmd-1.0.24-linux-x86_64-glibc.tar.gz")
+                           "pmd-1.0.25-linux-x86_64-glibc.tar.gz")
     if os.path.isfile(tarball):
         with tarfile.open(tarball) as tf:
             tf.extractall(tmp)

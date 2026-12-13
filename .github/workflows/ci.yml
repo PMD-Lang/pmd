@@ -21,6 +21,10 @@ jobs:
           components: rustfmt
       - name: Format check
         run: cargo fmt --all -- --check
+      # 1.0.25: no stale current-version claims outside labelled
+      # history (canonical version from Cargo.toml).
+      - name: Version consistency audit
+        run: python3 scripts/audit-versions.py
 
   test:
     strategy:
@@ -55,15 +59,28 @@ jobs:
           }
       - name: Release build
         run: cargo build --release
-      # 1.0.21 packaging smoke: the glibc dynamic binary must run
-      # the SQLite/FFI examples (dlopen), the musl static binary
-      # must fail with the documented limitation. Linux x86_64
-      # leg only; other legs have their own system libraries.
+      # Packaging smoke: the glibc dynamic binary must run the
+      # SQLite/FFI examples (dlopen). Linux x86_64 leg only; other
+      # legs have their own system libraries.
       - name: Packaging smoke (glibc dlopen passes)
         if: matrix.os == 'ubuntu-24.04'
         run: |
           ./target/release/pmd run examples/sqlite.pds
           ./target/release/pmd run examples/ffi.pds
+      # 1.0.25: native AArch64 glibc build with statically linked
+      # SQLite on the ARM64 runner — this is the build that ships
+      # as the linux-aarch64-glibc release asset; smoke it here
+      # (SQLite static + FFI dlopen) on real ARM64 hardware.
+      - name: AArch64 glibc static-SQLite build + smoke
+        if: matrix.os == 'ubuntu-24.04-arm'
+        env:
+          PMD_STATIC_SQLITE: "1"
+        run: |
+          cargo build --release
+          ./target/release/pmd --version
+          ./target/release/pmd run examples/sqlite.pds
+          ./target/release/pmd run examples/ffi.pds
+          python3 examples/apps/kv_store/acceptance_test.py
 
   cross-check:
     runs-on: ubuntu-24.04
@@ -72,17 +89,27 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-musl, x86_64-unknown-linux-musl
-      - name: AArch64 toolchain build check
-        run: cargo build --release --target aarch64-unknown-linux-musl
+      - name: Install musl C compiler (static SQLite amalgamation)
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: AArch64 musl static-SQLite build check
+        run: |
+          PMD_STATIC_SQLITE=1 PMD_SQLITE_CC=clang \
+          PMD_SQLITE_CFLAGS="--target=aarch64-linux-musl" \
+          cargo build --release --target aarch64-unknown-linux-musl
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
-      - name: Packaging smoke (musl dlopen limitation)
+      # 1.0.25 packaging smoke: musl static binary runs SQLite
+      # (statically linked amalgamation) but FFI still needs
+      # dlopen and must fail with the documented limitation.
+      - name: Packaging smoke (musl static SQLite, FFI dlopen limit)
         run: |
+          PMD_STATIC_SQLITE=1 PMD_SQLITE_CC=musl-gcc \
           cargo build --release --target x86_64-unknown-linux-musl
           bin=target/x86_64-unknown-linux-musl/release/pmd
           "$bin" --version
-          if "$bin" run examples/sqlite.pds 2>musl-sqlite.log; then
-            echo "musl build unexpectedly ran SQLite (dlopen should fail)"
+          "$bin" run examples/sqlite.pds
+          if "$bin" run examples/ffi.pds 2>musl-ffi.log; then
+            echo "musl build unexpectedly ran FFI (dlopen should fail)"
             exit 1
           fi
-          grep -q "Dynamic loading not supported" musl-sqlite.log
+          grep -q "Dynamic loading not supported" musl-ffi.log
