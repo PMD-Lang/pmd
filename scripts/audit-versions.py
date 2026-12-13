@@ -69,6 +69,8 @@ CURRENT_PATTERNS = [
     r'ver-pill[^>]*>v{tok}|release-pill[^>]*>v{tok}',
     r'Pmd {tok} \(2026[^)]*\) is',
     r'agent tools in the current CLI \({tok}\)',
+    r'Pmd {tok} (uses|ships|is available)',
+    r'content="Pmd {tok}(?![\d.])',
 ]
 
 
