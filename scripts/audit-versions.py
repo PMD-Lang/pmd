@@ -70,6 +70,7 @@ CURRENT_PATTERNS = [
     r'Pmd {tok} \(2026[^)]*\) is',
     r'agent tools in the current CLI \({tok}\)',
     r'Pmd {tok} (uses|ships|is available)',
+    r'\(\.pd\) {tok} MCP server|{tok} MCP server',
     r'content="Pmd {tok}(?![\d.])',
 ]
 
