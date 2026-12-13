@@ -532,10 +532,22 @@ fn run_native(
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
             .map_err(|e| e.to_string())?;
     }
-    let out = Command::new(&path)
-        .current_dir(dir)
-        .output()
-        .map_err(|e| e.to_string())?;
+    // Retry on ETXTBSY: executing a just-written file can race
+    // with the write still being visible to the kernel on some
+    // hosts (observed as a flaky native-tier failure on ARM CI).
+    let out = {
+        let mut attempt = 0;
+        loop {
+            match Command::new(&path).current_dir(dir).output() {
+                Ok(out) => break out,
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 49 => {
+                    attempt += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    };
     let lines: Vec<String> = String::from_utf8_lossy(&out.stdout)
         .lines()
         .map(|l| l.to_string())

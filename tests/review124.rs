@@ -22,6 +22,7 @@
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 use std::path::PathBuf;
+#[cfg(target_os = "linux")]
 use std::process::Command;
 
 use pmd::{assemble, compile_aot, run, run_streaming, zonemap_report, AotTarget, Program};
