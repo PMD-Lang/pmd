@@ -45,7 +45,14 @@ jobs:
       - name: Clippy (all targets, warnings are errors)
         run: cargo clippy --all-targets -- -D warnings
       - name: Test (includes native ${{ matrix.aot }} AOT execution)
-        run: cargo test
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test 2>&1 | tee test-output.log || {
+            echo "::error::cargo test failed on ${{ matrix.os }}; last lines:"
+            tail -n 60 test-output.log | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          }
       - name: Release build
         run: cargo build --release
 
