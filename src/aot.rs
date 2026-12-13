@@ -3773,6 +3773,24 @@ mod x86 {
             self.and_imm(RSP, -16);
             let frame_size = self.seg(seg).frame_size();
             self.sub_imm(RSP, frame_size + 8);
+            // Stack probing (1.0.26): Windows grows the stack
+            // through a guard page, so a segment frame larger
+            // than a page must touch each page on the way down
+            // or the first deep access faults instead of
+            // committing. Touching descending page offsets is
+            // a no-op cost on Linux (already-committed stack)
+            // and keeps deep recursion with many locals inside
+            // the reserved stack on Windows too.
+            if frame_size > 8192 {
+                let mut off = frame_size & !4095;
+                while off >= 0 {
+                    // or byte ptr [rsp + off], 0
+                    self.code.emit(&[0x80, 0x8c, 0x24]);
+                    self.code.emit(&off.to_le_bytes());
+                    self.code.emit(&[0]);
+                    off -= 4096;
+                }
+            }
             self.mov_rr(RBX, RSP);
             // Argument/capture list pointers are stored only when
             // a Param/Capture frame can read them back.

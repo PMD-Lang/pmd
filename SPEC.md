@@ -410,8 +410,10 @@ before returning; Windows PE reserves the computed size
 in the image header. A reservation over 64 GiB is a
 deterministic compile error (reduce locals or the
 declared `limit call_depth`); an allocation failure at
-startup is a deterministic runtime error. Per-call code
-is unchanged; startup pays one extra `mmap`.
+startup is a deterministic runtime error. Large segment frames probe each stack page on entry,
+which Windows guard-page stack growth requires. Per-call
+code is otherwise unchanged; startup pays one extra
+`mmap`.
 
 ### Full coverage (116 of 116 opcodes, both Linux targets)
 

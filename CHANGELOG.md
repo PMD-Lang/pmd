@@ -44,7 +44,9 @@ to 293 tests.
   If the reservation would exceed 64 GiB or cannot be
   allocated, the failure is a deterministic compile/runtime
   error, never a crash. Results are unchanged; the only
-  cost is one extra `mmap` at native startup.
+  cost is one extra `mmap` at native startup; large
+  segment frames also probe each stack page on entry,
+  which Windows guard-page stack growth requires.
 - **Packaging.** Release assets are rebuilt from the tagged
   tree and the version audit now inspects the packaged
   assets themselves: asset names and the packaged binary
