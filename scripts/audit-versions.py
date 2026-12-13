@@ -49,7 +49,7 @@ CURRENT_PATTERNS = [
     r'class="notice"[^<]{0,200}{tok}',                    # status box
     r'softwareVersion[^"]*"{tok}"|"version"\s*:\s*"{tok}"',
     r'releases/(tag|download)/v{tok}',
-    r'pmd[-_]{tok}[-_]',
+    r'releases/download/v{tok}/pmd[-_]{tok}[-_]',
     r'class="badge[^"]*">[^<]{0,40}{tok}|Version[-:] ?{tok}',
     r'Pmd {tok}[^<]{0,40}</h2><ul class="whats-new"',
     r'(?i)current (release|version|CLI)[^<]{0,40}{tok}',
