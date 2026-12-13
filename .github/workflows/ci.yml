@@ -80,16 +80,21 @@ jobs:
           {
             cargo build --release
             ./target/release/pmd --version
+            echo "marker: sqlite"
             ./target/release/pmd run examples/sqlite.pds
+            echo "marker: ffi"
             ./target/release/pmd run examples/ffi.pds
+            echo "marker: apt"
             # Native AOT output loads the system libsqlite3 at run
             # time (only the interpreter links it statically), and
             # the ARM runner image does not preinstall it.
             sudo apt-get update && sudo apt-get install -y libsqlite3-0
+            echo "marker: kv_store"
             python3 examples/apps/kv_store/acceptance_test.py
+            echo "marker: done"
           } 2>&1 | tee arm-smoke.log || {
             echo "::error::AArch64 glibc smoke failed; last lines:"
-            tail -n 60 arm-smoke.log | while IFS= read -r line; do echo "::error::$line"; done
+            tail -n 8 arm-smoke.log | while IFS= read -r line; do echo "::error::$line"; done
             exit 1
           }
 
