@@ -1,10 +1,10 @@
-# Installare Pmd 1.0.17 su Ubuntu
+# Installare Pmd 1.0.18 su Ubuntu
 
 [en](INSTALL_UBUNTU.md) · [vi](INSTALL_UBUNTU.vi.md) · [zh](INSTALL_UBUNTU.zh.md) · [ja](INSTALL_UBUNTU.ja.md) · [ko](INSTALL_UBUNTU.ko.md) · [ru](INSTALL_UBUNTU.ru.md) · [de](INSTALL_UBUNTU.de.md) · [fr](INSTALL_UBUNTU.fr.md) · [es](INSTALL_UBUNTU.es.md) · [pt](INSTALL_UBUNTU.pt.md) · **it** · [nl](INSTALL_UBUNTU.nl.md)
 
-Pmd 1.0.17 è distribuito come un unico binario `pmd`. Questa guida illustra quattro modi per installarlo su Ubuntu (e altre distribuzioni basate su Debian): il pacchetto `.deb`, un tarball della release, lo script `install.sh` incluso e la compilazione dai sorgenti con Cargo.
+Pmd 1.0.18 è distribuito come un unico binario `pmd`. Questa guida illustra quattro modi per installarlo su Ubuntu (e altre distribuzioni basate su Debian): il pacchetto `.deb`, un tarball della release, lo script `install.sh` incluso e la compilazione dai sorgenti con Cargo.
 
-> **Nota:** Pmd **non è ancora nei repository apt ufficiali di Ubuntu/Debian**, quindi `apt install pmd` non funzionerà. Scarica i pacchetti qui sotto dalla release su GitHub: <https://github.com/PMD-Lang/pmd/releases/tag/v1.0.17>.
+> **Nota:** Pmd **non è ancora nei repository apt ufficiali di Ubuntu/Debian**, quindi `apt install pmd` non funzionerà. Scarica i pacchetti qui sotto dalla release su GitHub: <https://github.com/PMD-Lang/pmd/releases/tag/v1.0.18>.
 
 ## Requisiti
 
@@ -14,20 +14,20 @@ Pmd 1.0.17 è distribuito come un unico binario `pmd`. Questa guida illustra qua
 
 ## Opzione 1 — Pacchetto .deb (x86_64, consigliato)
 
-Scarica `pmd_1.0.17_amd64.deb` dalla release v1.0.17 e installalo con apt, così le dipendenze vengono risolte automaticamente:
+Scarica `pmd_1.0.18_amd64.deb` dalla release v1.0.18 e installalo con apt, così le dipendenze vengono risolte automaticamente:
 
 ```bash
-sudo apt install ./pmd_1.0.17_amd64.deb
+sudo apt install ./pmd_1.0.18_amd64.deb
 ```
 
-(Equivalente: `sudo dpkg -i pmd_1.0.17_amd64.deb`.) Il binario viene installato come `/usr/bin/pmd`. Il `.deb` è attualmente pubblicato solo per amd64; su arm64 usa il tarball o `install.sh` qui sotto.
+(Equivalente: `sudo dpkg -i pmd_1.0.18_amd64.deb`.) Il binario viene installato come `/usr/bin/pmd`. Il `.deb` è attualmente pubblicato solo per amd64; su arm64 usa il tarball o `install.sh` qui sotto.
 
 ## Opzione 2 — Tarball della release (x86_64 o AArch64)
 
-Scarica il tarball per la tua architettura — `pmd-1.0.17-linux-x86_64.tar.gz` o `pmd-1.0.17-linux-aarch64.tar.gz` —, estrailo e installa il binario:
+Scarica il tarball per la tua architettura — `pmd-1.0.18-linux-x86_64.tar.gz` o `pmd-1.0.18-linux-aarch64.tar.gz` —, estrailo e installa il binario:
 
 ```bash
-tar -xzf pmd-1.0.17-linux-x86_64.tar.gz   # oppure ...-aarch64.tar.gz
+tar -xzf pmd-1.0.18-linux-x86_64.tar.gz   # oppure ...-aarch64.tar.gz
 sudo install -m 755 pmd /usr/local/bin/pmd
 ```
 
@@ -42,7 +42,7 @@ install -m 755 pmd ~/.local/bin/pmd
 
 La release include uno script `install.sh`. Per impostazione predefinita installa in `$HOME/.local` (binario in `$HOME/.local/bin/pmd`); passa un prefisso per cambiarlo, ad es. `./install.sh /usr/local`.
 
-Scarica e installa la release fissata (1.0.17) da GitHub Releases:
+Scarica e installa la release fissata (1.0.18) da GitHub Releases:
 
 ```bash
 PMD_DOWNLOAD=1 ./install.sh
@@ -51,7 +51,7 @@ PMD_DOWNLOAD=1 ./install.sh
 Oppure installa da un tarball già scaricato:
 
 ```bash
-PMD_TARBALL=./pmd-1.0.17-linux-x86_64.tar.gz ./install.sh
+PMD_TARBALL=./pmd-1.0.18-linux-x86_64.tar.gz ./install.sh
 ```
 
 Imposta `PMD_VERSION` per fissare un'altra versione. Lo script rileva automaticamente x86_64 e AArch64 e avvisa se la directory di installazione non è nel tuo `PATH`.
@@ -71,7 +71,7 @@ Per compilare basta Cargo: Pmd non ha dipendenze da crate esterni. In un checkou
 
 ```bash
 pmd --version
-# pmd 1.0.17
+# pmd 1.0.18
 ```
 
 Facoltativamente, prova rapidamente il server web integrato (serve la directory corrente oltre a `/health` e `/metrics`):

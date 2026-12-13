@@ -1,14 +1,14 @@
 # Pmd Roadmap
 
-This roadmap describes where Pmd Language is today (version 1.0.17,
-released 2026-12-12) and what is planned next. It follows section 18 of
+This roadmap describes where Pmd Language is today (version 1.0.18,
+released 2026-12-13) and what is planned next. It follows section 18 of
 [`SPEC.md`](SPEC.md), which remains the normative description of the
 format, opcodes, and verifier rules. Items below are intentions, not
 release commitments; ordering may change as the design settles.
 
 ## Where Pmd is now
 
-Pmd 1.0.17 is a working language and toolchain core:
+Pmd 1.0.18 is a working language and toolchain core:
 
 - **Format and language.** The `.pd` binary format (version 1.2) with
   fixed 16-byte instruction frames, a symbolic `.pds` assembler form, and
@@ -35,8 +35,9 @@ Pmd 1.0.17 is a working language and toolchain core:
 - **Tooling.** One `pmd` binary provides the interpreter, AOT compiler,
   package manager (path, registry, and git dependencies with a checksum
   lockfile), MCP server (`pmd mcp`, stdio, with tools, resources, and
-  prompts; 19 tools including the 1.0.16 differential testing
-  engine and per-instruction telemetry), LSP server (diagnostics,
+  prompts; 20 tools including the 1.0.16 differential testing
+  engine, per-instruction telemetry, the 1.0.17 autotuner, and
+  the 1.0.18 ownership evidence tool), LSP server (diagnostics,
   formatting, completion, hover, definition), formatter, a
   frame-level debugger/tracer, proof certificates with static
   bounds evidence, and deterministic replay. Building
@@ -77,8 +78,10 @@ These are documented honestly so users can plan around them:
   and interpreter-only. Lambda payloads are JSON text up to 6 MiB and
   have been verified against a mock runtime API.
 - There is no mutable aliasing (arrays and JSON are copy-on-write,
-  captures are copies), and capability-gated file access is not
-  sandboxed to a directory.
+  captures are copies); versioned ownership (1.0.18) covers owned
+  `vec<f64>` buffers in main code only, not the whole heap, and
+  mutation in loops/conditions is rejected. Capability-gated file
+  access is not sandboxed to a directory.
 
 Pmd today is a language and toolchain core to build on, not yet a full
 replacement for a mature toolchain.
@@ -87,16 +90,18 @@ replacement for a mature toolchain.
 
 - **Compiler evidence and tuning (proposal audit):** hardware
   schedule hints and automatic hardware tuning shipped in 1.0.17
-  (advice-only hints, verified autotune candidates; see
-  `docs/LIMITATIONS.md` for the honest scope). Next, in order:
-  versioned memory ownership tokens for buffer/vector kernels,
-  expanded SIMD fusion beyond the current fused vector chain, and
-  a linear-scan register allocator evaluated against the current
-  frame-slot codegen (adopted only if measurements prove a win) —
-  each gated by `pmd difftest` and same-session benchmarks.
-  ZoneMap block skipping and columnar execution kernels after
-  that, and formal soundness work on a small opcode subset with
-  an explicit trusted computing base. None of those exist today.
+  (advice-only hints, verified autotune candidates), and
+  versioned memory ownership shipped in 1.0.18 (owned `vec<f64>`
+  buffers in main code, generation tokens checked statically and
+  at runtime; see `docs/LIMITATIONS.md` for the honest scope).
+  Next, in order: expanded SIMD fusion beyond the current fused
+  vector chain, and a linear-scan register allocator evaluated
+  against the current frame-slot codegen (adopted only if
+  measurements prove a win) — each gated by `pmd difftest` and
+  same-session benchmarks. ZoneMap block skipping and columnar
+  execution kernels after that, and formal soundness work on a
+  small opcode subset with an explicit trusted computing base.
+  None of those exist today.
 
 - **Richer types:** generic closure signatures and generic result types,
   beyond today's fixed `fn(i64) -> i64` closures and `result_i64`.

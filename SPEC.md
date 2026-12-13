@@ -688,7 +688,7 @@ program is served static-only. `examples/web_server/` is the same
 project, checked into the repo and exercised by the test suite over
 real TCP on an ephemeral port.
 
-## 11. MCP server (Phase 5 tools, Phase 8 resources/prompts, 1.0.3 agent analysis tools, 1.0.4 proof/replay tools, 1.0.16 difftest/telemetry tools)
+## 11. MCP server (Phase 5 tools, Phase 8 resources/prompts, 1.0.3 agent analysis tools, 1.0.4 proof/replay tools, 1.0.16 difftest/telemetry tools, 1.0.17 autotune tool, 1.0.18 ownership tool)
 
 `pmd mcp` serves the Model Context Protocol over stdio: JSON-RPC 2.0,
 one message per line, no external dependencies. Methods:
@@ -774,9 +774,13 @@ information as `(source line N)` plus a `; hint: ...` suffix.
 - `autotune` — automatic hardware tuning (1.0.17, §20): schedule
   candidates measured within a budget, each verified against a
   scalar oracle before it can win. Takes no program argument.
+- `ownership` — static versioned-ownership evidence (1.0.18,
+  §21): owned `vec<f64>` buffers plus every
+  `own_snapshot`/`own_mutate` site with its token frame. Analysis
+  only; never executes the program.
 
 The four analysis tools never execute the program they analyze and
-write no files. The server exposes 19 tools in total. `record`
+write no files. The server exposes 20 tools in total. `record`
 and `telemetry` execute like `run`; `replay` touches nothing
 outside; `difftest` executes only its own generated stdio-only
 programs; `autotune` measures only its own vector workload.
@@ -1327,8 +1331,9 @@ FFI system library, Windows Lambda `bootstrap.cmd`), and the
 1.0.10 cross-platform test fixes (per-platform FFI library in the
 error test, escaped Windows host paths in generated `.pds`
 source). the 1.0.16 differential testing engine, bounds evidence, and
-telemetry (§19), and schedule hints with automatic hardware tuning (§20; MCP server at 19 tools). Toolchain
-version 1.0.17; no external crates (git dependencies use the system git CLI;
+telemetry (§19), schedule hints with automatic hardware tuning
+(§20), and versioned memory ownership (§21; MCP server at 20
+tools). Toolchain version 1.0.18; no external crates (git dependencies use the system git CLI;
 the embedded runtime blobs are built from `runtime/pmd_rt.rs` with
 rustc and committed; building Pmd itself needs only cargo).
 
@@ -1382,7 +1387,9 @@ payloads and real-AWS verification, HTTP/2 and WebSockets.
 Three evidence mechanisms added in 1.0.16, implemented in
 `src/difftest.rs`, the verifier (`src/lib.rs`), `src/proof.rs`,
 and the interpreter, exposed as CLI subcommands and MCP tools
-(`difftest`, `telemetry`, `autotune`; 19 MCP tools total). Binary format 1.2
+(`difftest`, `telemetry`; MCP grows to 18 tools in 1.0.16, 19 in
+1.0.17 with `autotune`, 20 in 1.0.18 with `ownership`). Binary
+format 1.2
 and the 116-opcode set are unchanged.
 
 ### Differential testing (`pmd difftest`)
@@ -1498,3 +1505,69 @@ size, baseline and candidate median/min/spread timings, the
 winning schedule, speedup vs baseline, break-even runs
 (tuning cost divided by per-run saving, when tuning helps), and
 whether the winner came from cache.
+
+## 21. Versioned memory ownership (1.0.18)
+
+An owned `vec<f64>` buffer is declared at top level (main code
+only, never inside a function):
+
+```text
+own buf vec_f64 4 gen seq
+%snap = own_snapshot buf
+%one = const_f64 10.0
+%next = add_f %snap %one
+%tok2 = own_mutate %snap %next
+%sum = reduce_sum %tok2
+```
+
+Syntax: `own NAME vec_f64 COUNT gen KIND [PARAM]` uses the same
+generator kinds as arena declarations. `%s = own_snapshot NAME`
+produces an immutable snapshot of the buffer's current contents
+together with its generation token (one SSA value, lane
+`vec<f64>`). `%n = own_mutate %token %vec` consumes the live
+token, installs `%vec` as the buffer's new contents, and returns
+the snapshot/token of the next generation. Older snapshots remain
+readable as ordinary vectors after a mutation; only their use as
+a mutation token expires.
+
+Verifier rules: the verifier tracks the single live token of
+every owned buffer in main code and rejects, statically, a stale
+token, an alias conflict (mutating through an older snapshot
+while a newer token is live), double mutation through one token,
+`own_snapshot` after a mutation (the snapshot must come from the
+`own_mutate` result), `own_mutate` inside a counted loop, a
+conditional mutation followed by further mutation (after the
+merge the live token is not statically knowable), and any
+ownership declaration or operation inside a function. Scope is
+deliberately narrow: `vec<f64>` buffers in main code only, not
+the whole heap and not other element types; loop/conditional
+mutation is rejected rather than supported.
+
+Encoding: no new opcode is added (the set stays at 116) and the
+binary format stays 1.2. An owned buffer is stored as an arena
+descriptor with kind=1; older verifiers reject descriptor
+kind != 0, so a pre-1.0.18 toolchain fails closed on an ownership
+program instead of misreading it. `own_snapshot` and `own_mutate`
+reuse the `load_arena` frame with a flags byte (1 = snapshot,
+2 = mutate). Programs without ownership decode and run unchanged
+on older and newer toolchains alike.
+
+Runtime: the interpreter checks the generation on every mutation
+and this check is never removed or made optional; a stale token
+that reaches execution fails deterministically. In native AOT
+(x86_64 and AArch64) a snapshot generates the original arena —
+the verifier only permits snapshots before the first mutation —
+and a mutation aliases the installed vector slot, so native
+mutation performs no clone. The Rust host API exposes thread-safe
+`OwnedVec` and `OwnershipToken`: mutation checks the generation
+and installs the new vector under one lock, so when two threads
+race the same token exactly one succeeds.
+
+Tooling: `pmd ownership <file> [--json]` and the MCP `ownership`
+tool (MCP grows from 19 to 20 tools) report the owned buffers and
+every snapshot/mutate site with its token frame, without
+executing the program. `examples/ownership.pds` is a runnable
+example. Measured cost is recorded in `benchmarks/RESULTS.md`,
+including that interpreter mutation clones the operand vector
+(about 2.1x a plain add chain in the recorded x2,000-mutation
+measurement) while native mutation ties the plain chain.

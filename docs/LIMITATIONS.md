@@ -1,7 +1,7 @@
-# Pmd — known limitations and honest scope (1.0.17)
+# Pmd — known limitations and honest scope (1.0.18)
 
 This page states what Pmd does **not** do, or has not proven, as of
-1.0.17. It exists so nobody has to infer guarantees from marketing
+1.0.18. It exists so nobody has to infer guarantees from marketing
 copy. Items are keyed to the v1.0.13 technical review IDs
 (PMD-001..013) where applicable. The normative specification is
 `SPEC.md`; measured performance is in `benchmarks/RESULTS.md`.
@@ -144,14 +144,25 @@ CPU/RAM/I/O quotas beyond call depth/budget and loop bounds.
 Run untrusted Pmd the way you would run untrusted native code:
 in an OS-level sandbox you control.
 
-## Proposal audit: techniques not yet implemented (1.0.17)
+## Proposal audit: techniques not yet implemented (1.0.18)
 
 A 2026-12-12 proposal review (`PMD-Rul-inspired-improvements.md`,
 techniques reimplemented clean-room where adopted) was audited
 against the source. Shipped in 1.0.16: differential testing
 engine, static bounds evidence, per-instruction telemetry.
 Shipped in 1.0.17: hardware schedule hints and automatic hardware
-tuning. Honest scope of the 1.0.17 pair: hints advise the
+tuning. Shipped in 1.0.18: versioned memory ownership. Honest
+scope of ownership: owned `vec<f64>` buffers in main code only
+(`own`/`own_snapshot`/`own_mutate`, generation tokens tracked by
+the verifier, runtime generation check never disabled) — it does
+not cover the whole heap, other element types, or functions;
+mutation inside a counted loop or under a condition followed by
+further mutation is rejected rather than supported, and a
+snapshot after a mutation must come from the `own_mutate` result.
+Interpreter mutation clones the operand vector (measured about
+2.1x a plain add chain for x2,000 mutations of a 1000-element
+buffer; native mutation aliases the installed slot and ties).
+Honest scope of the 1.0.17 pair: hints advise the
 interpreter vector kernels (chunk/workers/locality; parallel above
 65,536 elements) and native fusion/width-cap only — worker
 parallelism does not apply to native code, `reduce_sum` remains
@@ -165,9 +176,8 @@ the binop/binop/cmp/select_zero/reduce_sum vector chain (AVX2/
 SSE2/NEON; standalone AVX2 cmp/select_zero are not separately
 emitted), static bounds analysis (extended in 1.0.16), arena
 descriptors with generation kinds, copy-on-write arrays/JSON.
-Not implemented, in planned order: versioned memory ownership tokens (no ownership/generation token
-is checked by the verifier; copy-on-write is the current model),
-expanded SIMD fusion beyond the one fused chain, linear-scan
+Not implemented, in planned order: expanded SIMD fusion beyond
+the one fused chain, linear-scan
 register allocation (native codegen uses a frame-slot model with
 rax caching, not a register allocator), ZoneMap block skipping
 and columnar execution (no columnar kernel exists), and formal

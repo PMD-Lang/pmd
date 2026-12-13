@@ -29,7 +29,7 @@ cargo build --release
 ./target/release/pmd new --lambda myfn  # AWS Lambda custom runtime scaffold
 ```
 
-**基准测试与 AI 支持（1.0.6）：**相同工作负载在 11 种语言中测量（Pmd 解释器/原生、Rust、Go、C、C++、Java、Zig、Node、Deno、Bun、Python；5 次取最佳含启动，启动行 20 次取最佳，输出已交叉核对一致；完整方法、表格与限制见 `benchmarks/RESULTS.md`，可用 `python3 benchmarks/bench.py` 复现）。本次运行在另一台更繁忙的共享主机（AMD EPYC 9D64）上，绝对数字不能与 1.0.5 记录直接比较；`benchmarks/RESULTS.md` 还记录了同一会话内的优化前后测量。小于 ~20% 的差异视为平局。Pmd 原生在 vector（7.5 ms）、启动（0.6 ms）和数组扫描（1.3 ms）最快，文件写入+读取与 Zig 平局（93.6 对 94.0 ms）；fib（8.0 ms）输给 C/C++/Zig/Rust/Go，胜 Bun/Java/Node/Deno/Python；字符串（18.8 ms）输给 Go/C/Zig/Bun，胜 Rust/C++/Java/Node/Deno/Python；JSON（201.5 ms）胜 Go/Zig/Java/Node/Deno/Python，输给 Bun 和手写的 Rust/C/C++ 解析器（不可比——见 RESULTS.md）；arrays（7.1 ms）输给 Rust/Go/C/Zig。单条 keep-alive 连接 HTTP：Pmd `/api/hello` 4964 req/s 对 Go `net/http` 4893（`/health` 5790 对 4996，`/` 3713 对 4649）。验证器在 171.4 ms 内检查了 100k 帧程序。MCP 服务器提供 **19 个工具** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`, `difftest`, `telemetry`, `autotune`)，带结构化诊断（稳定错误码、帧/行位置、修复提示），以及 `llms.txt`、`llms-full.txt`、`AGENTS.md` 和可运行的 `examples/agent/` 程序，供 AI 代理使用。
+**基准测试与 AI 支持（1.0.6）：**相同工作负载在 11 种语言中测量（Pmd 解释器/原生、Rust、Go、C、C++、Java、Zig、Node、Deno、Bun、Python；5 次取最佳含启动，启动行 20 次取最佳，输出已交叉核对一致；完整方法、表格与限制见 `benchmarks/RESULTS.md`，可用 `python3 benchmarks/bench.py` 复现）。本次运行在另一台更繁忙的共享主机（AMD EPYC 9D64）上，绝对数字不能与 1.0.5 记录直接比较；`benchmarks/RESULTS.md` 还记录了同一会话内的优化前后测量。小于 ~20% 的差异视为平局。Pmd 原生在 vector（7.5 ms）、启动（0.6 ms）和数组扫描（1.3 ms）最快，文件写入+读取与 Zig 平局（93.6 对 94.0 ms）；fib（8.0 ms）输给 C/C++/Zig/Rust/Go，胜 Bun/Java/Node/Deno/Python；字符串（18.8 ms）输给 Go/C/Zig/Bun，胜 Rust/C++/Java/Node/Deno/Python；JSON（201.5 ms）胜 Go/Zig/Java/Node/Deno/Python，输给 Bun 和手写的 Rust/C/C++ 解析器（不可比——见 RESULTS.md）；arrays（7.1 ms）输给 Rust/Go/C/Zig。单条 keep-alive 连接 HTTP：Pmd `/api/hello` 4964 req/s 对 Go `net/http` 4893（`/health` 5790 对 4996，`/` 3713 对 4649）。验证器在 171.4 ms 内检查了 100k 帧程序。MCP 服务器提供 **20 个工具** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`, `difftest`, `telemetry`, `autotune`, `ownership`)，带结构化诊断（稳定错误码、帧/行位置、修复提示），以及 `llms.txt`、`llms-full.txt`、`AGENTS.md` 和可运行的 `examples/agent/` 程序，供 AI 代理使用。
 
 | Workload | Pmd interp | Pmd native | Rust -O | Go | C -O2 | C++ -O2 | Java | Zig | Node | Deno | Bun | Python |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -56,7 +56,7 @@ cargo build --release
 
 ## 状态
 
-版本 1.0.17（第 9 阶段）。完整规范见 SPEC.md（英文）；本页为摘要。
+版本 1.0.18（第 9 阶段）。完整规范见 SPEC.md（英文）；本页为摘要。
 
 ## 已知限制
 
@@ -85,3 +85,7 @@ Repair 默认绝不添加 capability：用 `--allow-capability-escalation` 或 `
 ## 差分测试、边界证据与遥测 (1.0.17)
 
 差分测试引擎（`pmd difftest`，10,000 个带种子的程序与 oracle 对照 + 原生子集）、证明证书中的静态边界证据（常量 + 区间分析）、可选的逐指令遥测（`pmd telemetry`）；MCP 增至 18 个工具。
+
+## 版本化内存所有权 (1.0.18)
+
+主代码中自有 `vec<f64>` 缓冲区的版本化内存所有权：`own NAME vec_f64 COUNT gen KIND [PARAM]` 声明缓冲区，`%s = own_snapshot NAME` 取得不可变快照和代次令牌，`%n = own_mutate %token %vec` 消耗当前令牌、安装新向量并返回下一代。验证器跟踪每个缓冲区的当前令牌，拒绝过期令牌、别名冲突、双重变更、变更后快照、计数循环内变更、条件变更后再变更以及函数内所有权；旧快照仍可作为普通向量读取。运行时代次检查永不禁用。无新操作码（仍为 116），二进制格式 1.2 不变（自有缓冲区使用 arena descriptor kind=1，旧验证器以 fail-closed 方式拒绝，另加 `load_arena` 帧上的 flags 字节）。`pmd ownership <file> [--json]` 和 MCP 工具 `ownership` 报告证据；MCP 增至 20 个工具。

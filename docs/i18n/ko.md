@@ -29,7 +29,7 @@ cargo build --release
 ./target/release/pmd new --lambda myfn  # AWS Lambda custom runtime scaffold
 ```
 
-**벤치마크와 AI 지원(1.0.6):** 같은 워크로드를 11개 언어로 측정(Pmd 인터프리터/네이티브, Rust, Go, C, C++, Java, Zig, Node, Deno, Bun, Python; 시작 포함 best of 5, 시작 행은 best of 20, 출력 일치 교차 확인; 전체 방법·표·한계는 `benchmarks/RESULTS.md`, `python3 benchmarks/bench.py`로 재현). 이번 측정은 1.0.6 기록과 다른, 더 바쁜 공유 호스트(AMD EPYC 9D64)에서 수행되어 절대 수치를 릴리스 간 직접 비교할 수 없다; `benchmarks/RESULTS.md`에는 같은 세션의 최적화 전후 측정도 기록되어 있다. ~20% 미만 차이는 동률로 본다. Pmd 네이티브는 vector(7.5 ms), 시작(0.6 ms), 배열 스캔(1.3 ms)에서 가장 빠르고 파일 쓰기+읽기는 Zig와 동률(93.6 대 94.0 ms)이다; fib(8.0 ms)는 C/C++/Zig/Rust/Go에 지고 Bun/Java/Node/Deno/Python을 이긴다; 문자열(18.8 ms)은 Go/C/Zig/Bun에 지고 Rust/C++/Java/Node/Deno/Python을 이긴다; JSON(201.5 ms)은 Go/Zig/Java/Node/Deno/Python을 이기고 Bun과 수작업 Rust/C/C++ 파서에 진다(동일 조건 아님 — RESULTS.md 참조); arrays(7.1 ms)는 Rust/Go/C/Zig에 진다. 단일 keep-alive 연결 HTTP: Pmd `/api/hello` 4964 req/s 대 Go `net/http` 4893(`/health` 5790 대 4996, `/` 3713 대 4649). 검증기는 100k 프레임 프로그램을 171.4 ms에 검사했다. MCP 서버는 구조화 진단(안정적인 오류 코드, 프레임/줄 위치, 수정 힌트)과 함께 **16개 도구** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`, `difftest`, `telemetry`, `autotune`)를 제공하고, AI 에이전트용 `llms.txt`, `llms-full.txt`, `AGENTS.md`, 실행 가능한 `examples/agent/` 프로그램도 갖춘다.
+**벤치마크와 AI 지원(1.0.6):** 같은 워크로드를 11개 언어로 측정(Pmd 인터프리터/네이티브, Rust, Go, C, C++, Java, Zig, Node, Deno, Bun, Python; 시작 포함 best of 5, 시작 행은 best of 20, 출력 일치 교차 확인; 전체 방법·표·한계는 `benchmarks/RESULTS.md`, `python3 benchmarks/bench.py`로 재현). 이번 측정은 1.0.6 기록과 다른, 더 바쁜 공유 호스트(AMD EPYC 9D64)에서 수행되어 절대 수치를 릴리스 간 직접 비교할 수 없다; `benchmarks/RESULTS.md`에는 같은 세션의 최적화 전후 측정도 기록되어 있다. ~20% 미만 차이는 동률로 본다. Pmd 네이티브는 vector(7.5 ms), 시작(0.6 ms), 배열 스캔(1.3 ms)에서 가장 빠르고 파일 쓰기+읽기는 Zig와 동률(93.6 대 94.0 ms)이다; fib(8.0 ms)는 C/C++/Zig/Rust/Go에 지고 Bun/Java/Node/Deno/Python을 이긴다; 문자열(18.8 ms)은 Go/C/Zig/Bun에 지고 Rust/C++/Java/Node/Deno/Python을 이긴다; JSON(201.5 ms)은 Go/Zig/Java/Node/Deno/Python을 이기고 Bun과 수작업 Rust/C/C++ 파서에 진다(동일 조건 아님 — RESULTS.md 참조); arrays(7.1 ms)는 Rust/Go/C/Zig에 진다. 단일 keep-alive 연결 HTTP: Pmd `/api/hello` 4964 req/s 대 Go `net/http` 4893(`/health` 5790 대 4996, `/` 3713 대 4649). 검증기는 100k 프레임 프로그램을 171.4 ms에 검사했다. MCP 서버는 구조화 진단(안정적인 오류 코드, 프레임/줄 위치, 수정 힌트)과 함께 **20개 도구** (`check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`, `explain`, `repair`, `audit`, `diff`, `budget`, `certify`, `verify_cert`, `record`, `replay`, `difftest`, `telemetry`, `autotune`, `ownership`)를 제공하고, AI 에이전트용 `llms.txt`, `llms-full.txt`, `AGENTS.md`, 실행 가능한 `examples/agent/` 프로그램도 갖춘다.
 
 | Workload | Pmd interp | Pmd native | Rust -O | Go | C -O2 | C++ -O2 | Java | Zig | Node | Deno | Bun | Python |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -56,7 +56,7 @@ cargo build --release
 
 ## 상태
 
-버전 1.0.17(9단계). 전체 사양은 SPEC.md(영어)이며, 이 페이지는 요약입니다.
+버전 1.0.18(9단계). 전체 사양은 SPEC.md(영어)이며, 이 페이지는 요약입니다.
 
 ## 알려진 제한
 
@@ -85,3 +85,7 @@ Repair는 기본적으로 capability를 추가하지 않습니다. `--allow-capa
 ## 차등 테스트, 경계 증거, 텔레메트리 (1.0.17)
 
 차등 테스트 엔진(`pmd difftest`, 시드 기반 10,000개 프로그램을 oracle + 네이티브 부분집합과 비교), 증명 인증서의 정적 경계 증거(상수 + 구간 분석), 옵트인 명령어 단위 텔레메트리(`pmd telemetry`); MCP 18개 도구로 확장.
+
+## 버전 관리 메모리 소유권 (1.0.18)
+
+메인 코드의 소유 `vec<f64>` 버퍼에 대한 버전 관리 메모리 소유권: `own NAME vec_f64 COUNT gen KIND [PARAM]`로 버퍼를 선언하고, `%s = own_snapshot NAME`으로 불변 스냅샷과 세대 토큰을 얻으며, `%n = own_mutate %token %vec`로 현재 토큰을 소비해 새 벡터를 설치하고 다음 세대를 반환합니다. 검증기는 버퍼별 현재 토큰을 추적해 오래된 토큰, 별칭 충돌, 이중 변경, 변경 후 스냅샷, 카운트 루프 내 변경, 조건부 변경 후 추가 변경, 함수 내 소유권을 거부합니다. 이전 스냅샷은 일반 벡터로 계속 읽을 수 있습니다. 런타임 세대 검사는 절대 비활성화되지 않습니다. 새 opcode 없음(116개 유지), 바이너리 형식 1.2 불변(소유 버퍼는 arena descriptor kind=1을 사용하며 구 검증기는 fail-closed로 거부하고, `load_arena` 프레임에 flags 바이트 추가). `pmd ownership <file> [--json]`와 MCP 도구 `ownership`이 증거를 보고하며 MCP는 20개 도구가 됩니다.

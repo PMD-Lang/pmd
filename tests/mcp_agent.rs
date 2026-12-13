@@ -493,7 +493,7 @@ fn mcp_new_tools_over_real_stdio() {
             .unwrap()
     };
     let tools = as_arr(get(get(by_id(2.0), "result"), "tools"));
-    assert_eq!(tools.len(), 19);
+    assert_eq!(tools.len(), 20);
     let tool_names: Vec<&str> = tools
         .iter()
         .filter_map(|t| t.get("name").and_then(|n| n.as_str()))

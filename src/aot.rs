@@ -543,7 +543,11 @@ struct FusedChain {
 /// Which frame-index fields an opcode reads as operands:
 /// (a, b, imm). Conservative mirror of the verifier's operand
 /// rules; used for use-count / escape analysis.
-fn operand_fields(op: Op) -> (bool, bool, bool) {
+fn operand_fields_flags(op: Op, flags: u8) -> (bool, bool, bool) {
+    // own_mutate (1.0.18) reads token + value operands.
+    if op == Op::LoadArena && flags == crate::ownership::OWN_MUTATE {
+        return (true, true, false);
+    }
     match op {
         Op::ConstF64
         | Op::ConstI64
@@ -683,7 +687,7 @@ fn build_plan(prog: &Program, target: AotTarget) -> Result<Plan, String> {
     for seg in &segments {
         for (pc, f) in prog.frames.iter().enumerate().take(seg.end).skip(seg.start) {
             let f = *f;
-            let (ua, ub, ui) = operand_fields(f.op);
+            let (ua, ub, ui) = operand_fields_flags(f.op, f.flags);
             for (used, operand) in [(ua, f.a), (ub, f.b), (ui, f.imm)] {
                 if used && operand >= seg.start as i32 && (operand as usize) < pc {
                     uses[operand as usize].push(pc);
@@ -5288,6 +5292,23 @@ mod x86 {
 
         fn load_arena(&mut self, seg: usize, pc: usize) {
             let f = self.prog.frames[pc];
+            if f.flags == crate::ownership::OWN_MUTATE {
+                // own_mutate: the verifier proved the token live and
+                // the result is the installed immutable vector, so
+                // alias its slot (ptr + len). Snapshot frames fall
+                // through to arena generation, which the verifier
+                // only allows before the first mutation.
+                self.check_valid(seg, pc, f.a);
+                self.check_valid(seg, pc, f.b);
+                let boff = self.seg(seg).slot_off(f.b as usize);
+                let off = self.seg(seg).slot_off(pc);
+                self.load_off(RAX, boff);
+                self.store_off(RAX, off);
+                self.load_off(RAX, boff + 8);
+                self.store_off(RAX, off + 8);
+                self.set_valid(seg, pc);
+                return;
+            }
             let desc = self.prog.arenas[f.imm as usize];
             self.mov_imm64(RDI, desc.count * 8);
             self.call(self.alloc);
@@ -7442,6 +7463,20 @@ mod arm {
 
         fn load_arena(&mut self, seg: usize, pc: usize) {
             let f = self.prog.frames[pc];
+            if f.flags == crate::ownership::OWN_MUTATE {
+                // own_mutate: alias the installed immutable vector
+                // slot (see the x86 backend note).
+                self.check_valid(seg, pc, f.a);
+                self.check_valid(seg, pc, f.b);
+                let boff = self.seg(seg).slot_off(f.b as usize);
+                let off = self.seg(seg).slot_off(pc);
+                self.load_off(0, boff);
+                self.store_off(0, off);
+                self.load_off(0, boff + 8);
+                self.store_off(0, off + 8);
+                self.set_valid(seg, pc);
+                return;
+            }
             let desc = self.prog.arenas[f.imm as usize];
             self.mov_imm(0, desc.count * 8);
             self.bl(self.alloc);

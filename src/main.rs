@@ -84,6 +84,11 @@ fn usage() -> ! {
                              verify each result against a scalar
                              oracle, cache the winner per CPU +
                              compiler version + workload size
+  pmd ownership <file> [--json]
+                             versioned memory ownership report:
+                             owned buffers, snapshot/mutation
+                             sites, live-token verdict (static
+                             analysis only, does not run)
   pmd telemetry <file> [--json]
                              run with opt-in per-instruction
                              telemetry: exact execution counts per
@@ -355,6 +360,7 @@ fn main() {
             "difftest" => cmd_difftest(&args[1..]),
             "telemetry" => cmd_telemetry(&args[1..]),
             "autotune" => cmd_autotune(&args[1..]),
+            "ownership" => cmd_ownership(&args[1..]),
             "debug" => cmd_debug(&args[1..], false),
             "trace" => cmd_debug(&args[1..], true),
             "mcp" => {
@@ -522,6 +528,58 @@ fn cmd_autotune(args: &[String]) -> Result<(), String> {
                 None => println!(
                     "  size {}: baseline {:.3} ms (no tuned candidate)",
                     s.size, s.baseline_median_ms
+                ),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `pmd ownership <file> [--json]`: static versioned-ownership
+/// evidence (1.0.18, see `pmd::ownership`). Does not execute the
+/// program; verification errors (stale/alias/double mutation)
+/// exit 1 through the normal error path.
+fn cmd_ownership(args: &[String]) -> Result<(), String> {
+    let mut json = false;
+    let mut input: Option<PathBuf> = None;
+    for a in args {
+        if a == "--json" {
+            json = true;
+        } else if a == "--text" {
+            json = false;
+        } else if a.starts_with('-') {
+            return Err(format!("unknown ownership option {a}"));
+        } else if input.is_none() {
+            input = Some(PathBuf::from(a));
+        } else {
+            return Err(format!("unexpected argument {a}"));
+        }
+    }
+    let path = input.ok_or("usage: pmd ownership <file> [--json|--text]")?;
+    let prog = load(&path)?;
+    let report = pmd::ownership_report(&prog)?;
+    if json {
+        let document = pmd::JsonValue::Obj(vec![
+            ("ok".to_string(), pmd::JsonValue::Bool(true)),
+            ("ownership".to_string(), report.to_json()),
+        ]);
+        println!("{}", pmd::stringify_json(&document)?);
+    } else {
+        println!(
+            "ownership: {} owned buffer(s), {} snapshot(s), {} mutation(s)",
+            report.buffers.len(),
+            report.snapshots(),
+            report.mutations()
+        );
+        for site in &report.sites {
+            match site.token_frame {
+                Some(token) => println!(
+                    "  frame {}: {} buffer a{} token %{}",
+                    site.frame, site.op, site.buffer, token
+                ),
+                None => println!(
+                    "  frame {}: {} buffer a{}",
+                    site.frame, site.op, site.buffer
                 ),
             }
         }

@@ -81,6 +81,9 @@
 //!   subset) against an independent oracle; mismatches carry the
 //!   reproducing source. Takes no program; generated programs use
 //!   only the `stdio` capability.
+//! - `ownership` — static versioned-ownership evidence (1.0.18):
+//!   owned buffers and snapshot/mutation sites with the live-token
+//!   verdict. Analysis only; never executes the program.
 //! - `telemetry` — run with opt-in per-instruction telemetry
 //!   (1.0.16): exact execution counts per opcode/frame. Counts
 //!   only; no operand values are recorded.
@@ -575,6 +578,11 @@ fn tools_list() -> JsonValue {
                     ),
                     ("additionalProperties", JsonValue::Bool(false)),
                 ]),
+            ),
+            tool(
+                "ownership",
+                "Static versioned memory ownership evidence (1.0.18): verify the program and report owned vec<f64> buffers (declared with `own NAME vec_f64 COUNT gen KIND`) plus every own_snapshot/own_mutate site with its token frame. The verifier tracks the live generation token per buffer and rejects stale-token, alias-conflict, double-mutation, loop-carried, and conditional-merge mutation statically where provable; the runtime generation check always remains enabled. Analysis only; never executes the program.",
+                source_or_path_schema(),
             ),
             tool(
                 "telemetry",
@@ -1531,6 +1539,31 @@ fn difftest_tool(args: &JsonValue) -> JsonValue {
     tool_result(report.to_json(), human, !report.ok())
 }
 
+/// `ownership`: static versioned-ownership evidence (1.0.18,
+/// see `crate::ownership`). Analysis only.
+fn ownership_tool(args: &JsonValue) -> JsonValue {
+    let prog = match load_from_arguments(args) {
+        Ok(prog) => prog,
+        Err(e) => return tool_error(e),
+    };
+    match crate::ownership_report(&prog) {
+        Ok(report) => {
+            let human = format!(
+                "ownership: {} owned buffer(s), {} snapshot(s), {} mutation(s); live-token discipline verified",
+                report.buffers.len(),
+                report.snapshots(),
+                report.mutations()
+            );
+            let structured = obj(vec![
+                ("ok", JsonValue::Bool(true)),
+                ("ownership", report.to_json()),
+            ]);
+            tool_result(structured, human, false)
+        }
+        Err(e) => tool_error(e),
+    }
+}
+
 /// `telemetry`: run with opt-in per-instruction counts (1.0.16,
 /// see `crate::run_with_telemetry`).
 fn telemetry_tool(args: &JsonValue) -> JsonValue {
@@ -1761,6 +1794,7 @@ fn call_tool(name: &str, args: &JsonValue) -> Result<JsonValue, (i64, String)> {
         "difftest" => Ok(difftest_tool(args)),
         "telemetry" => Ok(telemetry_tool(args)),
         "autotune" => Ok(autotune_tool(args)),
+        "ownership" => Ok(ownership_tool(args)),
         "fmt" => {
             let source = match args.get("source") {
                 Some(JsonValue::Str(s)) => s.clone(),

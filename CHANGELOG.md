@@ -7,6 +7,72 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 for the toolchain. The `.pd` binary format is versioned separately; see
 `SPEC.md`.
 
+## [1.0.18] - 2026-12-13
+
+Versioned memory ownership release (next proposal-audit item after
+schedule hints/autotuning, reimplemented clean-room; no code
+copied). Binary format 1.2 and the 116-opcode set are unchanged:
+there is no new opcode. Owned buffers ride in the existing arena
+descriptor with kind=1 (older verifiers reject kind != 0, so an
+ownership program fails closed on a pre-1.0.18 verifier instead of
+being silently misread) plus a flags byte on the `load_arena`
+frame (1 = snapshot, 2 = mutate); older programs decode and run
+unchanged. MCP grows from 19 to 20 tools (`ownership`).
+
+### Added
+
+- **Versioned memory ownership** for owned `vec<f64>` buffers in
+  main code. `own NAME vec_f64 COUNT gen KIND [PARAM]` declares an
+  owned buffer; `%s = own_snapshot NAME` takes an immutable
+  snapshot together with its generation token; `%n = own_mutate
+  %token %vec` consumes the live token, installs the new vector,
+  and returns the snapshot/token of the next generation. The
+  static verifier tracks the live token of every buffer and
+  rejects a stale token, an alias conflict (mutating through an
+  older snapshot), double mutation, a snapshot taken after a
+  mutation (use the `own_mutate` result instead), mutation inside
+  a counted loop, a conditional mutation followed by further
+  mutation (the live token is unknowable after the merge), and
+  ownership inside functions (main code only). Older snapshots
+  stay readable as ordinary vectors after a mutation. The runtime
+  generation check in the interpreter is never removed, so a
+  program that somehow reaches execution with a stale token fails
+  deterministically instead of aliasing.
+- **Native and host semantics**: in native AOT (x86_64/AArch64) a
+  snapshot generates the original arena (the verifier only allows
+  snapshots before the first mutation) and a mutation aliases the
+  installed vector slot, so native mutation does not clone. The
+  Rust host API exposes thread-safe `OwnedVec`/`OwnershipToken`:
+  mutation checks the generation and installs under one lock, so
+  of two threads racing the same token exactly one wins.
+- **`pmd ownership <file> [--json]`** (MCP `ownership`): static
+  ownership evidence — owned buffers plus every
+  `own_snapshot`/`own_mutate` site with its token frame. Analysis
+  only; never executes the program. `examples/ownership.pds` is a
+  runnable example.
+- Honest scope: ownership covers `vec<f64>` buffers in main code
+  only, not the whole heap; mutation in loops or under conditions
+  is rejected rather than supported, and a snapshot after a
+  mutation must come from the `own_mutate` result. Measured cost
+  (best/median of 9 including startup, 1000-element f64 buffer,
+  outputs identical): `own_snapshot` in a x20,000 loop runs
+  29.7/30.4 ms in the interpreter vs 90.5/92.2 ms for a plain
+  `load_arena` loop (cloning is cheaper than generating `seq_mod`;
+  native is a tie, 88.2/90.8 vs 88.0/90.7 ms). A chain of x2,000
+  `own_mutate` runs 38.8/43.1 ms in the interpreter vs 18.0/18.7 ms
+  for a plain add chain — interpreter mutation is about 2.1x
+  slower because it clones the operand vector on every mutation;
+  native is a tie (2.2/2.5 vs 2.4/2.6 ms, slot aliasing, no
+  clone).
+- Release verification: `pmd difftest --seed 20261213 --count
+  10000 --native 200` passes 10,000/10,000 with 200 native x86_64
+  executions in 773 ms; 241 tests (229 previous + 12 new in
+  `tests/review118.rs`: stale/double/alias/branch/loop/
+  concurrent/native/roundtrip); focused same-session regression
+  benchmark against a 1.0.17 baseline built from source on the
+  same machine/toolchain in `benchmarks/RESULTS.md` (no workload
+  regressed beyond shared-host noise).
+
 ## [1.0.17] - 2026-12-13
 
 Hardware schedule hints and automatic hardware tuning release

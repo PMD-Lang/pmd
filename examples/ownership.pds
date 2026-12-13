@@ -1,0 +1,14 @@
+# Pmd 1.0.18 example: versioned memory ownership for an owned vec<f64> buffer.
+# own_snapshot takes an immutable snapshot plus its generation token;
+# own_mutate consumes the live token, installs the new vector, and returns
+# the next generation. The old snapshot stays readable as an ordinary vector.
+cap stdio
+own buf vec_f64 4 gen seq
+%snap = own_snapshot buf
+%ten = const_f64 10.0
+%next = add_f %snap %ten
+%tok2 = own_mutate %snap %next
+%sum = reduce_sum %tok2
+%p = print_f %sum
+%old = reduce_sum %snap
+%q = print_f %old

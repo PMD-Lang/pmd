@@ -435,3 +435,45 @@ best/median of 9 including startup): `--no-schedule` 82.6/87.9 ms,
 `--schedule workers=4,chunk=16384` 60.8/80.0 ms — identical
 output. Worker parallelism helps this workload; medians move
 with neighbor load. Native code does not use worker hints.
+
+## Versioned memory ownership round (1.0.18, recorded 2026-12-13)
+
+Same-session measurements on this shared VM, release builds,
+outputs identical in every comparison. Absolute numbers carry
+neighbor noise; small differences are ties. Release verification:
+`pmd difftest --seed 20261213 --count 10000 --native 200` passed
+10,000/10,000 with 200 native x86_64 executions in 773 ms; 241
+tests (229 previous + 12 new ownership tests).
+
+Focused regression gate, 1.0.17 baseline built from source on the
+same machine/toolchain vs 1.0.18, interleaved, best (median) of 15
+including startup:
+
+| Workload | Interp 1.0.17 | Interp 1.0.18 | Native 1.0.17 | Native 1.0.18 |
+|---|---:|---:|---:|---:|
+| fib(27) | 198.0 (203.5) | 198.5 (202.5) | 2.9 (3.0) | 2.6 (2.8) |
+| strings x200k | 36.5 (37.1) | 37.7 (38.3) | 6.1 (6.3) | 6.1 (6.3) |
+| json x200k | 209.8 (213.4) | 213.9 (218.6) | 77.1 (99.9) | 77.5 (84.0) |
+| vector 1M f64, 10 passes | 80.0 (84.0) | 80.9 (85.1) | 7.3 (7.5) | 6.8 (7.2) |
+| arrays create/set/get x200k | 52.4 (53.7) | 47.2 (48.9) | 1.9 (2.1) | 1.7 (2.0) |
+| arrays scan x100k | 10.2 (10.5) | 10.3 (10.7) | 0.8 (0.9) | 0.6 (0.9) |
+| startup | 1.6 (1.8) | 1.7 (1.9) | 0.3 (0.5) | 0.3 (0.4) |
+
+No workload regressed beyond shared-host noise.
+
+Ownership cost (best/median of 9 including startup, owned buffer
+of 1000 f64, outputs identical in every comparison):
+
+| Workload | Interpreter | Native |
+|---|---:|---:|
+| `own_snapshot` in loop x20,000 | 29.7 / 30.4 ms | 88.2 / 90.8 ms |
+| plain `load_arena` loop x20,000 | 90.5 / 92.2 ms | 88.0 / 90.7 ms |
+| `own_mutate` chain x2,000 | 38.8 / 43.1 ms | 2.2 / 2.5 ms |
+| plain add chain x2,000 | 18.0 / 18.7 ms | 2.4 / 2.6 ms |
+
+Honest reading: interpreter snapshot is cheaper than the plain
+`load_arena` loop because cloning beats generating `seq_mod`
+again; native snapshot ties. Interpreter mutation is about 2.1x
+the plain add chain because every mutation clones the operand
+vector — stated plainly, not hidden. Native mutation aliases the
+installed vector slot (no clone) and ties the plain chain.

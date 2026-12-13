@@ -46,6 +46,7 @@ pub mod http;
 pub mod lambda;
 pub mod lsp;
 pub mod mcp;
+pub mod ownership;
 pub mod pkg;
 pub mod proof;
 pub mod scaffold;
@@ -56,6 +57,7 @@ pub mod schedule;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub use aot::{aot_supported_op, compile_aot, AotTarget};
+pub use ownership::{ownership_report, OwnedVec, OwnershipReport, OwnershipToken};
 pub use schedule::{EffectiveSchedule, Fusion, Locality, ScheduleHint};
 
 use std::collections::{HashMap, HashSet};
@@ -799,7 +801,8 @@ impl Frame {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ArenaDesc {
     pub count: u64,
-    /// 0 = f64 elements (only kind so far)
+    /// 0 = plain f64 arena, 1 = owned buffer (1.0.18, see
+    /// `ownership`); older verifiers reject kind 1 fail-closed.
     pub kind: u8,
     /// 0=zeros, 1=sequence i, 2=i mod param, 3=constant param
     pub gen: u8,
@@ -1929,6 +1932,12 @@ fn verify_inner(prog: &Program) -> Result<(Vec<Lane>, BoundsEvidence), String> {
 
     for (pc, f) in prog.frames.iter().enumerate() {
         let (seg_start, seg_end, seg_fn) = segment_of(pc);
+        if f.flags != 0 && f.op != Op::LoadArena {
+            return Err(format!(
+                "frame {pc}: flags {} are only defined on load_arena ownership frames",
+                f.flags
+            ));
+        }
         let need = f.op.required_cap();
         if need != 0 && prog.caps & need == 0 {
             return Err(format!(
@@ -1994,8 +2003,29 @@ fn verify_inner(prog: &Program) -> Result<(Vec<Lane>, BoundsEvidence), String> {
                 if f.imm < 0 || f.imm as usize >= prog.arenas.len() {
                     return Err(format!("frame {pc}: arena index {} out of bounds", f.imm));
                 }
-                if prog.arenas[f.imm as usize].kind != 0 {
-                    return Err(format!("frame {pc}: unsupported arena kind"));
+                let kind = prog.arenas[f.imm as usize].kind;
+                match (kind, f.flags) {
+                    (0, 0) => {}
+                    (ownership::OWNED_ARENA_KIND, ownership::OWN_SNAPSHOT) => {}
+                    (ownership::OWNED_ARENA_KIND, ownership::OWN_MUTATE) => {
+                        // Token snapshot + new value, both vec<f64>;
+                        // token liveness is checked by the ownership
+                        // analysis after this pass.
+                        let _ = src(f.a, "src_a")?;
+                        let _ = src(f.b, "src_b")?;
+                    }
+                    (ownership::OWNED_ARENA_KIND, 0) => {
+                        return Err(format!(
+                            "frame {pc}: owned buffer a{} must be read with own_snapshot, not load_arena",
+                            f.imm
+                        ));
+                    }
+                    _ => {
+                        return Err(format!(
+                            "frame {pc}: unsupported arena kind {kind} / flags {}",
+                            f.flags
+                        ));
+                    }
                 }
                 Lane::VecF64
             }
@@ -2931,6 +2961,7 @@ fn verify_inner(prog: &Program) -> Result<(Vec<Lane>, BoundsEvidence), String> {
         lanes.push(lane);
         arg_types.push(this_arg_types);
     }
+    ownership::analyze(prog, &lanes)?;
     Ok((
         lanes,
         BoundsEvidence {
@@ -3793,15 +3824,22 @@ fn assemble_inner(source: &str) -> Result<Program, String> {
             prog.schedule = prog.schedule.overlay(&hint);
             continue;
         }
-        if head == "arena" {
+        if head == "arena" || head == "own" {
             if cur_fn.is_some() {
                 return Err(format!("line {line}: arena directive inside a function"));
             }
             // arena NAME f64 COUNT gen KIND [PARAM]
+            // own   NAME vec_f64 COUNT gen KIND [PARAM]  (1.0.18
+            // owned buffer: same generator, kind = OWNED_ARENA_KIND)
             let parts = &tokens[1..];
-            if parts.len() < 5 || parts[1] != "f64" || parts[3] != "gen" {
+            let lane_ok = if head == "own" {
+                parts.get(1).map(|t| t.as_str()) == Some("vec_f64")
+            } else {
+                parts.get(1).map(|t| t.as_str()) == Some("f64")
+            };
+            if parts.len() < 5 || !lane_ok || parts[3] != "gen" {
                 return Err(format!(
-                    "line {line}: expected: arena NAME f64 COUNT gen KIND [PARAM]"
+                    "line {line}: expected: arena NAME f64 COUNT gen KIND [PARAM] | own NAME vec_f64 COUNT gen KIND [PARAM]"
                 ));
             }
             let count: u64 = parts[2]
@@ -3829,7 +3867,11 @@ fn assemble_inner(source: &str) -> Result<Program, String> {
             arenas.insert(parts[0].clone(), prog.arenas.len() as i32);
             prog.arenas.push(ArenaDesc {
                 count,
-                kind: 0,
+                kind: if head == "own" {
+                    ownership::OWNED_ARENA_KIND
+                } else {
+                    0
+                },
                 gen,
                 gen_param: param,
             });
@@ -4022,6 +4064,65 @@ fn assemble_inner(source: &str) -> Result<Program, String> {
             .strip_prefix('%')
             .unwrap_or(&tokens[0])
             .to_string();
+        // Ownership pseudo-ops (1.0.18) lower to load_arena frames
+        // with a flags byte; they are not new opcodes.
+        if tokens[2] == "own_snapshot" || tokens[2] == "own_mutate" {
+            let args: Vec<&str> = tokens[3..]
+                .iter()
+                .map(|t| t.as_str())
+                .filter(|t| *t != ",")
+                .collect();
+            if cur_fn.is_none() {
+                main_started = true;
+            }
+            let frame = if tokens[2] == "own_snapshot" {
+                if args.len() != 1 {
+                    return Err(format!(
+                        "line {line}: own_snapshot takes 1 argument (buffer name)"
+                    ));
+                }
+                let idx = *arenas
+                    .get(args[0])
+                    .ok_or_else(|| format!("line {line}: unknown owned buffer {}", args[0]))?;
+                if prog.arenas[idx as usize].kind != ownership::OWNED_ARENA_KIND {
+                    return Err(format!(
+                        "line {line}: {} is a plain arena, not an owned buffer (declare it with `own`)",
+                        args[0]
+                    ));
+                }
+                let mut f = Frame::new(Op::LoadArena, -1, -1, idx);
+                f.flags = ownership::OWN_SNAPSHOT;
+                f
+            } else {
+                if args.len() != 2 {
+                    return Err(format!(
+                        "line {line}: own_mutate takes 2 arguments (%token %vec)"
+                    ));
+                }
+                let token = resolve(&names, args[0], line)?;
+                let value = resolve(&names, args[1], line)?;
+                let token_frame = prog.frames.get(token as usize).copied().ok_or_else(|| {
+                    format!("line {line}: own_mutate token %{} is not a frame", args[0])
+                })?;
+                if token_frame.op != Op::LoadArena
+                    || !matches!(
+                        token_frame.flags,
+                        ownership::OWN_SNAPSHOT | ownership::OWN_MUTATE
+                    )
+                {
+                    return Err(format!(
+                        "line {line}: own_mutate token must come from own_snapshot/own_mutate"
+                    ));
+                }
+                let mut f = Frame::new(Op::LoadArena, token, value, token_frame.imm);
+                f.flags = ownership::OWN_MUTATE;
+                f
+            };
+            names.insert(name, prog.frames.len() as i32);
+            prog.frames.push(frame);
+            prog.frame_lines.push(line as u32);
+            continue;
+        }
         let op = Op::from_name(&tokens[2])
             .ok_or_else(|| format!("line {line}: unknown opcode {}", tokens[2]))?;
         let args: Vec<&str> = tokens[3..]
@@ -4363,7 +4464,11 @@ pub fn decompile(prog: &Program) -> String {
             3 => format!("const {}", a.gen_param),
             _ => "zeros".to_string(),
         };
-        out.push_str(&format!("arena a{i} f64 {} gen {gen}\n", a.count));
+        if a.kind == ownership::OWNED_ARENA_KIND {
+            out.push_str(&format!("own a{i} vec_f64 {} gen {gen}\n", a.count));
+        } else {
+            out.push_str(&format!("arena a{i} f64 {} gen {gen}\n", a.count));
+        }
     }
     for g in &prog.globals {
         let kw = if g.is_const { "const" } else { "global" };
@@ -4553,15 +4658,20 @@ pub fn decompile(prog: &Program) -> String {
                     out.push_str(&format!("{}}}\n", "  ".repeat(level)));
                 }
                 _ => {
-                    let args = frame_args(f);
+                    // Ownership pseudo-ops (1.0.18) ride load_arena
+                    // frames with a flags byte.
+                    let (op_name, args) =
+                        if f.op == Op::LoadArena && f.flags == ownership::OWN_SNAPSHOT {
+                            ("own_snapshot", format!("a{}", f.imm))
+                        } else if f.op == Op::LoadArena && f.flags == ownership::OWN_MUTATE {
+                            ("own_mutate", format!("%{} %{}", f.a, f.b))
+                        } else {
+                            (f.op.name(), frame_args(f))
+                        };
                     if args.is_empty() {
-                        out.push_str(&format!("{indent}%{i} = {}  # {}\n", f.op.name(), f.lane));
+                        out.push_str(&format!("{indent}%{i} = {op_name}  # {}\n", f.lane));
                     } else {
-                        out.push_str(&format!(
-                            "{indent}%{i} = {} {args}  # {}\n",
-                            f.op.name(),
-                            f.lane
-                        ));
+                        out.push_str(&format!("{indent}%{i} = {op_name} {args}  # {}\n", f.lane));
                     }
                 }
             }
@@ -5122,6 +5232,13 @@ struct Executor<'a, const TELEMETRY: bool> {
     /// the program's hint, possibly overlaid by the host
     /// (`PMD_SCHEDULE` / `run_with_schedule`). Advice only.
     schedule: EffectiveSchedule,
+    /// Owned-buffer store (1.0.18): arena index -> (generation,
+    /// current data). Lazily initialized from the arena generator;
+    /// fresh per run, like globals.
+    owned_store: HashMap<usize, (u64, Vec<f64>)>,
+    /// Token generation issued by each ownership frame executed
+    /// in this run: frame index -> (arena index, generation).
+    owned_tokens: HashMap<usize, (usize, u64)>,
 }
 
 impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
@@ -5155,6 +5272,8 @@ impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
             next_segment_id: 0,
             telemetry: None,
             schedule: host_schedule(&prog.schedule),
+            owned_store: HashMap::new(),
+            owned_tokens: HashMap::new(),
         }
     }
 }
@@ -5483,7 +5602,79 @@ impl<'a, const TELEMETRY: bool> Executor<'a, TELEMETRY> {
                     )
                 }
                 Op::ConstBytes => Value::Bytes(prog.strings[f.imm as usize].clone()),
-                Op::LoadArena => Value::VecF64(prog.arenas[f.imm as usize].generate()),
+                Op::LoadArena => {
+                    let arena = f.imm as usize;
+                    match f.flags {
+                        ownership::OWN_SNAPSHOT => {
+                            let (generation, data) = self
+                                .owned_store
+                                .entry(arena)
+                                .or_insert_with(|| (0, prog.arenas[arena].generate()));
+                            if *generation > 0 && data.is_empty() && prog.arenas[arena].count > 0 {
+                                // Unreachable in verified programs
+                                // (snapshot after mutation is a
+                                // verifier error); fail closed.
+                                return Err(format!(
+                                    "frame {pc}: own_snapshot of buffer a{arena} after mutation; use the own_mutate result as the new snapshot"
+                                ));
+                            }
+                            let snapshot = data.clone();
+                            let generation = *generation;
+                            self.owned_tokens.insert(pc, (arena, generation));
+                            Value::VecF64(snapshot)
+                        }
+                        ownership::OWN_MUTATE => {
+                            // Runtime generation check: never elided,
+                            // even though the verifier already rejects
+                            // statically provable stale tokens.
+                            let (token_arena, token_generation) = self
+                                .owned_tokens
+                                .get(&(f.a as usize))
+                                .copied()
+                                .ok_or_else(|| {
+                                    format!(
+                                        "frame {pc}: own_mutate token %{} was never issued by own_snapshot/own_mutate",
+                                        f.a
+                                    )
+                                })?;
+                            if token_arena != arena {
+                                return Err(format!(
+                                    "frame {pc}: ownership alias conflict: token belongs to buffer a{token_arena}, not a{arena}"
+                                ));
+                            }
+                            let new_data = match peek_slot(slots, start, f.b, pc)? {
+                                Value::VecF64(xs) => xs.clone(),
+                                other => {
+                                    return Err(format!(
+                                        "frame {pc}: own_mutate needs a vec<f64> value, got {}",
+                                        other.lane()
+                                    ))
+                                }
+                            };
+                            let entry = self
+                                .owned_store
+                                .entry(arena)
+                                .or_insert_with(|| (0, prog.arenas[arena].generate()));
+                            if token_generation != entry.0 {
+                                return Err(format!(
+                                    "frame {pc}: stale ownership token for buffer a{arena}: token generation {token_generation} but current generation is {}",
+                                    entry.0
+                                ));
+                            }
+                            entry.0 += 1;
+                            // The verifier rejects own_snapshot
+                            // after the first mutation, so the
+                            // store only needs the generation from
+                            // here on; keeping the data would cost
+                            // a full clone per mutation. The
+                            // generation check above stays.
+                            entry.1 = Vec::new();
+                            self.owned_tokens.insert(pc, (arena, entry.0));
+                            Value::VecF64(new_data)
+                        }
+                        _ => Value::VecF64(prog.arenas[arena].generate()),
+                    }
+                }
                 Op::Param => args
                     .get(f.imm as usize)
                     .cloned()

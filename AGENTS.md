@@ -1,6 +1,6 @@
 # AGENTS.md — writing Pmd as an AI agent
 
-Pmd 1.0.17 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
+Pmd 1.0.18 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
 language designed for AI agents to write software in. This file is the short
 operating manual for writing correct `.pds` programs. The full
 reference is `llms-full.txt`; the specification is `SPEC.md`; runnable
@@ -165,6 +165,30 @@ CLI subcommands with `--json`, and MCP tools of the same names:
   per CPU + compiler version + size. Report median/spread,
   speedup, tuning cost, and break-even honestly, including sizes
   where tuning does not help.
+
+## Versioned memory ownership (1.0.18)
+
+- Declare an owned `vec<f64>` buffer in main code only:
+  `own buf vec_f64 4 gen seq` (same generator kinds as arenas).
+  `%snap = own_snapshot buf` gives an immutable snapshot plus its
+  generation token; `%next = own_mutate %snap %vec` consumes the
+  live token, installs `%vec`, and returns the next generation's
+  snapshot/token. Thread the returned token into the next
+  mutation — never reuse an older snapshot as a token.
+- The verifier tracks the live token per buffer and rejects stale
+  tokens, alias conflicts (older snapshot), double mutation,
+  `own_snapshot` after a mutation (use the `own_mutate` result),
+  mutation inside a counted loop, conditional mutation followed
+  by more mutation, and ownership inside functions. Older
+  snapshots remain readable as ordinary vectors. The interpreter
+  runtime generation check is always on. No new opcodes; binary
+  format stays 1.2 (owned buffers use arena descriptor kind=1,
+  which older verifiers reject fail-closed).
+- `pmd ownership <file> [--json]` (MCP `ownership`, 20 tools
+  total) reports owned buffers and snapshot/mutate sites without
+  executing the program. Runnable example:
+  `examples/ownership.pds`. Scope is `vec<f64>` main-code buffers
+  only, not the whole heap.
 
 ## Performance (1.0.6)
 
