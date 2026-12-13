@@ -41,6 +41,13 @@
 //!   from another toolchain version, with unknown/extra fields, or
 //!   with any edited byte fail verification: re-certify with the
 //!   current toolchain instead of trusting a stale document.
+//!   Since 1.0.23 the certificate also carries `formalEvidence`:
+//!   exactly what the core-fragment proof checker (`src/formal.rs`)
+//!   recomputes — `proven_core` with a proof digest and step bound
+//!   for programs inside the 21-opcode i64/bool core fragment, or
+//!   `not_in_core_fragment` with the precise reason and no formal
+//!   claim. It never widens the guarantee to the other 95 opcodes,
+//!   native AOT code generation, or host memory safety.
 //! - **Deterministic replay** ([`make_recording`] /
 //!   [`replay_recording`]) — run a program recording every
 //!   capability effect in order (clock reads, random draws, file
@@ -287,6 +294,10 @@ fn certificate_body(prog: &Program) -> Result<JsonValue, String> {
             ]),
         ),
         (
+            "formalEvidence",
+            crate::formal::assess(prog).evidence_json(),
+        ),
+        (
             "scope",
             obj(vec![
                 (
@@ -297,6 +308,7 @@ fn certificate_body(prog: &Program) -> Result<JsonValue, String> {
                             "capabilitiesDeclared/capabilitiesUsed/effectSites are exactly what the verifier and audit recompute for that program",
                             "maxCallDepth/callBudget and the budget summary are the values declared in / computed from that program",
                             "boundsEvidence is exactly what constant + interval analysis recomputes for that program: proven_safe access sites are in bounds on every execution, runtime_checked sites rely on the runtime bounds check",
+                            "formalEvidence is exactly what the core-fragment proof checker recomputes for that program: when its status is proven_core, reference-semantics evaluation of the 21-opcode i64/bool core fragment is never stuck (defined errors only) within the stated step bound; when not_in_core_fragment, no formal guarantee is claimed",
                         ]
                         .iter()
                         .map(|g| text(*g))
@@ -313,6 +325,7 @@ fn certificate_body(prog: &Program) -> Result<JsonValue, String> {
                             "OS-level sandboxing: file paths and ffi run with host-process trust",
                             "safety of native AOT binaries built from the program (certify the source/.pd, build with the same toolchain)",
                             "whole-program memory safety: boundsEvidence covers the listed access sites only, not every memory operation of the host runtime",
+                            "formal soundness beyond the 21-opcode core fragment: the other 95 opcodes, native AOT code generation, and host-runtime memory safety are outside the formal theorem (see formalEvidence status)",
                         ]
                         .iter()
                         .map(|g| text(*g))
@@ -326,6 +339,7 @@ fn certificate_body(prog: &Program) -> Result<JsonValue, String> {
                             "the Pmd verifier and semantic fingerprint in verifierVersion",
                             "the SHA-256 digest seal (tamper-evidence for the document, not authenticity of the issuer)",
                             "the host runtime/interpreter or native runtime that executes the program",
+                            "the core proof checker and reference semantics (src/formal.rs) for formalEvidence, when its status is proven_core",
                         ]
                         .iter()
                         .map(|g| text(*g))
@@ -338,6 +352,7 @@ fn certificate_body(prog: &Program) -> Result<JsonValue, String> {
                         [
                             "the verifier is sound for the properties it checks (SSA order, lanes, capabilities, limits, statically proven array bounds)",
                             "runtime bounds/type checks remain enabled for everything not proven statically",
+                            "the formal reference semantics models the interpreter on the core fragment (agreement is differential-tested; native AOT output is not covered by the formal theorem)",
                         ]
                         .iter()
                         .map(|g| text(*g))
@@ -491,7 +506,7 @@ pub fn certificate_human(certificate: &JsonValue) -> String {
         _ => String::new(),
     };
     format!(
-        "proof certificate ({})\n  fingerprint: {}\n  pd sha256:   {}\n  frames: {}  verifier: {}\n  capabilities declared [{}] used [{}]\n  bounds: {} access site(s), {} proven safe, {} runtime-checked\n  limits: call_depth {} call_budget {}\n  digest: {}\n",
+        "proof certificate ({})\n  fingerprint: {}\n  pd sha256:   {}\n  frames: {}  verifier: {}\n  capabilities declared [{}] used [{}]\n  bounds: {} access site(s), {} proven safe, {} runtime-checked\n  formal: {} (21-opcode core fragment)\n  limits: call_depth {} call_budget {}\n  digest: {}\n",
         get_str("format"),
         get_str("fingerprint"),
         get_str("pdSha256"),
@@ -517,6 +532,11 @@ pub fn certificate_human(certificate: &JsonValue) -> String {
             .and_then(|b| b.get("runtimeChecked"))
             .map(canonical_json)
             .unwrap_or_default(),
+        certificate
+            .get("formalEvidence")
+            .and_then(|b| b.get("status"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("?"),
         certificate
             .get("maxCallDepth")
             .map(canonical_json)

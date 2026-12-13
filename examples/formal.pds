@@ -1,0 +1,27 @@
+# Formal soundness core fragment (1.0.23): only the 21 i64/bool
+# core opcodes, so `pmd formal examples/formal.pds` proves this
+# program never gets stuck in the reference semantics — it
+# completes or ends in a defined error (overflow, division by
+# zero, call depth, call budget). See docs/FORMAL.md.
+cap stdio
+limit call_depth 64
+limit call_budget 10000
+
+fn clamp_pos(i64) -> i64 {
+  %x = param 0
+  %zero = const_i64 0
+  %positive = cmp_gt_i %x %zero
+  %y = select %positive %x %zero
+  %out = return %y
+}
+
+%input = const_i64 -5
+%args = arg %input
+%clamped = call clamp_pos %args
+%ten = const_i64 10
+%sum = add_i %clamped %ten
+%big = cmp_gt_i %sum %ten
+%j = jump_if_false %big small
+%p1 = print_i %sum
+label small:
+%p2 = print_bool %big

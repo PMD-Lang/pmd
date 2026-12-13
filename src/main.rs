@@ -103,6 +103,18 @@ fn usage() -> ! {
                              columns, then filter+aggregate in
                              batches with zone-map block skipping;
                              PMD_COLUMNAR=off runs the row fallback
+  pmd formal <file> [--json] [--proof-out FILE]
+             [--check-proof FILE] [--eval]
+                             formal soundness for the 21-opcode
+                             i64/bool core fragment: prove, check
+                             the proof with the independent checker,
+                             and report the never-stuck guarantee
+                             with its step bound (exit 1 when the
+                             program is outside the fragment or a
+                             supplied proof is rejected; --eval also
+                             runs the reference semantics, capturing
+                             printed lines; does not run the
+                             interpreter)
   pmd telemetry <file> [--json]
                              run with opt-in per-instruction
                              telemetry: exact execution counts per
@@ -377,6 +389,7 @@ fn main() {
             "ownership" => cmd_ownership(&args[1..]),
             "zonemap" => cmd_zonemap(&args[1..]),
             "columnar" => cmd_columnar(&args[1..]),
+            "formal" => cmd_formal(&args[1..]),
             "debug" => cmd_debug(&args[1..], false),
             "trace" => cmd_debug(&args[1..], true),
             "mcp" => {
@@ -1503,6 +1516,150 @@ fn cmd_budget(args: &[String]) -> Result<(), String> {
     let report = pmd::agent::estimate_budget(&prog, &limits);
     print_report(json, &report.to_json(), &report.to_human())?;
     if report.passed() {
+        Ok(())
+    } else {
+        exit(1);
+    }
+}
+
+/// `pmd formal <file> [--json] [--proof-out FILE]
+/// [--check-proof FILE] [--eval]`: formal soundness verification
+/// for the 21-opcode i64/bool core fragment (1.0.23, see
+/// `pmd::formal` and `docs/FORMAL.md`). Without `--check-proof`,
+/// a typing-derivation proof is generated and re-validated by the
+/// independent checker; with it, the supplied proof document is
+/// checked against the program and never trusted. `--eval` also
+/// evaluates the reference semantics (printed lines captured, the
+/// interpreter is not run). Exit 1 when the program is outside
+/// the fragment or a supplied proof is rejected.
+fn cmd_formal(args: &[String]) -> Result<(), String> {
+    let mut json = false;
+    let mut eval = false;
+    let mut proof_out: Option<PathBuf> = None;
+    let mut check_proof: Option<PathBuf> = None;
+    let mut input: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--json" {
+            json = true;
+        } else if a == "--eval" {
+            eval = true;
+        } else if a == "--proof-out" {
+            i += 1;
+            proof_out = Some(PathBuf::from(
+                args.get(i).ok_or("--proof-out needs a path")?,
+            ));
+        } else if let Some(v) = a.strip_prefix("--proof-out=") {
+            proof_out = Some(PathBuf::from(v));
+        } else if a == "--check-proof" {
+            i += 1;
+            check_proof = Some(PathBuf::from(
+                args.get(i).ok_or("--check-proof needs a path")?,
+            ));
+        } else if let Some(v) = a.strip_prefix("--check-proof=") {
+            check_proof = Some(PathBuf::from(v));
+        } else if a.starts_with('-') {
+            return Err(format!("unknown formal option {a}"));
+        } else if input.is_none() {
+            input = Some(PathBuf::from(a));
+        } else {
+            return Err(format!("unexpected argument {a}"));
+        }
+        i += 1;
+    }
+    let path = input.ok_or(
+        "usage: pmd formal <file> [--json] [--proof-out FILE] [--check-proof FILE] [--eval]",
+    )?;
+    let prog = load(&path)?;
+
+    if let Some(proof_path) = &check_proof {
+        let text = fs::read_to_string(proof_path)
+            .map_err(|e| format!("cannot read {}: {e}", proof_path.display()))?;
+        let document = pmd::proof::parse_document(&text)
+            .map_err(|e| format!("{}: {e}", proof_path.display()))?;
+        let verdict = pmd::formal::FormalProof::from_json(&document)
+            .and_then(|proof| pmd::formal::check_proof(&prog, &proof));
+        match verdict {
+            Ok(mut report) => {
+                report.progress_cases_checked = pmd::formal::check_progress_lemmas()?;
+                let mut human = report.to_text();
+                human.push_str("  supplied proof: ACCEPTED by the independent checker\n");
+                print_report(json, &report.to_json(), &human)?;
+                return Ok(());
+            }
+            Err(e) => {
+                let document = pmd::JsonValue::Obj(vec![
+                    ("ok".to_string(), pmd::JsonValue::Bool(false)),
+                    ("eligible".to_string(), pmd::JsonValue::Bool(false)),
+                    (
+                        "status".to_string(),
+                        pmd::JsonValue::Str("proof_rejected".into()),
+                    ),
+                    ("reason".to_string(), pmd::JsonValue::Str(e.clone())),
+                ]);
+                print_report(
+                    json,
+                    &document,
+                    &format!("formal: supplied proof REJECTED\n  reason: {e}\n"),
+                )?;
+                exit(1);
+            }
+        }
+    }
+
+    let assessment = pmd::formal::assess(&prog);
+    if let (Some(out), Some(proof)) = (&proof_out, &assessment.proof) {
+        let document = pmd::stringify_json(&proof.to_json())?;
+        fs::write(out, format!("{document}\n"))
+            .map_err(|e| format!("cannot write {}: {e}", out.display()))?;
+    }
+    let evaluation = if eval && assessment.eligible {
+        Some(pmd::formal::eval_core(&prog)?)
+    } else {
+        None
+    };
+    if json {
+        let mut document = assessment.to_json();
+        if let pmd::JsonValue::Obj(pairs) = &mut document {
+            pairs.insert(
+                0,
+                ("ok".to_string(), pmd::JsonValue::Bool(assessment.eligible)),
+            );
+            if let Some(outcome) = &evaluation {
+                pairs.push(("evaluation".to_string(), outcome.to_json()));
+            }
+            if let Some(out) = &proof_out {
+                if assessment.eligible {
+                    pairs.push((
+                        "proofOut".to_string(),
+                        pmd::JsonValue::Str(out.display().to_string()),
+                    ));
+                }
+            }
+        }
+        println!("{}", pmd::stringify_json(&document)?);
+    } else {
+        print!("{}", assessment.to_text());
+        if let Some(outcome) = &evaluation {
+            println!(
+                "  reference-semantics evaluation ({} step(s)):",
+                outcome.steps
+            );
+            for line in &outcome.lines {
+                println!("    {line}");
+            }
+            if let Some(error) = &outcome.error {
+                println!("    defined error: {error}");
+            }
+        }
+        if let Some(out) = &proof_out {
+            if assessment.eligible {
+                println!("  proof written to {}", out.display());
+            }
+        }
+    }
+    if assessment.eligible {
         Ok(())
     } else {
         exit(1);

@@ -89,6 +89,13 @@
 //!   (`source`/`path`, columns `a0`, `a1`, ...) to typed columns and
 //!   run a filter+aggregate query in batches with zone-map block
 //!   skipping. Executes the query, never the program.
+//! - `formal` — formal soundness verification (1.0.23): prove a
+//!   program in the 21-opcode i64/bool core fragment and check the
+//!   proof with the independent checker, or check a supplied
+//!   `proof`; reports the never-stuck guarantee, step bound, and
+//!   scope. Outside the fragment is a structured result, not an
+//!   error. Never executes the interpreter (`eval: true` runs the
+//!   reference semantics, capturing printed lines).
 //! - `telemetry` — run with opt-in per-instruction telemetry
 //!   (1.0.16): exact execution counts per opcode/frame. Counts
 //!   only; no operand values are recorded.
@@ -596,6 +603,14 @@ fn tools_list() -> JsonValue {
                     ("json", prop("string", "JSON array of row objects to convert to columns. Mutually exclusive with source/path.")),
                     ("where", prop("string", "Filter spec, e.g. `score>90`, `name==ada`, `active==true`.")),
                     ("agg", prop("string", "Aggregate spec: count, sum:col, min:col, max:col, or avg:col.")),
+                ]),
+            ),
+            tool(
+                "formal",
+                "Formal soundness verification (1.0.23) for the 21-opcode i64/bool core fragment (const_i64, const_bool, param, arg, arg_push, call, return, add_i, sub_i, mul_i, div_i, cmp_gt_i, cmp_lt_i, cmp_eq_i, select, not_bool, and_bool, or_bool, jump_if_false, print_i, print_bool; stdio only, definedness/dominance required, functions end in return): generates a typing-derivation proof object and re-validates it with the independent checker, returning the never-stuck guarantee (reference-semantics evaluation completes or ends in a defined error: overflow, division by zero, call depth, call budget) with its frame-step bound, proof digest, and explicit not-covered scope. Pass `proof` (object or JSON text) to check a supplied proof instead — forged/edited/wrong-program proofs are rejected. `eval: true` also evaluates the reference semantics and returns printed lines/steps. A program outside the fragment returns eligible:false with the precise reason (not an error). The other 95 opcodes, native AOT codegen, and host memory safety are not covered. Never executes the interpreter.",
+                program_schema(vec![
+                    ("proof", obj(vec![("description", text("A formal proof object (pmd-formal-proof/1), or its JSON text, to check against the program instead of generating one."))])),
+                    ("eval", prop("boolean", "Also evaluate the reference semantics and return printed lines, last value, defined error, and step count. Default: false.")),
                 ]),
             ),
             tool(
@@ -1578,6 +1593,94 @@ fn ownership_tool(args: &JsonValue) -> JsonValue {
     }
 }
 
+/// `formal`: formal soundness verification for the 21-opcode
+/// i64/bool core fragment (1.0.23, see `crate::formal`). Without
+/// a supplied `proof`, generates a proof and re-validates it with
+/// the independent checker; with one, checks it and never trusts
+/// it. Outside the fragment is a structured result. Never
+/// executes the interpreter; `eval` runs the reference semantics.
+fn formal_tool(args: &JsonValue) -> JsonValue {
+    let prog = match load_from_arguments(args) {
+        Ok(prog) => prog,
+        Err(e) => return tool_error(e),
+    };
+    let eval = match args.get("eval") {
+        None => false,
+        Some(JsonValue::Bool(b)) => *b,
+        Some(_) => return tool_error("`eval` must be a boolean".into()),
+    };
+    if let Some(proof_arg) = args.get("proof") {
+        let document = match proof_arg {
+            JsonValue::Str(text) => match parse_json(text) {
+                Ok(doc) => doc,
+                Err(e) => return tool_error(format!("`proof` is not valid JSON: {e}")),
+            },
+            other => other.clone(),
+        };
+        let verdict = crate::formal::FormalProof::from_json(&document)
+            .and_then(|proof| crate::formal::check_proof(&prog, &proof));
+        return match verdict {
+            Ok(mut report) => {
+                match crate::formal::check_progress_lemmas() {
+                    Ok(cases) => report.progress_cases_checked = cases,
+                    Err(e) => return tool_error(e),
+                }
+                let mut structured = report.to_json();
+                if let JsonValue::Obj(pairs) = &mut structured {
+                    pairs.insert(0, ("ok".to_string(), JsonValue::Bool(true)));
+                    pairs.push(("suppliedProof".to_string(), text("accepted")));
+                }
+                let human = format!(
+                    "{}  supplied proof: ACCEPTED by the independent checker\n",
+                    report.to_text()
+                );
+                tool_result(structured, human, false)
+            }
+            Err(e) => {
+                let structured = obj(vec![
+                    ("ok", JsonValue::Bool(false)),
+                    ("eligible", JsonValue::Bool(false)),
+                    ("status", text("proof_rejected")),
+                    ("reason", text(e.clone())),
+                ]);
+                tool_result(
+                    structured,
+                    format!("formal: supplied proof REJECTED\n  reason: {e}\n"),
+                    true,
+                )
+            }
+        };
+    }
+    let assessment = crate::formal::assess(&prog);
+    let mut structured = assessment.to_json();
+    let mut human = assessment.to_text();
+    if let JsonValue::Obj(pairs) = &mut structured {
+        pairs.insert(0, ("ok".to_string(), JsonValue::Bool(assessment.eligible)));
+        if let Some(proof) = &assessment.proof {
+            pairs.push(("proof".to_string(), proof.to_json()));
+        }
+        if eval && assessment.eligible {
+            match crate::formal::eval_core(&prog) {
+                Ok(outcome) => {
+                    human.push_str(&format!(
+                        "  reference-semantics evaluation ({} step(s)):\n",
+                        outcome.steps
+                    ));
+                    for line in &outcome.lines {
+                        human.push_str(&format!("    {line}\n"));
+                    }
+                    if let Some(error) = &outcome.error {
+                        human.push_str(&format!("    defined error: {error}\n"));
+                    }
+                    pairs.push(("evaluation".to_string(), outcome.to_json()));
+                }
+                Err(e) => return tool_error(e),
+            }
+        }
+    }
+    tool_result(structured, human, false)
+}
+
 /// `columnar`: columnar execution evidence (1.0.22, see
 /// `crate::columnar`). Executes the query, never the program.
 fn columnar_tool(args: &JsonValue) -> JsonValue {
@@ -1927,6 +2030,7 @@ fn call_tool(name: &str, args: &JsonValue) -> Result<JsonValue, (i64, String)> {
         "autotune" => Ok(autotune_tool(args)),
         "ownership" => Ok(ownership_tool(args)),
         "columnar" => Ok(columnar_tool(args)),
+        "formal" => Ok(formal_tool(args)),
         "fmt" => {
             let source = match args.get("source") {
                 Some(JsonValue::Str(s)) => s.clone(),
@@ -1951,7 +2055,7 @@ fn call_tool(name: &str, args: &JsonValue) -> Result<JsonValue, (i64, String)> {
         other => Err((
             -32602,
             format!(
-                "unknown tool {other:?} (available: check, run, inspect, fmt, decompile, new, benchmark, explain, repair, audit, diff, budget, certify, verify_cert, record, replay, difftest, telemetry, autotune, ownership, columnar)"
+                "unknown tool {other:?} (available: check, run, inspect, fmt, decompile, new, benchmark, explain, repair, audit, diff, budget, certify, verify_cert, record, replay, difftest, telemetry, autotune, ownership, columnar, formal)"
             ),
         )),
     }

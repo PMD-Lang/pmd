@@ -609,7 +609,7 @@ fn mcp_tools_list_has_twenty_one_tools() {
             .collect(),
         _ => panic!("tools is not an array"),
     };
-    assert_eq!(names.len(), 21);
+    assert_eq!(names.len(), 22);
     for expected in [
         "repair",
         "audit",

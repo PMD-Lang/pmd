@@ -41,6 +41,7 @@ pub mod aot;
 pub mod columnar;
 pub mod debug;
 pub mod difftest;
+pub mod formal;
 #[path = "fmt.rs"]
 pub mod formatter;
 pub mod http;

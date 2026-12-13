@@ -1,6 +1,6 @@
 # AGENTS.md — writing Pmd as an AI agent
 
-Pmd 1.0.22 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
+Pmd 1.0.23 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
 language designed for AI agents to write software in. This file is the short
 operating manual for writing correct `.pds` programs. The full
 reference is `llms-full.txt`; the specification is `SPEC.md`; runnable
@@ -259,6 +259,35 @@ CLI subcommands with `--json`, and MCP tools of the same names:
   fallback. Conversion costs real time — a single query on
   fresh data loses to the row scan; reuse the table. No new
   opcodes (116), binary format 1.2, native AOT unchanged.
+
+## Formal soundness verification (1.0.23)
+
+- The formal core fragment is 21 i64/bool opcodes (`const_i64`,
+  `const_bool`, `param`, `arg`, `arg_push`, `call`, `return`,
+  `add_i`, `sub_i`, `mul_i`, `div_i`, `cmp_gt_i`, `cmp_lt_i`,
+  `cmp_eq_i`, `select`, `not_bool`, `and_bool`, `or_bool`,
+  `jump_if_false`, `print_i`, `print_bool`), `stdio` only, no
+  arenas/globals/captures, i64/bool signatures, definedness
+  (no jump may skip an operand's definition), jumps strictly
+  inside their segment, and functions ending in `return`.
+- `pmd formal <file> [--json] [--proof-out FILE] [--eval]` and
+  MCP `formal` (22 tools total) generate a typing-derivation
+  proof object and re-validate it with an independent checker;
+  `--check-proof FILE` (MCP `proof` argument) checks a supplied
+  proof and rejects forged/edited/resealed/wrong-program proofs.
+  The guarantee is scoped: reference-semantics evaluation is
+  never stuck — it completes or ends in a defined error
+  (overflow, division by zero, call depth, call budget) within
+  `(call_budget + 1) * frames` steps. It does not cover the
+  other 95 opcodes, native AOT codegen, or host memory safety.
+  Outside the fragment returns the precise reason, not a
+  verifier failure. Full statement, semantics, typing rules,
+  proof sketch, and TCB: `docs/FORMAL.md`; example:
+  `examples/formal.pds`.
+- Proof certificates carry `formalEvidence` beside
+  `boundsEvidence` (`proven_core` or `not_in_core_fragment`
+  with the reason), recomputed by `verify-cert`. No new
+  opcodes (116), binary format 1.2 unchanged.
 
 ## Performance (1.0.6)
 

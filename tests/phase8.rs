@@ -557,7 +557,7 @@ fn mcp_resources_and_prompts_over_stdio() {
     }
     // Tools still work alongside resources/prompts.
     let tools = as_arr(get(get(by_id(12.0), "result"), "tools"));
-    assert_eq!(tools.len(), 21);
+    assert_eq!(tools.len(), 22);
 }
 
 fn lsp_exchange(messages: &[String]) -> Vec<JsonValue> {

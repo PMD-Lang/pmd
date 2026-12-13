@@ -7,6 +7,70 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 for the toolchain. The `.pd` binary format is versioned separately; see
 `SPEC.md`.
 
+## [1.0.23] - 2026-12-13
+
+Formal soundness verification for a core opcode fragment.
+Binary format 1.2 and the 116-opcode set are unchanged: there
+is no new opcode, native AOT is unchanged, and program semantics
+do not change. MCP grows from 21 to 22 tools.
+
+### Added
+
+- **Formal soundness verification**: a 21-opcode `i64`/`bool`
+  core fragment (`const_i64`, `const_bool`, `param`, `arg`,
+  `arg_push`, `call`, `return`, `add_i`, `sub_i`, `mul_i`,
+  `div_i`, `cmp_gt_i`, `cmp_lt_i`, `cmp_eq_i`, `select`,
+  `not_bool`, `and_bool`, `or_bool`, `jump_if_false`,
+  `print_i`, `print_bool`; `stdio` only, no
+  arenas/globals/captures, `i64`/`bool` signatures,
+  definedness/dominance required, jumps strictly inside their
+  segment, functions ending in `return`) carries a
+  typing-derivation proof object (`pmd-formal-proof/1`) that an
+  independent checker re-derives from the program without
+  calling the prover or the general verifier. Forged, edited,
+  resealed, stale-version, or wrong-program proofs are
+  rejected; the digest seal is tamper-evidence, not the basis
+  of trust. Theorem `core-soundness/1`: with an accepted proof,
+  reference-semantics evaluation is never stuck — it completes
+  or ends in a defined error (integer overflow, division by
+  zero, call depth, call budget) within
+  `(call_budget + 1) * frames` steps. 358 progress cases over
+  boundary values are machine-checked on every assessment;
+  agreement with the interpreter on the fragment is
+  differential-tested. The induction argument is a documented
+  proof sketch, not a proof-assistant development. Surfaces:
+  `pmd formal <file> [--json] [--proof-out FILE]
+  [--check-proof FILE] [--eval]`, the MCP `formal` tool (22
+  tools total), and certificate `formalEvidence`
+  (`proven_core` / `not_in_core_fragment` with the precise
+  reason) beside `boundsEvidence`, recomputed by
+  `verify-cert`. The other 95 opcodes, native AOT code
+  generation, and host memory safety are explicitly not
+  covered. Full statement, semantics, typing rules, and
+  trusted computing base: `docs/FORMAL.md` and SPEC.md
+  section 26. Example: `examples/formal.pds`.
+
+### Measured
+
+- Same-session, shared AMD EPYC VM, host-kernel measurement
+  (`cargo run --release --example formal_bench`, median of
+  51 repetitions below 50k frames, 15 at 100k): proving and
+  checking are single passes plus a dominance sweep. At
+  100,000 frames, prove takes about 52.5 ms, independent
+  check about 41.3 ms, full assessment (prove + check) about
+  92.7 ms for a straight-line chain and about 120.3 ms for a
+  jump-heavy shape, against about 3.7-9.3 ms for the general
+  verifier on the same programs; the 358 progress cases cost
+  about 5.3 ms on first use per process and are cached
+  afterwards. There is no run-time cost: nothing is added to
+  program execution, native or interpreted. Full table in
+  `benchmarks/RESULTS.md`.
+- Focused regression gate against a same-session 1.0.22
+  baseline: no workload regressed beyond shared-host noise
+  (formal verification adds no run-time cost).
+  Verification: difftest seed 20261213 passes 10,000/10,000 +
+  200 native; 273 tests.
+
 ## [1.0.22] - 2026-12-13
 
 Columnar execution. Binary format 1.2 and the 116-opcode set are

@@ -1,7 +1,7 @@
-# Pmd — known limitations and honest scope (1.0.22)
+# Pmd — known limitations and honest scope (1.0.23)
 
 This page states what Pmd does **not** do, or has not proven, as of
-1.0.22. It exists so nobody has to infer guarantees from marketing
+1.0.23. It exists so nobody has to infer guarantees from marketing
 copy. Items are keyed to the v1.0.13 technical review IDs
 (PMD-001..013) where applicable. The normative specification is
 `SPEC.md`; measured performance is in `benchmarks/RESULTS.md`.
@@ -79,7 +79,9 @@ interpreter and native AOT against an independent oracle; the
 Generated programs use only the `stdio` capability and exact
 binary fractions, so this does not cover file/clock/random/FFI
 effects, NaN/Inf generation, concurrency, 100,000 fuzz inputs, or
-formal verification of code generation. Parser/decoder fuzzing
+formal verification of code generation (the 1.0.23 formal result
+below covers a 21-opcode core fragment in a reference semantics,
+not code generation). Parser/decoder fuzzing
 (600 mutated sources, 300 random `.pd` inputs, every truncation
 and single-byte flip of a valid `.pd` — all must fail cleanly,
 never panic) remains CI-sized. Treat "tests pass" as regression
@@ -119,10 +121,13 @@ A certificate guarantees only that the exact program identified
 by its semantic fingerprint + `.pd` SHA-256 passes the Pmd
 verifier at the named `verifierVersion`, declares/uses exactly
 the listed capabilities and effect sites, and carries the listed
-call limits, budget summary, and `boundsEvidence` (access sites
+call limits, budget summary, `boundsEvidence` (access sites
 proven safe by constant + interval analysis vs left to the
 runtime check; evidence about the listed sites only, not
-whole-program memory safety). The full scope — guarantees,
+whole-program memory safety), and `formalEvidence` (1.0.23:
+`proven_core` with a proof digest and step bound for programs
+inside the 21-opcode core fragment, or `not_in_core_fragment`
+with the reason and no formal claim). The full scope — guarantees,
 non-guarantees, trusted computing base (verifier + fingerprint
 code, SHA-256 seal, host runtime), and assumptions — is embedded
 in every certificate as the `scope` object and recomputed during
@@ -134,6 +139,40 @@ another toolchain version, with edited bytes, changed
 capabilities, unknown fields, or a mismatched program fail
 verification; re-certify with the current toolchain.
 
+## Formal soundness verification (1.0.23)
+
+The formal result is deliberately narrow. It covers a
+21-opcode `i64`/`bool` core fragment (`const_i64`, `const_bool`,
+`param`, `arg`, `arg_push`, `call`, `return`, `add_i`, `sub_i`,
+`mul_i`, `div_i`, `cmp_gt_i`, `cmp_lt_i`, `cmp_eq_i`, `select`,
+`not_bool`, `and_bool`, `or_bool`, `jump_if_false`, `print_i`,
+`print_bool`), `stdio` only, no arenas/globals/captures,
+definedness/dominance required (a jump that skips an operand's
+definition is outside the fragment, even though the general
+verifier accepts it and the interpreter raises a defined
+error), jumps strictly inside their segment, and functions
+ending in `return`. For such a program, a typing-derivation
+proof object is re-validated by an independent checker that
+re-derives every premise from the program; forged, edited,
+resealed, stale, or wrong-program proofs are rejected. The
+theorem (`core-soundness/1`) is that reference-semantics
+evaluation is never stuck: it completes or ends in a defined
+error (overflow, division by zero, call depth, call budget)
+within `(call_budget + 1) * frames` steps. Honest limits: the
+other 95 opcodes, native AOT code generation, and host memory
+safety are not covered; agreement between the reference
+semantics and the interpreter is differential-tested, not
+proved; 358 progress cases over boundary values are
+machine-checked, but the induction argument is a documented
+proof sketch (`docs/FORMAL.md`), not a proof-assistant
+development; and the trusted computing base includes the
+checker/reference semantics in `src/formal.rs`, the shared
+program representation and assembler/decoder, the SHA-256
+seal, and Rust checked arithmetic. Most real programs use
+opcodes outside the fragment and carry no formal guarantee;
+every surface (`pmd formal`, MCP `formal`, certificate
+`formalEvidence`) says so with the precise reason.
+
 ## Capabilities are a manifest, not a sandbox
 
 Capability declarations are verified before execution and bound
@@ -144,7 +183,7 @@ CPU/RAM/I/O quotas beyond call depth/budget and loop bounds.
 Run untrusted Pmd the way you would run untrusted native code:
 in an OS-level sandbox you control.
 
-## Compiler techniques: shipped scope and remaining work (1.0.22)
+## Compiler techniques: shipped scope and remaining work (1.0.23)
 
 Shipped in 1.0.16: differential testing engine, static bounds
 evidence, per-instruction telemetry. Shipped in 1.0.17: hardware
@@ -156,6 +195,8 @@ spill home, intervals truncated at calls/merges/loop boundaries,
 PMD_REGALLOC=off fallback; AArch64 keeps frame-slot emission).
 Shipped in 1.0.21: ZoneMap block skipping (below).
 Shipped in 1.0.22: columnar execution (below).
+Shipped in 1.0.23: formal soundness verification for the
+21-opcode core fragment (above).
 Honest scope of fusion: native x86_64 only — fused chains of up to
 three binops with an optional cmp/select_zero filter ending in
 reduce_sum or a vector result, bare filter-reduce, map-reduce, and
@@ -215,11 +256,11 @@ query loses to the row scan (first-query ratio about 0.2x) and
 the table pays off only across repeated queries (break-even
 roughly 5-8 queries at 1M rows; small tables never pay).
 `PMD_COLUMNAR=off` runs the row-wise fallback with identical
-results. Not implemented, in planned order: formal soundness
-verification (no
-machine-checked proof of verifier or codegen soundness exists;
-certificates state their scope and trusted computing base
-instead). No claim is made that Pmd is faster than C or Rust on
+results. Formal soundness verification shipped in 1.0.23 for
+the core fragment only (above); there is still no
+machine-checked proof of whole-verifier or codegen soundness,
+and certificates state their scope and trusted computing base
+for everything outside the fragment. No claim is made that Pmd is faster than C or Rust on
 any workload without a same-algorithm, same-thread-count
 measurement; see `benchmarks/RESULTS.md`.
 

@@ -688,7 +688,7 @@ program is served static-only. `examples/web_server/` is the same
 project, checked into the repo and exercised by the test suite over
 real TCP on an ephemeral port.
 
-## 11. MCP server (Phase 5 tools, Phase 8 resources/prompts, 1.0.3 agent analysis tools, 1.0.4 proof/replay tools, 1.0.16 difftest/telemetry tools, 1.0.17 autotune tool, 1.0.18 ownership tool)
+## 11. MCP server (Phase 5 tools, Phase 8 resources/prompts, 1.0.3 agent analysis tools, 1.0.4 proof/replay tools, 1.0.16 difftest/telemetry tools, 1.0.17 autotune tool, 1.0.18 ownership tool, 1.0.22 columnar tool, 1.0.23 formal tool)
 
 `pmd mcp` serves the Model Context Protocol over stdio: JSON-RPC 2.0,
 one message per line, no external dependencies. Methods:
@@ -778,9 +778,17 @@ information as `(source line N)` plus a `; hint: ...` suffix.
   §21): owned `vec<f64>` buffers plus every
   `own_snapshot`/`own_mutate` site with its token frame. Analysis
   only; never executes the program.
+- `columnar` — columnar execution (1.0.22, §25): filter+aggregate
+  over JSON/SQLite rows or a program's arena buffers. Executes
+  the query, never the program.
+- `formal` — formal soundness verification (1.0.23, §26): prove a
+  program in the 21-opcode i64/bool core fragment and check the
+  proof with the independent checker, or check a supplied
+  `proof`; `eval` runs the reference semantics. Never executes
+  the interpreter.
 
 The four analysis tools never execute the program they analyze and
-write no files. The server exposes 20 tools in total. `record`
+write no files. The server exposes 22 tools in total. `record`
 and `telemetry` execute like `run`; `replay` touches nothing
 outside; `difftest` executes only its own generated stdio-only
 programs; `autotune` measures only its own vector workload.
@@ -1205,6 +1213,7 @@ for it. The certificate format is `pmd-proof-certificate/1`:
 | `maxCallDepth`, `callBudget` | declared call limits |
 | `budget` | budget summary: `estimatedExecutedFrames`, `estimatedCalls`, `arenaBytes`, `unknowns` (§16) |
 | `boundsEvidence` | static bounds evidence (1.0.16): `totalAccessSites`, `provenSafe`, `runtimeChecked`, per-site `frame`/`op`/`status`/`indexInterval`/`length`, `method` (§19) |
+| `formalEvidence` | formal core-fragment evidence (1.0.23): `status` (`proven_core` / `not_in_core_fragment`), `theorem`, `coreOpcodeCount`, `framesChecked`, `stepBound`, `proofDigest`, `progressCasesChecked`, `reason`, `method` (§26) |
 | `formatVersion` | `.pd` format version (`1.2`) |
 | `pmdVersion`, `verifierVersion` | issuing toolchain / verifier version |
 | `scope` | guarantees, non-guarantees, trusted computing base, and assumptions (1.0.15; recomputed and required to match exactly) |
@@ -1226,8 +1235,11 @@ re-certify instead of trusting an old document).
 Scope, precisely: a valid certificate guarantees only that the
 exact program identified by `fingerprint` + `pdSha256` passes the
 verifier at `verifierVersion`, declares/uses exactly the listed
-capabilities and effect sites, and carries the listed call limits
-budget summary, and bounds evidence. It does not guarantee program correctness,
+capabilities and effect sites, and carries the listed call limits,
+budget summary, bounds evidence, and formal evidence. When
+`formalEvidence.status` is `proven_core`, it additionally
+guarantees the §26 core-fragment theorem for that program; when
+`not_in_core_fragment`, no formal guarantee is claimed. It does not guarantee program correctness,
 approval by any trusted party, termination or any wall-clock
 bound, or OS-level sandboxing (file paths and `ffi` run with
 host-process trust). The trusted computing base is the verifier +
@@ -1704,3 +1716,59 @@ unchanged. `PMD_COLUMNAR=off` selects the row-wise fallback with
 identical results. Conversion cost is real: measured numbers,
 including the first-query loss against the row scan and the
 repeated-query break-even, are in `benchmarks/RESULTS.md`.
+
+## 26. Formal soundness verification (1.0.23)
+
+Formal soundness verification covers a 21-opcode core fragment —
+`const_i64`, `const_bool`, `param`, `arg`, `arg_push`, `call`,
+`return`, `add_i`, `sub_i`, `mul_i`, `div_i`, `cmp_gt_i`,
+`cmp_lt_i`, `cmp_eq_i`, `select`, `not_bool`, `and_bool`,
+`or_bool`, `jump_if_false`, `print_i`, `print_bool` — over `i64`
+and `bool` values, with `stdio` as the only declarable
+capability, no arenas/globals/captures, `i64`/`bool` function
+signatures, call limits in range, SSA-order operands with
+definedness (dominance: no forward jump may skip an operand's
+definition on the way to its use), jumps landing strictly inside
+their segment, and every function ending in a `return` frame.
+The full fragment definition, reference semantics, typing rules,
+and trusted computing base are normative in `docs/FORMAL.md`;
+this section summarizes the guarantee and the surfaces.
+
+A fragment program carries a machine-checkable proof object
+(`pmd-formal-proof/1`): a typing derivation with one step per
+frame (opcode, inferred lane, rule name), bound to the exact
+program encoding by its `.pd` SHA-256 and sealed with a digest.
+The independent checker in `src/formal.rs` re-derives every
+premise from the program — segment layout, SSA order, dominance,
+operand lanes, call signatures, capability, limits — without
+calling the prover or the general verifier, and requires every
+proof step to match. Forged, edited, resealed, stale-version, or
+wrong-program proofs are rejected; the digest seal is
+tamper-evidence, not the basis of trust.
+
+**Theorem (`core-soundness/1`).** If the checker accepts a proof
+for a program, evaluating it in the reference semantics of
+`docs/FORMAL.md` is never stuck: it completes normally or ends
+in a defined error (integer overflow, integer division by zero,
+call-depth limit, call-budget limit), within
+`(call_budget + 1) * frames` frame steps. The argument is
+progress and preservation over the derivation plus a dominance
+lemma and the forward-jump step bound; 358 progress cases over
+boundary values are machine-checked on every assessment, and
+agreement with the interpreter on the fragment is
+differential-tested. The induction argument is a documented
+proof sketch, not a proof-assistant development, and no such
+claim is made.
+
+Surfaces: `pmd formal <file> [--json] [--proof-out FILE]
+[--check-proof FILE] [--eval]` (exit 1 outside the fragment or
+on a rejected supplied proof; `--eval` runs the reference
+semantics, never the interpreter), the MCP `formal` tool (22
+tools total; outside the fragment is a structured
+`eligible: false` result with the precise reason), and the
+certificate `formalEvidence` field (§17). Explicitly not
+covered: the other 95 opcodes, native AOT code generation on
+any target, whole-program memory safety of the host runtime,
+and program correctness. No opcode is added (116), binary
+format 1.2 is unchanged, and measured proving/checking costs
+are in `benchmarks/RESULTS.md`.

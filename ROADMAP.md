@@ -1,6 +1,6 @@
 # Pmd Roadmap
 
-This roadmap describes where Pmd Language is today (version 1.0.22,
+This roadmap describes where Pmd Language is today (version 1.0.23,
 released 2026-12-13) and what is planned next. It follows section 18 of
 [`SPEC.md`](SPEC.md), which remains the normative description of the
 format, opcodes, and verifier rules. Items below are intentions, not
@@ -8,7 +8,7 @@ release commitments; ordering may change as the design settles.
 
 ## Where Pmd is now
 
-Pmd 1.0.22 is a working language and toolchain core:
+Pmd 1.0.23 is a working language and toolchain core:
 
 - **Format and language.** The `.pd` binary format (version 1.2) with
   fixed 16-byte instruction frames, a symbolic `.pds` assembler form, and
@@ -35,13 +35,14 @@ Pmd 1.0.22 is a working language and toolchain core:
 - **Tooling.** One `pmd` binary provides the interpreter, AOT compiler,
   package manager (path, registry, and git dependencies with a checksum
   lockfile), MCP server (`pmd mcp`, stdio, with tools, resources, and
-  prompts; 21 tools including the 1.0.16 differential testing
+  prompts; 22 tools including the 1.0.16 differential testing
   engine, per-instruction telemetry, the 1.0.17 autotuner, the
-  1.0.18 ownership evidence tool, and the 1.0.22 columnar
-  execution tool), LSP server (diagnostics,
-  formatting, completion, hover, definition), formatter, a
-  frame-level debugger/tracer, proof certificates with static
-  bounds evidence, and deterministic replay. Building
+  1.0.18 ownership evidence tool, the 1.0.22 columnar
+  execution tool, and the 1.0.23 formal soundness tool), LSP
+  server (diagnostics, formatting, completion, hover,
+  definition), formatter, a frame-level debugger/tracer, proof
+  certificates with static bounds evidence and formal
+  core-fragment evidence, and deterministic replay. Building
   Pmd itself needs only Cargo; there are no external crate dependencies.
 - **Releases.** Musl tarballs for x86_64 and AArch64, a glibc dynamic
   x86_64 tarball, an amd64 `.deb`,
@@ -79,6 +80,15 @@ These are documented honestly so users can plan around them:
   sync, and caches package info per session. The debugger is frame-level
   and interpreter-only. Lambda payloads are JSON text up to 6 MiB and
   have been verified against a mock runtime API.
+- Formal soundness verification (1.0.23) covers only a
+  21-opcode i64/bool core fragment with definedness/dominance
+  required: a machine-checked typing derivation and an
+  independent checker guarantee reference-semantics evaluation
+  is never stuck (defined errors only) within a stated step
+  bound. The other 95 opcodes, native AOT code generation, and
+  host memory safety are outside the theorem, and the induction
+  argument is a documented proof sketch, not a proof-assistant
+  development (see `docs/FORMAL.md`).
 - There is no mutable aliasing (arrays and JSON are copy-on-write,
   captures are copies); versioned ownership (1.0.18) covers owned
   `vec<f64>` buffers in main code only, not the whole heap, and
@@ -110,10 +120,18 @@ replacement for a mature toolchain.
   1.0.22 (host/CLI/MCP typed-column engine over JSON/SQLite rows
   and arena buffers, batch filter+aggregate with zone-map
   skipping, row-wise fallback; conversion cost and break-even
-  measured in benchmarks/RESULTS.md). Next, gated by
-  `pmd difftest` and same-session benchmarks: formal soundness
-  work on a small opcode subset with an explicit trusted
-  computing base. It does not exist today.
+  measured in benchmarks/RESULTS.md), and formal soundness
+  verification shipped in 1.0.23 (21-opcode i64/bool core
+  fragment, typing-derivation proof objects re-validated by an
+  independent checker, never-stuck theorem with a step bound,
+  explicit trusted computing base; see `docs/FORMAL.md`). That
+  completes the compiler-evidence sequence as planned:
+  linear-scan register allocation (1.0.20), ZoneMap block
+  skipping (1.0.21), columnar execution (1.0.22), formal
+  soundness verification (1.0.23). Widening the formal fragment
+  beyond the core, or a proof-assistant development of the
+  induction, would be new work gated by the same difftest and
+  benchmark discipline; neither exists today.
 
 - **Richer types:** generic closure signatures and generic result types,
   beyond today's fixed `fn(i64) -> i64` closures and `result_i64`.

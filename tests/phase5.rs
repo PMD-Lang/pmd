@@ -460,6 +460,7 @@ fn mcp_protocol_and_tools() {
             "autotune",
             "ownership",
             "columnar",
+            "formal",
             "telemetry"
         ]
     );

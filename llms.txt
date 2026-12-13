@@ -1,6 +1,6 @@
 # Pmd
 
-> Pmd (`.pd`) 1.0.22 is a general-purpose programming language designed
+> Pmd (`.pd`) 1.0.23 is a general-purpose programming language designed
 > for AI agents to write software in. Programs are fixed 16-byte
 > (128-bit) binary instruction frames in SSA form — 116 opcodes, typed
 > lanes, declared capabilities, bounded recursion — verified in a
@@ -14,7 +14,7 @@
 - Source: https://github.com/PMD-Lang/pmd
 - Contact: thuong@pmdlang.com
 - License: MIT OR Apache-2.0
-- Current release: Pmd 1.0.22
+- Current release: Pmd 1.0.23
 
 ## Performance (1.0.6 benchmarks)
 
@@ -50,11 +50,11 @@ Pmd `/api/hello` 4964 req/s vs Go `net/http` 4893 (`/health`
 - [SPEC.md](https://github.com/PMD-Lang/pmd/blob/main/SPEC.md):
   the complete language specification (binary format version 1.2, verifier
   rules, assembler syntax, AOT, HTTP, MCP, packages, LSP, Lambda).
-- MCP server: run `pmd mcp` (stdio, JSON-RPC 2.0). Tools (20):
+- MCP server: run `pmd mcp` (stdio, JSON-RPC 2.0). Tools (22):
   `check`, `run`, `inspect`, `fmt`, `decompile`, `new`, `benchmark`,
   `explain`, `repair`, `audit`, `diff`, `budget`, `certify`,
   `verify_cert`, `record`, `replay`, `difftest`, `telemetry`, `autotune`,
-  `ownership`. The four analysis tools never
+  `ownership`, `columnar`, `formal`. The four analysis tools never
   execute the program: `repair` returns machine-readable patches for
   a broken program and applies safe fixes (unambiguous verified
   typo) until it verifies; repair never adds a capability by
@@ -132,7 +132,16 @@ Pmd `/api/hello` 4964 req/s vs Go `net/http` 4893 (`/health`
   costs real time: one query on fresh 1M-row data loses to
   the row scan (first-query ratio about 0.19x), break-even
   after roughly 5 repeated queries. MCP grows to 21 tools,
-  265 tests.
+  265 tests. The 1.0.23 addition: formal soundness verification
+  for a 21-opcode i64/bool core fragment — a typing-derivation
+  proof object re-validated by an independent checker
+  (`pmd formal`, MCP `formal`, certificate `formalEvidence`),
+  guaranteeing reference-semantics evaluation is never stuck
+  (defined errors only: overflow, division by zero, call depth,
+  call budget) within `(call_budget + 1) * frames` steps.
+  Definedness/dominance is required; the other 95 opcodes,
+  native AOT codegen, and host memory safety are explicitly not
+  covered (docs/FORMAL.md). MCP grows to 22 tools, 273 tests.
   Resources: `pmd://spec`, `pmd://opcodes`, `pmd://llms`,
   `pmd://llms-full`, `pmd://agents`, `pmd://examples/*`.
   Prompts: `write-program`, `review-program`, `explain-program`,

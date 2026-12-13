@@ -676,3 +676,56 @@ No workload regressed beyond shared-host noise (the vector
 median is one noisy sample; best-of-15 is in line). Verification:
 difftest seed 20261213, 10,000/10,000 + 200 native, 864 ms;
 265 tests.
+## 1.0.23 Formal soundness verification cost (2026-12-13)
+
+Same-session, shared AMD EPYC VM, host-kernel measurement
+(`cargo run --release --example formal_bench`, median of 51
+repetitions below 50k frames, 15 at 100k frames). Programs are
+core-fragment shapes: a straight-line `add_i` chain and a
+jump-heavy shape (a dominated jump over a print every three
+frames, so the dominance premise has many jump edges).
+"Verify" is the general verifier on the same program;
+"assess" is prove + independent check, the `pmd formal` /
+MCP `formal` / certificate `formalEvidence` path. The 358
+progress cases cost about 5.3 ms on first use per process and
+are cached afterwards, so they are not in the per-program
+numbers below.
+
+| Workload | Verify ms | Prove ms | Check ms | Assess ms | Reference eval ms |
+|---|---:|---:|---:|---:|---:|
+| chain, 100 frames | 0.004 | 0.065 | 0.055 | 0.195 | 0.007 |
+| chain, 10,000 frames | 1.210 | 5.478 | 3.906 | 9.473 | 0.573 |
+| chain, 100,000 frames | 9.261 | 52.512 | 41.307 | 92.728 | 5.931 |
+| jump-heavy, 10,003 frames | 0.361 | 6.299 | 5.215 | 11.451 | 0.742 |
+| jump-heavy, 100,003 frames | 3.686 | 65.704 | 55.069 | 120.307 | 7.472 |
+
+Attribution, stated plainly: formal assessment costs roughly
+1 microsecond per frame — about an order of magnitude more
+than the general verifier on the same program — because it
+builds a per-frame derivation, seals it, and then re-derives
+every premise in a separate checker pass. That is a
+compile-time/CI cost only: nothing is added to program
+execution, native or interpreted, and the certificate path
+pays it once per certification. The dominance premise is a
+single `O(frames log jumps)` sweep in both prover and checker,
+so the jump-heavy shape costs only about 1.3x the chain at the
+same frame count rather than growing quadratically.
+
+Focused regression gate vs 1.0.22 (baseline built from source on
+the same machine/toolchain, interleaved, best/median of 15, ms;
+outputs asserted identical by the harness):
+
+| Workload | Interp 1.0.22 | Interp 1.0.23 | Native 1.0.22 | Native 1.0.23 |
+|---|---:|---:|---:|---:|
+| fib(27) recursion | 200.3 (204.5) | 200.9 (205.3) | 2.9 (3.0) | 2.7 (2.8) |
+| strings slice/concat/len/index x200k | 39.0 (39.9) | 38.3 (39.3) | 6.2 (6.4) | 6.0 (6.5) |
+| json parse/get/stringify x200k | 218.1 (221.5) | 210.0 (214.4) | 76.9 (91.3) | 75.1 (77.1) |
+| vector arena 1M f64, 10 passes | 80.9 (85.6) | 80.8 (84.9) | 7.2 (7.4) | 7.0 (7.2) |
+| arrays create/set/get x200k (size 16) | 47.8 (48.9) | 48.6 (49.4) | 1.9 (2.0) | 1.8 (1.8) |
+| arrays scan get x100k (size 100k) | 10.2 (10.8) | 10.3 (10.8) | 0.8 (0.9) | 0.7 (0.8) |
+| startup (print hello) | 1.6 (1.7) | 1.7 (1.9) | 0.3 (0.4) | 0.2 (0.3) |
+
+No workload regressed beyond shared-host noise; formal
+verification adds no run-time cost to either engine.
+Verification: difftest seed 20261213, 10,000/10,000 + 200
+native, 759 ms; 273 tests.
