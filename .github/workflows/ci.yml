@@ -76,11 +76,22 @@ jobs:
         env:
           PMD_STATIC_SQLITE: "1"
         run: |
-          cargo build --release
-          ./target/release/pmd --version
-          ./target/release/pmd run examples/sqlite.pds
-          ./target/release/pmd run examples/ffi.pds
-          python3 examples/apps/kv_store/acceptance_test.py
+          set -o pipefail
+          {
+            cargo build --release
+            ./target/release/pmd --version
+            ./target/release/pmd run examples/sqlite.pds
+            ./target/release/pmd run examples/ffi.pds
+            # Native AOT output loads the system libsqlite3 at run
+            # time (only the interpreter links it statically), and
+            # the ARM runner image does not preinstall it.
+            sudo apt-get update && sudo apt-get install -y libsqlite3-0
+            python3 examples/apps/kv_store/acceptance_test.py
+          } 2>&1 | tee arm-smoke.log || {
+            echo "::error::AArch64 glibc smoke failed; last lines:"
+            tail -n 60 arm-smoke.log | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          }
 
   cross-check:
     runs-on: ubuntu-24.04
@@ -90,12 +101,23 @@ jobs:
         with:
           targets: aarch64-unknown-linux-musl, x86_64-unknown-linux-musl
       - name: Install musl C compiler (static SQLite amalgamation)
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
+        run: |
+          sudo apt-get update && sudo apt-get install -y musl-tools
+          # clang --target=aarch64-linux-musl has no musl sysroot on
+          # the runner; zig cc bundles musl headers for the target.
+          python3 -m pip install --quiet ziglang
+          printf '#!/bin/sh\nexec python3 -m ziglang cc "$@"\n' > /tmp/zigcc
+          chmod +x /tmp/zigcc
       - name: AArch64 musl static-SQLite build check
         run: |
-          PMD_STATIC_SQLITE=1 PMD_SQLITE_CC=clang \
-          PMD_SQLITE_CFLAGS="--target=aarch64-linux-musl" \
-          cargo build --release --target aarch64-unknown-linux-musl
+          set -o pipefail
+          PMD_STATIC_SQLITE=1 PMD_SQLITE_CC=/tmp/zigcc \
+          PMD_SQLITE_CFLAGS="-target aarch64-linux-musl" \
+          cargo build --release --target aarch64-unknown-linux-musl 2>&1 | tee cross.log || {
+            echo "::error::AArch64 musl build failed; last lines:"
+            tail -n 60 cross.log | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          }
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
       # 1.0.25 packaging smoke: musl static binary runs SQLite
