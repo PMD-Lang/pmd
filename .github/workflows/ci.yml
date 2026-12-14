@@ -68,18 +68,27 @@ jobs:
         run: cargo build --release
       # 1.0.28: the shipped Windows/macOS binaries are smoke-tested
       # on real hardware here (interpreter + static SQLite).
-      - name: Windows/macOS release binary smoke
-        if: matrix.os == 'windows-2025' || matrix.os == 'macos-15'
+      - name: macOS release binary smoke (static SQLite)
+        if: matrix.os == 'macos-15'
         shell: bash
         env:
           PMD_STATIC_SQLITE: "1"
         run: |
           cargo build --release
-          bin=target/release/pmd
-          [ -f "$bin.exe" ] && bin="$bin.exe"
-          "$bin" --version
-          "$bin" run examples/sqlite.pds
-          "$bin" check examples/agent/hello.pds
+          ./target/release/pmd --version
+          ./target/release/pmd run examples/sqlite.pds
+          ./target/release/pmd check examples/agent/hello.pds
+      # Windows: MSVC bash has no cc/cl on PATH, so this leg
+      # smokes the default build (system winsqlite3.dll). The
+      # shipped zip is cross-built with static SQLite and
+      # PE-checked by scripts/smoke-release.sh.
+      - name: Windows release binary smoke
+        if: matrix.os == 'windows-2025'
+        shell: bash
+        run: |
+          ./target/release/pmd.exe --version
+          ./target/release/pmd.exe run examples/sqlite.pds
+          ./target/release/pmd.exe check examples/agent/hello.pds
       # Packaging smoke: the glibc dynamic binary must run the
       # SQLite/FFI examples (dlopen). Linux x86_64 leg only; other
       # legs have their own system libraries.
