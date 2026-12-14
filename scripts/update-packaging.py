@@ -187,7 +187,7 @@ Install-ChocolateyZipPackage @packageArgs
 
 os.makedirs("packaging/aur", exist_ok=True)
 open("packaging/aur/PKGBUILD", "w").write(f'''# Maintainer: Pham Van Thuong <thuong at pmdlang dot com>
-pkgname=pmd-bin
+pkgname=pmd-lang-bin
 pkgver={VERSION}
 pkgrel=1
 pkgdesc="{DESC}"

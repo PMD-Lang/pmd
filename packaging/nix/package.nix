@@ -5,7 +5,7 @@
 }:
 
 rustPlatform.buildRustPackage rec {
-  pname = "pmd";
+  pname = "pmd-lang";
   version = "1.0.28";
 
   src = fetchFromGitHub {

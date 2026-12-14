@@ -1,5 +1,5 @@
 # Maintainer: Pham Van Thuong <thuong at pmdlang dot com>
-pkgname=pmd-bin
+pkgname=pmd-lang-bin
 pkgver=1.0.28
 pkgrel=1
 pkgdesc="128-bit binary programming language designed for AI agents"

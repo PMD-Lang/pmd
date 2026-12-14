@@ -68,14 +68,14 @@ does not know Pmd yet.
 |---|---|---|
 | winget | Manifest ready in `packaging/winget/` | PR to microsoft/winget-pkgs from the project account, Microsoft CLA, validation + moderator merge (no fee) |
 | Chocolatey | Package ready in `packaging/chocolatey/` | chocolatey.org account, human moderation of every version (no fee) |
-| AUR | PKGBUILD ready in `packaging/aur/` | AUR account + SSH key, push to aur.archlinux.org (no fee, no review) |
+| AUR | `pmd-lang-bin` PKGBUILD ready in `packaging/aur/` (the name `pmd` belongs to an unrelated static analyzer on AUR/homebrew-core/nixpkgs, so registry packages use `pmd-lang`; the binary is still `pmd`) | AUR account + SSH key, push to aur.archlinux.org (no fee, no review) |
 | Snap | `packaging/snap/snapcraft.yaml` ready | Ubuntu One/Snapcraft account, register name, classic-confinement review (compiler category) |
 | nixpkgs | `packaging/nix/` derivation ready | PR to NixOS/nixpkgs, maintainer review (no fee) |
 | Homebrew core | Tap ships today | Notability: self-submission needs 225 stars / 90 forks / 90 watchers and a repo older than 30 days |
 | Scoop main bucket | Bucket ships today | "Well-known" bar, e.g. 500 stars + 150 forks |
 | Debian/Ubuntu archive, PPA | `.deb` ships today | Debian sponsorship/ITP or a Launchpad PPA account + GPG signing |
 | Flathub | Not planned | Console software is not accepted |
-| crates.io | Not planned | `cargo install --git` works; the crate name and vendored SQLite need a separate decision |
+| crates.io | Not yet | `cargo install --git` works today; publishing as `pmd-lang` needs a name-availability check, the 10 MB .crate limit checked against the vendored SQLite amalgamation, and an account token (free, no review, publish is permanent) |
 | macOS notarized .pkg | Tarball + tap ship today | Apple Developer Program, 99 USD/year, Developer ID signing + notarization in CI |
 | Windows code signing | Unsigned zip ships today | OV certificate from a CA with cloud HSM (Azure Artifact Signing public trust does not cover Vietnam); EV does not bypass SmartScreen |
 | Microsoft Store MSIX | Not started | Partner Center account (free), MSIX packaging + certification per version |
