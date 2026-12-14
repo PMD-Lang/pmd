@@ -35,6 +35,36 @@ fn main() {
         .map(|s| s.to_string())
         .collect();
     let obj = out_dir.join("sqlite3.o");
+    // Windows MSVC runners have no cc/ar: use cl.exe + lib.exe
+    // unless the caller explicitly chose a compiler.
+    if target.contains("windows") && env::var("PMD_SQLITE_CC").is_err() {
+        let status = Command::new("cl.exe")
+            .args([
+                "/O2",
+                "/DSQLITE_THREADSAFE=1",
+                "/DSQLITE_OMIT_LOAD_EXTENSION",
+                "/DSQLITE_DEFAULT_MEMSTATUS=0",
+                "/DSQLITE_ENABLE_MATH_FUNCTIONS",
+                "/c",
+                "vendor/sqlite3/sqlite3.c",
+            ])
+            .arg(format!("/Fo{}", obj.display()))
+            .status()
+            .unwrap_or_else(|e| panic!("PMD_STATIC_SQLITE: cannot run cl.exe: {e}"));
+        assert!(status.success(), "PMD_STATIC_SQLITE: cl.exe failed");
+        let lib = out_dir.join("pmd_sqlite3.lib");
+        let _ = std::fs::remove_file(&lib);
+        let status = Command::new("lib.exe")
+            .arg(format!("/OUT:{}", lib.display()))
+            .arg(&obj)
+            .status()
+            .unwrap_or_else(|e| panic!("PMD_STATIC_SQLITE: cannot run lib.exe: {e}"));
+        assert!(status.success(), "PMD_STATIC_SQLITE: lib.exe failed");
+        println!("cargo:rustc-link-search=native={}", out_dir.display());
+        println!("cargo:rustc-link-lib=static=pmd_sqlite3");
+        println!("cargo:rustc-cfg=pmd_static_sqlite");
+        return;
+    }
     let mut cmd = Command::new(&cc);
     cmd.args(&extra).args([
         "-O2",
