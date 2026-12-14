@@ -446,7 +446,7 @@ Runtime API error endpoint as `Pmd.HandlerError`; startup failures as
 `Pmd.InitError`.
 "##;
 
-/// Agent instructions shipped in every scaffold (1.0.27), so a
+/// Agent instructions shipped in every scaffold (1.0.28), so a
 /// coding agent opening a fresh Pmd project knows the workflow
 /// without fetching anything. Kept short on purpose: the full
 /// manual is AGENTS.md / llms-full.txt in the Pmd repository, and
@@ -504,7 +504,7 @@ Full reference: https://pmdlang.com (llms.txt / llms-full.txt),
 https://github.com/PMD-Lang/pmd (AGENTS.md, SPEC.md, examples/).
 "##;
 
-/// Portable MCP client config shipped in every scaffold (1.0.27).
+/// Portable MCP client config shipped in every scaffold (1.0.28).
 /// `command` is the executable and `args` its arguments — writing
 /// `"command": "pmd mcp"` does not work in MCP clients.
 const AGENT_MCP_JSON: &str = "{\n  \"mcpServers\": {\n    \"pmd\": {\n      \"command\": \"pmd\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}\n";

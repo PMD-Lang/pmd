@@ -2,7 +2,7 @@
   "name": "pmd",
   "displayName": "Pmd Language",
   "description": "Pmd (.pds/.pd) language support: syntax highlighting for all 116 opcodes, diagnostics/formatting/completion/hover/definition via pmd lsp, check/run/repair/audit commands, and the pmd MCP server (22 tools) for VS Code agent mode. Requires the pmd binary on PATH.",
-  "version": "1.0.27",
+  "version": "1.0.28",
   "publisher": "pmd-lang",
   "license": "MIT OR Apache-2.0",
   "icon": "icon.png",

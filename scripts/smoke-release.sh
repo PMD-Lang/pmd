@@ -64,7 +64,7 @@ for tarball in "$DIST"/pmd-"$VERSION"-linux-"$ARCH"*.tar.gz; do
     tar -xzf "$tarball" -C "$TMP/$name"
     bin=$(find "$TMP/$name" -maxdepth 2 -name pmd -type f | head -n 1)
     root=$(dirname "$bin")
-    # Packaged-content gate (1.0.27): both licences present,
+    # Packaged-content gate (1.0.28): both licences present,
     # install.sh default version matches, docs readable.
     for f in LICENSE-MIT LICENSE-APACHE NOTICE install.sh README.md SPEC.md CHANGELOG.md llms.txt llms-full.txt AGENTS.md .mcp.json gemini-extension.json GEMINI.md skills/pmd/SKILL.md .claude/skills/pmd/SKILL.md .agents/skills/pmd/SKILL.md .claude-plugin/plugin.json .claude-plugin/marketplace.json .codex-plugin/plugin.json .cursor/rules/pmd.mdc .cursor/mcp.json .vscode/mcp.json editors/vscode/package.json editors/vscode/extension.js docs/AGENT_EXTENSIONS.md; do
         if [ ! -f "$root/$f" ]; then
@@ -124,6 +124,43 @@ PYEOF
 else
     echo "FAIL vsix: $vsix missing"; fail=1
 fi
+
+# Windows/macOS assets (1.0.28): cannot execute on this host, so
+# verify archive contents + binary format magic. Native execution
+# is covered by the windows-2025 / macos-15 CI legs.
+if python3 - "$DIST" "$VERSION" <<'PYEOF'
+import sys, tarfile, zipfile, os
+dist, ver = sys.argv[1], sys.argv[2]
+ok = True
+win = os.path.join(dist, f"pmd-{ver}-windows-x86_64.zip")
+if os.path.exists(win):
+    z = zipfile.ZipFile(win)
+    names = z.namelist()
+    exe = [n for n in names if n.endswith("/pmd.exe")]
+    assert exe, "pmd.exe missing in windows zip"
+    assert z.read(exe[0])[:2] == b"MZ", "pmd.exe is not a PE binary"
+    assert any(n.endswith("/install.ps1") for n in names)
+    assert any(n.endswith("/docs/DISTRIBUTION.md") for n in names)
+    print("ok   windows zip: PE pmd.exe + install.ps1 + docs")
+else:
+    print("FAIL windows zip missing"); ok = False
+for label, magic in [("macos-arm64", None), ("macos-x86_64", None)]:
+    path = os.path.join(dist, f"pmd-{ver}-{label}.tar.gz")
+    if os.path.exists(path):
+        t = tarfile.open(path)
+        names = t.getnames()
+        bins = [n for n in names if n.endswith("/pmd")]
+        assert bins, f"pmd binary missing in {label}"
+        data = t.extractfile(bins[0]).read(4)
+        assert data in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe"), \
+            f"{label} binary is not Mach-O: {data!r}"
+        assert any(n.endswith("/docs/DISTRIBUTION.md") for n in names)
+        print(f"ok   {label} tarball: Mach-O binary + docs")
+    else:
+        print(f"FAIL {label} tarball missing"); ok = False
+sys.exit(0 if ok else 1)
+PYEOF
+then :; else fail=1; fi
 
 [ "$fail" -eq 0 ] && echo "smoke-release: all checks passed" || echo "smoke-release: FAILURES"
 exit "$fail"

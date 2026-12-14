@@ -1,0 +1,26 @@
+PackageIdentifier: PMD-Lang.Pmd
+PackageVersion: 1.0.28
+PackageLocale: en-US
+Publisher: PMD-Lang
+PublisherUrl: https://pmdlang.com
+PublisherSupportUrl: https://github.com/PMD-Lang/pmd/issues
+PackageName: Pmd
+PackageUrl: https://pmdlang.com
+License: MIT OR Apache-2.0
+LicenseUrl: https://github.com/PMD-Lang/pmd/blob/main/LICENSE-MIT
+ShortDescription: 128-bit binary programming language designed for AI agents
+Description: >-
+  Pmd (.pd) is a 128-bit binary programming language designed for
+  AI agents to write software in: fixed 16-byte SSA frames,
+  declared capabilities, static verification, an interpreter,
+  native AOT compilation (59-opcode core subset on Windows) and
+  a built-in MCP server.
+Moniker: pmd
+Tags:
+- programming-language
+- ai-agents
+- compiler
+- mcp
+ReleaseNotesUrl: https://github.com/PMD-Lang/pmd/releases/tag/v1.0.28
+ManifestType: defaultLocale
+ManifestVersion: 1.9.0

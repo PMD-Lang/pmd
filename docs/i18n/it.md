@@ -57,7 +57,7 @@ cargo build --release
 
 ## Stato
 
-Versione 1.0.27 (fase 9). La specifica completa è SPEC.md (inglese); questa pagina è un riassunto.
+Versione 1.0.28 (fase 9). La specifica completa è SPEC.md (inglese); questa pagina è un riassunto.
 
 ## Limiti noti
 

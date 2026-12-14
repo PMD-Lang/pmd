@@ -57,7 +57,7 @@ cargo build --release
 
 ## Status
 
-Version 1.0.27 (Phase 9). Die vollständige Spezifikation ist SPEC.md (Englisch); diese Seite ist eine Zusammenfassung.
+Version 1.0.28 (Phase 9). Die vollständige Spezifikation ist SPEC.md (Englisch); diese Seite ist eine Zusammenfassung.
 
 ## Bekannte Grenzen
 

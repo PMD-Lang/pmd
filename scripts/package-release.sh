@@ -7,6 +7,10 @@
 #       when an aarch64 glibc cross toolchain is available
 #   pmd_<version>_amd64.deb                   glibc binary,
 #       Depends: libc6 (>= 2.34)
+#   pmd-<version>-windows-x86_64.zip          pmd.exe (zip for
+#       winget/Scoop; cross-built with cargo-zigbuild when present)
+#   pmd-<version>-macos-arm64.tar.gz          Apple Silicon
+#   pmd-<version>-macos-x86_64.tar.gz         Intel Mac
 #   pmd-<version>.vsix                        VS Code extension
 #   SHA256SUMS
 #
@@ -48,8 +52,8 @@ stage() {
     # per-client MCP config samples, install guide.
     cp -r skills .claude .agents .claude-plugin .codex-plugin .cursor .muserules .vscode editors agents "$dir/"
     mkdir -p "$dir/docs"
-    cp docs/AGENT_EXTENSIONS.md "$dir/docs/"
-    # Normalize permissions (1.0.27): the source tree may carry
+    cp docs/AGENT_EXTENSIONS.md docs/DISTRIBUTION.md "$dir/docs/"
+    # Normalize permissions (1.0.28): the source tree may carry
     # group-only modes (0660/0770) that make docs/examples
     # unreadable for other users once the tarball is extracted
     # as root. Directories 755, files 644, executables 755.
@@ -153,7 +157,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     chmod 755 "$DEBROOT/usr/bin/pmd"
     cp README.md SPEC.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE NOTICE llms.txt llms-full.txt AGENTS.md docs/AGENT_EXTENSIONS.md "$DEBROOT/usr/share/doc/pmd/"
     cp -r examples/. "$DEBROOT/usr/share/pmd/examples/"
-    # Normalize permissions as in the tarballs (1.0.27).
+    # Normalize permissions as in the tarballs (1.0.28).
     find "$DEBROOT/usr" -type d -exec chmod 755 {} +
     find "$DEBROOT/usr" -type f -exec chmod 644 {} +
     chmod 755 "$DEBROOT/usr/bin/pmd"
@@ -190,12 +194,64 @@ else
     echo "WARNING: dpkg-deb not found; skipping .deb" >&2
 fi
 
+# --- Windows x86_64 + macOS (cross via cargo-zigbuild) ---
+# Native CI legs (windows-2025 / macos-15) build and test these
+# targets on real hardware; packaging cross-builds with zig cc
+# so one machine can produce every asset. Binaries are unsigned:
+# SmartScreen/Gatekeeper may warn on browser downloads (see
+# docs/DISTRIBUTION.md). SQLite is static in these builds too.
+stage_zip() {
+    name=$1; bin=$2
+    dir="$DIST/$name"; rm -rf "$dir"; mkdir -p "$dir"
+    cp "$bin" "$dir/pmd.exe"
+    cp README.md SPEC.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE NOTICE install.ps1 llms.txt llms-full.txt AGENTS.md GEMINI.md gemini-extension.json .mcp.json "$dir/"
+    cp -r examples "$dir/examples"
+    cp -r skills .claude .agents .claude-plugin .codex-plugin .cursor .muserules .vscode editors agents "$dir/"
+    mkdir -p "$dir/docs"; cp docs/AGENT_EXTENSIONS.md docs/DISTRIBUTION.md "$dir/docs/"
+    python3 - "$DIST/$name.zip" "$dir" "$name" <<'PYEOF'
+import os, sys, zipfile
+out, root, name = sys.argv[1], sys.argv[2], sys.argv[3]
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    for dp, dns, fns in os.walk(root):
+        dns.sort()
+        for fn in sorted(fns):
+            p = os.path.join(dp, fn)
+            z.write(p, os.path.join(name, os.path.relpath(p, root)))
+PYEOF
+    rm -rf "$dir"; echo "built $DIST/$name.zip"
+}
+if command -v cargo-zigbuild >/dev/null 2>&1 && python3 -m ziglang version >/dev/null 2>&1; then
+    printf '#!/bin/sh\nexec python3 -m ziglang ar "$@"\n' > /tmp/pmd-zigar
+    chmod +x /tmp/pmd-zigar
+    for spec in "x86_64-pc-windows-gnu x86_64-windows-gnu windows" \
+                "aarch64-apple-darwin aarch64-macos-none macos-arm64" \
+                "x86_64-apple-darwin x86_64-macos-none macos-x86_64"; do
+        set -- $spec; target=$1; zigtarget=$2; label=$3
+        if rustup target list --installed 2>/dev/null | grep -qx "$target"; then
+            printf '#!/bin/sh\nexec python3 -m ziglang cc -target %s "$@"\n' "$zigtarget" > /tmp/pmd-zigcc
+            chmod +x /tmp/pmd-zigcc
+            PMD_STATIC_SQLITE=1 PMD_SQLITE_CC=/tmp/pmd-zigcc PMD_SQLITE_AR=/tmp/pmd-zigar \
+                cargo zigbuild --release --target "$target"
+            if [ "$label" = windows ]; then
+                stage_zip "pmd-$VERSION-windows-x86_64" \
+                    "target/$target/release/pmd.exe"
+            else
+                stage "pmd-$VERSION-$label" "target/$target/release/pmd"
+            fi
+        else
+            echo "WARNING: $target not installed; skipping $label asset" >&2
+        fi
+    done
+else
+    echo "WARNING: cargo-zigbuild/ziglang not available; skipping" >&2
+    echo "Windows/macOS assets (pip install ziglang; cargo install cargo-zigbuild)" >&2
+fi
+
 # --- VS Code extension (.vsix, stdlib zip; see package-vsix.py) ---
 python3 scripts/package-vsix.py "$DIST/pmd-$VERSION.vsix"
 
 # --- checksums ---
 cd "$DIST"
 # shellcheck disable=SC2035
-sha256sum pmd-*.tar.gz pmd_*.deb pmd-*.vsix > SHA256SUMS 2>/dev/null || \
-    sha256sum pmd-*.tar.gz pmd-*.vsix > SHA256SUMS
+sha256sum pmd-*.tar.gz pmd-*.zip pmd_*.deb pmd-*.vsix > SHA256SUMS
 cat SHA256SUMS

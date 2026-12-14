@@ -275,7 +275,7 @@ fn source_or_path_schema() -> JsonValue {
     program_schema(vec![])
 }
 
-/// MCP tool annotations (1.0.27): tell clients which tools only
+/// MCP tool annotations (1.0.28): tell clients which tools only
 /// read/analyse, which execute the program they are given (and can
 /// therefore mutate the outside world through its declared
 /// capabilities), and which are safe to retry. Clients use these

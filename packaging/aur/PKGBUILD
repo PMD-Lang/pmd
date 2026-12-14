@@ -1,0 +1,25 @@
+# Maintainer: Pham Van Thuong <thuong at pmdlang dot com>
+pkgname=pmd-bin
+pkgver=1.0.28
+pkgrel=1
+pkgdesc="128-bit binary programming language designed for AI agents"
+arch=('x86_64' 'aarch64')
+url="https://pmdlang.com"
+license=('MIT' 'Apache-2.0')
+depends=('glibc')
+provides=('pmd')
+conflicts=('pmd')
+source_x86_64=("https://github.com/PMD-Lang/pmd/releases/download/v1.0.28/pmd-$pkgver-linux-x86_64-glibc.tar.gz")
+source_aarch64=("https://github.com/PMD-Lang/pmd/releases/download/v1.0.28/pmd-$pkgver-linux-aarch64-glibc.tar.gz")
+sha256sums_x86_64=('44dc6c2e5dc1dc8f775ccf5f34d9eb0dc03222f467d74da254633217d25d20f7')
+sha256sums_aarch64=('661c770bbde69e55b18d37e41661d903d27f8ce67e39757e0f67b9d64f550af0')
+
+package() {
+  cd "$srcdir/pmd-$pkgver-linux-$CARCH-glibc"
+  install -Dm755 pmd "$pkgdir/usr/bin/pmd"
+  install -Dm644 README.md SPEC.md CHANGELOG.md \
+    -t "$pkgdir/usr/share/doc/pmd"
+  install -Dm644 LICENSE-MIT LICENSE-APACHE \
+    -t "$pkgdir/usr/share/licenses/pmd"
+  cp -r examples "$pkgdir/usr/share/doc/pmd/examples"
+}

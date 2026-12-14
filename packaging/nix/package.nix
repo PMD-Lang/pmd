@@ -1,0 +1,33 @@
+{ lib
+, rustPlatform
+, fetchFromGitHub
+, gcc
+}:
+
+rustPlatform.buildRustPackage rec {
+  pname = "pmd";
+  version = "1.0.28";
+
+  src = fetchFromGitHub {
+    owner = "PMD-Lang";
+    repo = "pmd";
+    rev = "v${version}";
+    # Fill with `nix-prefetch-github PMD-Lang pmd --rev v1.0.28`
+    # when submitting to nixpkgs.
+    hash = lib.fakeHash;
+  };
+
+  cargoHash = lib.fakeHash;
+
+  # Statically linked SQLite amalgamation (see build.rs).
+  PMD_STATIC_SQLITE = "1";
+  nativeBuildInputs = [ gcc ];
+
+  meta = {
+    description = "128-bit binary programming language designed for AI agents";
+    homepage = "https://pmdlang.com";
+    license = with lib.licenses; [ mit asl20 ];
+    mainProgram = "pmd";
+    platforms = lib.platforms.linux ++ lib.platforms.darwin;
+  };
+}

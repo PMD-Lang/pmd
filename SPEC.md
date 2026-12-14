@@ -1413,7 +1413,7 @@ source), the differential testing engine, bounds evidence, and
 telemetry (§19), schedule hints with automatic hardware tuning
 (§20), versioned memory ownership (§21), and expanded SIMD
 operator fusion (§22; MCP server at 22
-tools). Toolchain version 1.0.27; no external crates (git dependencies use the system git CLI;
+tools). Toolchain version 1.0.28; no external crates (git dependencies use the system git CLI;
 the embedded runtime blobs are built from `runtime/pmd_rt.rs` with
 rustc and committed; building Pmd itself needs only cargo).
 
@@ -1902,7 +1902,7 @@ system library. FFI and TLS remain dynamic-loading features
 and fail in musl static builds with "Dynamic loading not
 supported".
 
-## 29. Correctness fixes (1.0.27)
+## 29. Correctness fixes (1.0.28)
 
 No opcode is added (116), binary format 1.2 is unchanged,
 MCP stays at 22 tools, and the test suite is 301 tests.

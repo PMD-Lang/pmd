@@ -18,5 +18,5 @@ opcode; see `docs/LIMITATIONS.md`).
 Each suite finds the `pmd` binary via `$PMD_BIN`, the repo
 `target/release/pmd`, or the `dist/` glibc tarball (FFI/TLS
 `dlopen` system libraries and need a glibc build; SQLite is
-linked statically in release binaries since 1.0.27). Generated state (databases, native binaries,
+linked statically in release binaries since 1.0.28). Generated state (databases, native binaries,
 certificates) goes to temporary directories, never into this tree.

@@ -1,0 +1,25 @@
+{
+    "version": "1.0.28",
+    "description": "128-bit binary programming language designed for AI agents",
+    "homepage": "https://pmdlang.com",
+    "license": "MIT OR Apache-2.0",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/PMD-Lang/pmd/releases/download/v1.0.28/pmd-1.0.28-windows-x86_64.zip",
+            "hash": "83dcffb6520666f35bc6b1432086a3c471418f2dab502f4e986d50effe7368f1",
+            "extract_dir": "pmd-1.0.28-windows-x86_64"
+        }
+    },
+    "bin": "pmd.exe",
+    "checkver": {
+        "github": "https://github.com/PMD-Lang/pmd"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/PMD-Lang/pmd/releases/download/v$version/pmd-$version-windows-x86_64.zip",
+                "extract_dir": "pmd-$version-windows-x86_64"
+            }
+        }
+    }
+}

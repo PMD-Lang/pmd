@@ -6,14 +6,14 @@
   },
   "metadata": {
     "description": "Official Pmd Language plugins for AI coding agents.",
-    "version": "1.0.27"
+    "version": "1.0.28"
   },
   "plugins": [
     {
       "name": "pmd",
       "source": "./",
       "description": "Pmd language support for AI agents: write, check, run, repair, audit and build .pds programs (116 opcodes, capability verifier, native AOT) via the pmd skill and the pmd MCP server (22 tools). Requires the pmd binary on PATH.",
-      "version": "1.0.27",
+      "version": "1.0.28",
       "author": {
         "name": "Pham Van Thuong",
         "email": "thuong@pmdlang.com",

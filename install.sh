@@ -18,7 +18,7 @@
 # Default prefix: $HOME/.local (binary lands in $prefix/bin/pmd).
 set -eu
 PREFIX=${1:-"$HOME/.local"}
-VERSION=${PMD_VERSION:-1.0.27}
+VERSION=${PMD_VERSION:-1.0.28}
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 case "$(uname -m)" in
@@ -40,19 +40,29 @@ if [ -n "${PMD_TARBALL:-}" ]; then
     BIN=$(find "$TMP" -maxdepth 2 -name pmd -type f | head -n 1)
 elif [ -n "${PMD_DOWNLOAD:-}" ]; then
     # Release assets are published at github.com/PMD-Lang/pmd releases
-    # as pmd-<version>-linux-<arch>[-glibc].tar.gz (see
-    # scripts/package-release.sh). The plain name is the musl static
-    # build, which cannot dlopen (no interpreter SQLite/FFI/TLS).
-    LIBC=${PMD_LIBC:-}
-    if [ -z "$LIBC" ]; then
-        if [ "$ARCH" = x86_64 ]; then LIBC=glibc; else LIBC=musl; fi
-    fi
-    case "$LIBC" in
-        glibc) SUFFIX="-glibc" ;;
-        musl) SUFFIX="" ;;
-        *) echo "PMD_LIBC must be glibc or musl" >&2; exit 1 ;;
+    # as pmd-<version>-linux-<arch>[-glibc].tar.gz and
+    # pmd-<version>-macos-<arch>.tar.gz (see
+    # scripts/package-release.sh). The plain Linux name is the musl
+    # static build, which cannot dlopen (no interpreter FFI/TLS).
+    case "$(uname -s)" in
+        Darwin) OS=macos; SUFFIX="" ;;
+        Linux)
+            OS=linux
+            LIBC=${PMD_LIBC:-}
+            if [ -z "$LIBC" ]; then
+                if [ "$ARCH" = x86_64 ]; then LIBC=glibc; else LIBC=musl; fi
+            fi
+            case "$LIBC" in
+                glibc) SUFFIX="-glibc" ;;
+                musl) SUFFIX="" ;;
+                *) echo "PMD_LIBC must be glibc or musl" >&2; exit 1 ;;
+            esac
+            ;;
+        *) echo "unsupported OS: $(uname -s) (Windows: use install.ps1)" >&2; exit 1 ;;
     esac
-    URL="https://github.com/PMD-Lang/pmd/releases/download/v$VERSION/pmd-$VERSION-linux-$ARCH$SUFFIX.tar.gz"
+    if [ "$OS" = macos ] && [ "$ARCH" = aarch64 ]; then ARCH=arm64; fi
+    ASSET="pmd-$VERSION-$OS-$ARCH$SUFFIX.tar.gz"
+    URL="https://github.com/PMD-Lang/pmd/releases/download/v$VERSION/$ASSET"
     TMP=$(mktemp -d)
     echo "downloading $URL"
     if command -v curl >/dev/null 2>&1; then
@@ -62,6 +72,24 @@ elif [ -n "${PMD_DOWNLOAD:-}" ]; then
     else
         echo "need curl or wget for PMD_DOWNLOAD mode" >&2
         exit 1
+    fi
+    # Verify against the published SHA256SUMS when a checker exists.
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsL "https://github.com/PMD-Lang/pmd/releases/download/v$VERSION/SHA256SUMS" -o "$TMP/SHA256SUMS" || true
+    fi
+    if [ -s "$TMP/SHA256SUMS" ]; then
+        EXPECTED=$(grep " $ASSET\$" "$TMP/SHA256SUMS" | awk '{print $1}')
+        if [ -n "$EXPECTED" ]; then
+            if command -v sha256sum >/dev/null 2>&1; then
+                ACTUAL=$(sha256sum "$TMP/pmd.tar.gz" | awk '{print $1}')
+            else
+                ACTUAL=$(shasum -a 256 "$TMP/pmd.tar.gz" | awk '{print $1}')
+            fi
+            if [ "$ACTUAL" != "$EXPECTED" ]; then
+                echo "checksum mismatch for $ASSET" >&2; exit 1
+            fi
+            echo "checksum ok: $ASSET"
+        fi
     fi
     tar -xzf "$TMP/pmd.tar.gz" -C "$TMP"
     BIN=$(find "$TMP" -maxdepth 2 -name pmd -type f | head -n 1)

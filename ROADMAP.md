@@ -1,6 +1,6 @@
 # Pmd Roadmap
 
-This roadmap describes where Pmd Language is today (version 1.0.27,
+This roadmap describes where Pmd Language is today (version 1.0.28,
 released 2026-12-14) and what is planned next. It follows section 18 of
 [`SPEC.md`](SPEC.md), which remains the normative description of the
 format, opcodes, and verifier rules. Items below are intentions, not
@@ -8,7 +8,7 @@ release commitments; ordering may change as the design settles.
 
 ## Where Pmd is now
 
-Pmd 1.0.27 is a working language and toolchain core:
+Pmd 1.0.28 is a working language and toolchain core:
 
 - **Format and language.** The `.pd` binary format (version 1.2) with
   fixed 16-byte instruction frames, a symbolic `.pds` assembler form, and
@@ -149,7 +149,7 @@ replacement for a mature toolchain.
   (native host-effect opcodes inside functions, streaming
   interpreter stdout, ZoneMap site detection;
   `examples/apps/`), and repair-loop hardening with statically
-  linked SQLite shipped in 1.0.27 (oracle-judged repair corpus,
+  linked SQLite shipped in 1.0.28 (oracle-judged repair corpus,
   lane/opcode/name auto-apply rules, `cap db` in musl builds,
   AArch64 glibc asset, version-audit gate). Widening the formal fragment
   beyond the core, or a proof-assistant development of the

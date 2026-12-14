@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>pmd</id>
+    <version>1.0.28</version>
+    <packageSourceUrl>https://github.com/PMD-Lang/pmd/tree/main/packaging/chocolatey</packageSourceUrl>
+    <owners>PMD-Lang</owners>
+    <title>Pmd (Install)</title>
+    <authors>Pham Van Thuong</authors>
+    <projectUrl>https://pmdlang.com</projectUrl>
+    <copyright>Copyright (c) Pham Van Thuong</copyright>
+    <licenseUrl>https://github.com/PMD-Lang/pmd/blob/main/LICENSE-MIT</licenseUrl>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <projectSourceUrl>https://github.com/PMD-Lang/pmd</projectSourceUrl>
+    <docsUrl>https://pmdlang.com/install/</docsUrl>
+    <bugTrackerUrl>https://github.com/PMD-Lang/pmd/issues</bugTrackerUrl>
+    <tags>programming-language ai-agents compiler mcp</tags>
+    <summary>128-bit binary programming language designed for AI agents</summary>
+    <description>Pmd (.pd) is a 128-bit binary programming language designed for AI agents to write software in: fixed 16-byte SSA frames, declared capabilities, static verification, an interpreter, native AOT compilation (59-opcode core subset on Windows) and a built-in MCP server.</description>
+    <releaseNotes>https://github.com/PMD-Lang/pmd/releases/tag/v1.0.28</releaseNotes>
+  </metadata>
+  <files>
+    <file src="tools\**" target="tools" />
+  </files>
+</package>

@@ -9,6 +9,38 @@ for the toolchain. The `.pd` binary format is versioned separately; see
 
 ## [Unreleased]
 
+## [1.0.28] - 2026-12-14
+
+Cross-platform distribution: Pmd now ships release assets for
+Linux, Windows, and macOS, with self-hosted package channels.
+No opcode is added (116), binary format 1.2 is unchanged, MCP
+stays at 22 tools, 301 tests.
+
+### Added
+
+- **Windows asset** `pmd-1.0.28-windows-x86_64.zip` (`pmd.exe`,
+  statically linked SQLite) and **macOS assets**
+  `pmd-1.0.28-macos-arm64.tar.gz` /
+  `pmd-1.0.28-macos-x86_64.tar.gz`, cross-built with
+  cargo-zigbuild in `scripts/package-release.sh` and
+  smoke-tested on the native windows-2025 / macos-15 CI legs.
+  The interpreter is complete on all three systems; Windows/
+  macOS AOT remains the 59-opcode core subset.
+- **Homebrew tap formula** (`packaging/homebrew/pmd.rb`,
+  mirrored to `PMD-Lang/homebrew-pmd`):
+  `brew install PMD-Lang/pmd/pmd` on macOS and Linux.
+- **Scoop bucket manifest** (`packaging/scoop/pmd.json`,
+  mirrored to `PMD-Lang/scoop-pmd`) and **`install.ps1`**
+  Windows installer with SHA256SUMS verification;
+  `install.sh` now also downloads macOS assets and verifies
+  checksums.
+- **Prepared manifests** for winget, Chocolatey, AUR
+  (`pmd-bin`), Snap (classic confinement, compiler category),
+  and nixpkgs under `packaging/`, regenerated with real asset
+  hashes by `scripts/update-packaging.py`. Channel status,
+  costs, and pending reviews/accounts: `docs/DISTRIBUTION.md`.
+  Windows/macOS binaries are not code-signed/notarized yet.
+
 ## [1.0.27] - 2026-12-14
 
 AI agent extensions: the agent workflow is now packaged for the

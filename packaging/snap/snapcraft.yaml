@@ -1,0 +1,40 @@
+name: pmd-lang
+title: Pmd Language
+summary: 128-bit binary programming language designed for AI agents
+description: |
+  Pmd (.pd) is a 128-bit binary programming language designed for
+  AI agents to write software in: fixed 16-byte SSA frames,
+  declared capabilities, static verification, an interpreter,
+  native AOT compilation and a built-in MCP server.
+
+  Classic confinement is requested because Pmd is a compiler and
+  language toolchain: it reads and writes project files anywhere
+  the user works, serves HTTP, and compiles native executables.
+grade: stable
+confinement: classic
+base: core24
+license: MIT OR Apache-2.0
+website: https://pmdlang.com
+source-code: https://github.com/PMD-Lang/pmd
+issues: https://github.com/PMD-Lang/pmd/issues
+contact: thuong@pmdlang.com
+
+platforms:
+  amd64:
+  arm64:
+
+parts:
+  pmd:
+    plugin: rust
+    source: https://github.com/PMD-Lang/pmd.git
+    source-tag: v1.0.28
+    build-environment:
+      - PMD_STATIC_SQLITE: "1"
+    build-packages:
+      - gcc
+    stage:
+      - bin/pmd
+
+apps:
+  pmd:
+    command: bin/pmd

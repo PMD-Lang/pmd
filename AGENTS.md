@@ -1,6 +1,6 @@
 # AGENTS.md — writing Pmd as an AI agent
 
-Pmd 1.0.27 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
+Pmd 1.0.28 (https://pmdlang.com, https://github.com/PMD-Lang/pmd) is a
 language designed for AI agents to write software in. This file is the short
 operating manual for writing correct `.pds` programs. The full
 reference is `llms-full.txt`; the specification is `SPEC.md`; runnable
@@ -546,7 +546,24 @@ coding agents (full guide: `docs/AGENT_EXTENSIONS.md`):
   serves a first path segment of exactly `.well-known`
   (e.g. `/.well-known/mcp.json`); other dotfiles stay 403.
 
-## Agent extensions (1.0.27)
+## Distribution (1.0.28)
+
+- Release assets cover Linux x86_64/AArch64 (musl + glibc
+  tarballs, amd64 .deb), Windows x86_64 zip (`pmd.exe`), and
+  macOS arm64/x86_64 tarballs, plus the VS Code `.vsix`.
+  Interpreter complete on all three systems; Windows/macOS
+  AOT is the 59-opcode core subset.
+- Install channels: Homebrew tap
+  `brew install PMD-Lang/pmd/pmd`, Scoop bucket
+  `PMD-Lang/scoop-pmd`, `install.sh` (Linux/macOS) and
+  `install.ps1` (Windows), both checksum-verifying.
+  Prepared winget/Chocolatey/AUR/Snap/nixpkgs manifests live
+  in `packaging/`; status and pending reviews/accounts are
+  in `docs/DISTRIBUTION.md`. Binaries are not yet
+  code-signed/notarized; do not claim store listings that
+  do not exist.
+
+## Agent extensions (1.0.28)
 
 - Skill + plugins/rules/extension for Claude Code, Codex,
   Cursor, VS Code, Gemini CLI, and Cline ship in this

@@ -1,6 +1,6 @@
 # Pmd
 
-> Pmd (`.pd`) 1.0.27 is a general-purpose programming language designed
+> Pmd (`.pd`) 1.0.28 is a general-purpose programming language designed
 > for AI agents to write software in. Programs are fixed 16-byte
 > (128-bit) binary instruction frames in SSA form — 116 opcodes, typed
 > lanes, declared capabilities, bounded recursion — verified in a
@@ -14,7 +14,7 @@
 - Source: https://github.com/PMD-Lang/pmd
 - Contact: thuong@pmdlang.com
 - License: MIT OR Apache-2.0
-- Current release: Pmd 1.0.27
+- Current release: Pmd 1.0.28
 
 ## Performance (1.0.6 benchmarks)
 
@@ -154,6 +154,7 @@ Pmd `/api/hello` 4964 req/s vs Go `net/http` 4893 (`/health`
   config-file parameters, FFI env/stderr/exit workarounds,
   `/dev/stdin` on Linux (see docs/LIMITATIONS.md). MCP still
   22 tools, 279 tests.
+  - 1.0.28: Cross-platform distribution — Windows x86_64 zip and macOS arm64/x86_64 tarballs join the Linux assets; Homebrew tap, Scoop bucket, install.ps1 with checksum verification, prepared winget/Chocolatey/AUR/Snap/nixpkgs manifests; 301 tests, MCP 22 tools, 116 opcodes.
   - 1.0.27: AI agent extensions — portable skill, Claude Code plugin + self-hosted marketplace, Codex plugin/skill, Cursor rules, VS Code extension (.vsix with LSP client + MCP provider), Gemini CLI extension, Cline rules; MCP tool annotations (read-only analysis vs destructive/open-world execution), pmd new scaffolds AGENTS.md + .mcp.json, MCP config samples fixed to command "pmd" + args ["mcp"]; 301 tests, MCP 22 tools, 116 opcodes.
   - 1.0.26: Correctness fixes — repair capability policy reads declared caps from the assembled program (cap whitespace variants cannot bypass --deny), native frame stack sized from declared call depth, MCP run keeps partial stdout, JSON -0 keeps its sign, arena seq_mod validation, suggest-only number-to-path/SQL conversions, packaged-asset audit; 293 tests, MCP 22 tools, 116 opcodes.
   - 1.0.25: Repair-loop hardening measured on a 48-program broken-code corpus (oracle-judged, 54/54 with MCP parity); SQLite linked statically (vendored public-domain amalgamation 3.55.0) so cap db works in musl builds; AArch64 glibc asset; kv_store and repair_lab example apps; version-consistency audit gate; 285 tests, MCP 22 tools, 116 opcodes.

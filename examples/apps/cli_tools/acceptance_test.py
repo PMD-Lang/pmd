@@ -59,7 +59,7 @@ def find_pmd(arg):
     for c in candidates:
         if c and Path(c).is_file() and os.access(c, os.X_OK):
             return Path(c)
-    tarball = repo / "dist" / "pmd-1.0.27-linux-x86_64-glibc.tar.gz"
+    tarball = repo / "dist" / "pmd-1.0.28-linux-x86_64-glibc.tar.gz"
     if tarball.is_file():
         dest = Path(tempfile.mkdtemp(prefix="pmd-dist-"))
         with tarfile.open(tarball) as tf:

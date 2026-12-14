@@ -21,7 +21,7 @@ jobs:
           components: rustfmt
       - name: Format check
         run: cargo fmt --all -- --check
-      # 1.0.27: no stale current-version claims outside labelled
+      # 1.0.28: no stale current-version claims outside labelled
       # history (canonical version from Cargo.toml).
       - name: Version consistency audit
         run: python3 scripts/audit-versions.py
@@ -66,6 +66,20 @@ jobs:
           }
       - name: Release build
         run: cargo build --release
+      # 1.0.28: the shipped Windows/macOS binaries are smoke-tested
+      # on real hardware here (interpreter + static SQLite).
+      - name: Windows/macOS release binary smoke
+        if: matrix.os == 'windows-2025' || matrix.os == 'macos-15'
+        shell: bash
+        env:
+          PMD_STATIC_SQLITE: "1"
+        run: |
+          cargo build --release
+          bin=target/release/pmd
+          [ -f "$bin.exe" ] && bin="$bin.exe"
+          "$bin" --version
+          "$bin" run examples/sqlite.pds
+          "$bin" check examples/agent/hello.pds
       # Packaging smoke: the glibc dynamic binary must run the
       # SQLite/FFI examples (dlopen). Linux x86_64 leg only; other
       # legs have their own system libraries.
@@ -74,7 +88,7 @@ jobs:
         run: |
           ./target/release/pmd run examples/sqlite.pds
           ./target/release/pmd run examples/ffi.pds
-      # 1.0.27: native AArch64 glibc build with statically linked
+      # 1.0.28: native AArch64 glibc build with statically linked
       # SQLite on the ARM64 runner — this is the build that ships
       # as the linux-aarch64-glibc release asset; smoke it here
       # (SQLite static + FFI dlopen) on real ARM64 hardware.
@@ -132,7 +146,7 @@ jobs:
           }
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
-      # 1.0.27 packaging smoke: musl static binary runs SQLite
+      # 1.0.28 packaging smoke: musl static binary runs SQLite
       # (statically linked amalgamation) but FFI still needs
       # dlopen and must fail with the documented limitation.
       - name: Packaging smoke (musl static SQLite, FFI dlopen limit)
