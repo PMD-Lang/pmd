@@ -396,7 +396,7 @@ are rejected at build time by name: a Windows/macOS port of the
 embedded runtime does not exist yet, and emitting a binary that
 would fail at runtime would be worse than a clear error. The
 GitHub Actions matrix (`.github/workflows/ci.yml`) executes these
-backends natively on `windows-2025` and `macos-26` runners, plus
+backends natively on `windows-2025` and `macos-15` runners, plus
 Linux x86_64 and Linux ARM64 legs.
 
 **Frame stack.** Segment frames live on a stack the native

@@ -4,13 +4,6 @@ on:
   push:
   pull_request:
 
-# macOS arm64 hosted runners are capacity-constrained: a queued
-# macOS job from a superseded push competes with its replacement
-# for the same scarce pool. Cancel superseded runs per ref so
-# only the newest commit waits for a macOS runner.
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
 
 # 1.0.9: real per-OS matrix. The Windows and macOS legs execute
 # the new PE / Mach-O core-subset backends natively
@@ -50,7 +43,7 @@ jobs:
             aot: linux-x86_64
           - os: ubuntu-24.04-arm
             aot: linux-aarch64
-          - os: macos-26
+          - os: macos-15
             aot: macos-arm64
           - os: windows-2025
             aot: windows-x86_64
@@ -77,7 +70,7 @@ jobs:
       # 1.0.28: the shipped Windows/macOS binaries are smoke-tested
       # on real hardware here (interpreter + static SQLite).
       - name: macOS release binary smoke (static SQLite)
-        if: matrix.os == 'macos-26'
+        if: matrix.os == 'macos-15'
         shell: bash
         env:
           PMD_STATIC_SQLITE: "1"

@@ -195,7 +195,7 @@ else
 fi
 
 # --- Windows x86_64 + macOS (cross via cargo-zigbuild) ---
-# Native CI legs (windows-2025 / macos-26) build and test these
+# Native CI legs (windows-2025 / macos-15) build and test these
 # targets on real hardware; packaging cross-builds with zig cc
 # so one machine can produce every asset. Binaries are unsigned:
 # SmartScreen/Gatekeeper may warn on browser downloads (see
