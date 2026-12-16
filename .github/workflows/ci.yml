@@ -42,7 +42,7 @@ jobs:
             aot: linux-x86_64
           - os: ubuntu-24.04-arm
             aot: linux-aarch64
-          - os: macos-15
+          - os: macos-26
             aot: macos-arm64
           - os: windows-2025
             aot: windows-x86_64
@@ -69,7 +69,7 @@ jobs:
       # 1.0.28: the shipped Windows/macOS binaries are smoke-tested
       # on real hardware here (interpreter + static SQLite).
       - name: macOS release binary smoke (static SQLite)
-        if: matrix.os == 'macos-15'
+        if: matrix.os == 'macos-26'
         shell: bash
         env:
           PMD_STATIC_SQLITE: "1"

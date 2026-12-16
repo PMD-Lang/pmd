@@ -1,7 +1,7 @@
 //! 1.0.7: Windows PE + macOS Mach-O core-subset backends, SQLite
 //! stdlib, WebSocket echo, TLS termination. PE/Mach-O structure is
 //! checked on every host; execution runs for real on the matching
-//! OS (GitHub Actions matrix: windows-2025 / macos-15).
+//! OS (GitHub Actions matrix: windows-2025 / macos-26).
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
