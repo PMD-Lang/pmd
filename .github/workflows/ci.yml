@@ -4,6 +4,14 @@ on:
   push:
   pull_request:
 
+# macOS arm64 hosted runners are capacity-constrained: a queued
+# macOS job from a superseded push competes with its replacement
+# for the same scarce pool. Cancel superseded runs per ref so
+# only the newest commit waits for a macOS runner.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 # 1.0.9: real per-OS matrix. The Windows and macOS legs execute
 # the new PE / Mach-O core-subset backends natively
 # (tests/platform107.rs); the Linux ARM64 leg executes AArch64 ELF

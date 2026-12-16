@@ -127,7 +127,7 @@ fi
 
 # Windows/macOS assets (1.0.28): cannot execute on this host, so
 # verify archive contents + binary format magic. Native execution
-# is covered by the windows-2025 / macos-15 CI legs.
+# is covered by the windows-2025 / macos-26 CI legs.
 if python3 - "$DIST" "$VERSION" <<'PYEOF'
 import sys, tarfile, zipfile, os
 dist, ver = sys.argv[1], sys.argv[2]
