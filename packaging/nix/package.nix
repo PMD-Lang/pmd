@@ -12,12 +12,10 @@ rustPlatform.buildRustPackage rec {
     owner = "PMD-Lang";
     repo = "pmd";
     rev = "v${version}";
-    # Fill with `nix-prefetch-github PMD-Lang pmd --rev v1.0.28`
-    # when submitting to nixpkgs.
-    hash = lib.fakeHash;
+    hash = "sha256-FueOd9mdG408b+l5P2Tu87qvTPXt8UOWxSuKuskSxWQ=";
   };
 
-  cargoHash = lib.fakeHash;
+  cargoHash = "sha256-nelFm+AauEQROPQjifdMMd87xQ8qXnDkqXR3e+/De0Y=";
 
   # Statically linked SQLite amalgamation (see build.rs).
   PMD_STATIC_SQLITE = "1";
