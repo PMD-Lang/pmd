@@ -23,7 +23,7 @@ stays at 22 tools, 301 tests.
   `pmd-1.0.28-macos-arm64.tar.gz` /
   `pmd-1.0.28-macos-x86_64.tar.gz`, cross-built with
   cargo-zigbuild in `scripts/package-release.sh` and
-  smoke-tested on the native windows-2025 / macos-15 CI legs.
+  smoke-tested on the native windows-2025 / blacksmith-6vcpu-macos-15 CI legs.
   The interpreter is complete on all three systems; Windows/
   macOS AOT remains the 59-opcode core subset.
 - **Homebrew tap formula** (`packaging/homebrew/pmd.rb`,
