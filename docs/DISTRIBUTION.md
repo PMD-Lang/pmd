@@ -76,8 +76,8 @@ does not know Pmd yet.
 | Debian/Ubuntu archive, PPA | `.deb` ships today | Debian sponsorship/ITP or a Launchpad PPA account + GPG signing |
 | Flathub | Not planned | Console software is not accepted |
 | crates.io | Not yet | `cargo install --git` works today; publishing as `pmd-lang` needs a name-availability check, the 10 MB .crate limit checked against the vendored SQLite amalgamation, and an account token (free, no review, publish is permanent) |
-| macOS notarized .pkg | Tarball + tap ship today | Apple Developer Program, 99 USD/year, Developer ID signing + notarization in CI |
-| Windows code signing | Unsigned zip ships today | OV certificate from a CA with cloud HSM (Azure Artifact Signing public trust does not cover Vietnam); EV does not bypass SmartScreen |
+| macOS notarized .pkg | Tarball + tap ship today; signing workflow prepared in `.github/workflows/sign-release.yml` (skipped until secrets exist) | Apple Developer Program, 99 USD/year, Developer ID signing + notarization in CI; see `docs/SIGNING.md` |
+| Windows code signing | Unsigned zip ships today; SignPath workflow prepared (skipped until approved) | SignPath Foundation free OSS signing first (application + MFA + code-signing policy in `docs/SIGNING.md`); fallback OV certificate with cloud HSM (Azure Artifact Signing public trust does not cover Vietnam); EV does not bypass SmartScreen |
 | Microsoft Store MSIX | Not started | Partner Center account (free), MSIX packaging + certification per version |
 
 ## Maintainer checklist per release

@@ -1,0 +1,104 @@
+name: Sign release binaries
+
+# Prepared signing pipeline. Both jobs stay skipped until the
+# corresponding account/secrets exist, so unsigned releases
+# keep working exactly as today:
+# - Windows: SignPath Foundation (free OSS) once approved.
+#   Needs vars SIGNPATH_ORG_ID / SIGNPATH_PROJECT_SLUG /
+#   SIGNPATH_POLICY_SLUG and secret SIGNPATH_API_TOKEN.
+# - macOS: Apple Developer ID + notarization (99 USD/year).
+#   Needs secrets MACOS_CERTIFICATE_P12,
+#   MACOS_CERTIFICATE_PASSWORD, APPLE_ID, APPLE_APP_PASSWORD,
+#   APPLE_TEAM_ID.
+# See docs/SIGNING.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to sign (e.g. v1.0.28)"
+        required: true
+
+jobs:
+  sign-windows:
+    if: vars.SIGNPATH_ORG_ID != ''
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build unsigned pmd.exe (static SQLite)
+        shell: bash
+        env:
+          PMD_STATIC_SQLITE: "1"
+        run: cargo build --release
+      - name: Upload unsigned artifact
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: pmd-windows-unsigned
+          path: target/release/pmd.exe
+      - name: Submit to SignPath
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORG_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.upload.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+      - name: Verify signature
+        shell: pwsh
+        run: |
+          $sig = Get-AuthenticodeSignature signed/pmd.exe
+          if ($sig.Status -ne 'Valid') { throw "signature status: $($sig.Status)" }
+          ./signed/pmd.exe --version
+
+  sign-macos:
+    if: vars.MACOS_SIGNING_ENABLED == 'true'
+    runs-on: blacksmith-6vcpu-macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build unsigned pmd (static SQLite)
+        env:
+          PMD_STATIC_SQLITE: "1"
+        run: cargo build --release
+      - name: Import Developer ID certificate
+        env:
+          CERT_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          echo "$CERT_P12" | base64 --decode > /tmp/cert.p12
+          security create-keychain -p ci build.keychain
+          security import /tmp/cert.p12 -k build.keychain \
+            -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: \
+            -s -k ci build.keychain
+          security list-keychains -d user -s build.keychain
+      - name: Sign with hardened runtime
+        run: |
+          IDENTITY=$(security find-identity -v -p codesigning \
+            build.keychain | awk -F'"' '/Developer ID Application/ {print $2; exit}')
+          codesign --force --options runtime --timestamp \
+            --sign "$IDENTITY" target/release/pmd
+          codesign --verify --strict target/release/pmd
+      - name: Notarize and staple
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          ditto -c -k target/release/pmd /tmp/pmd.zip
+          xcrun notarytool submit /tmp/pmd.zip \
+            --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" --wait
+          # A bare CLI binary cannot be stapled; Gatekeeper
+          # checks the ticket online. Ship inside a .pkg/.dmg
+          # to staple when packaging changes.
+          spctl --assess --type execute target/release/pmd || true
+          ./target/release/pmd --version
