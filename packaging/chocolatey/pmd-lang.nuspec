@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
   <metadata>
-    <id>pmd</id>
+    <id>pmd-lang</id>
     <version>1.0.28</version>
     <packageSourceUrl>https://github.com/PMD-Lang/pmd/tree/main/packaging/chocolatey</packageSourceUrl>
     <owners>PMD-Lang</owners>
-    <title>Pmd (Install)</title>
+    <title>Pmd Language (Install)</title>
     <authors>Pham Van Thuong</authors>
     <projectUrl>https://pmdlang.com</projectUrl>
     <copyright>Copyright (c) Pham Van Thuong</copyright>

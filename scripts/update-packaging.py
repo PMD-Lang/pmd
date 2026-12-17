@@ -147,14 +147,14 @@ ManifestVersion: 1.9.0
 ''')
 
 os.makedirs("packaging/chocolatey/tools", exist_ok=True)
-open("packaging/chocolatey/pmd.nuspec", "w").write(f'''<?xml version="1.0" encoding="utf-8"?>
+open("packaging/chocolatey/pmd-lang.nuspec", "w").write(f'''<?xml version="1.0" encoding="utf-8"?>
 <package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
   <metadata>
-    <id>pmd</id>
+    <id>pmd-lang</id>
     <version>{VERSION}</version>
     <packageSourceUrl>https://github.com/PMD-Lang/pmd/tree/main/packaging/chocolatey</packageSourceUrl>
     <owners>PMD-Lang</owners>
-    <title>Pmd (Install)</title>
+    <title>Pmd Language (Install)</title>
     <authors>Pham Van Thuong</authors>
     <projectUrl>https://pmdlang.com</projectUrl>
     <copyright>Copyright (c) Pham Van Thuong</copyright>
@@ -176,7 +176,7 @@ open("packaging/chocolatey/pmd.nuspec", "w").write(f'''<?xml version="1.0" encod
 open("packaging/chocolatey/tools/chocolateyinstall.ps1", "w").write(f'''$ErrorActionPreference = 'Stop'
 $toolsDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $packageArgs = @{{
-  packageName    = 'pmd'
+  packageName    = 'pmd-lang'
   unzipLocation  = $toolsDir
   url64bit       = '{BASE}/pmd-{VERSION}-windows-x86_64.zip'
   checksum64     = '{sha(f"pmd-{VERSION}-windows-x86_64.zip")}'

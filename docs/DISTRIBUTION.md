@@ -67,7 +67,7 @@ does not know Pmd yet.
 | Channel | State | What it needs |
 |---|---|---|
 | winget | Manifest ready in `packaging/winget/` | PR to microsoft/winget-pkgs from the project account, Microsoft CLA, validation + moderator merge (no fee) |
-| Chocolatey | Package ready in `packaging/chocolatey/` | chocolatey.org account, human moderation of every version (no fee) |
+| Chocolatey | `pmd-lang` package ready in `packaging/chocolatey/` (the name `pmd` belongs to an unrelated static analyzer on Chocolatey, so the package id is `pmd-lang`; the binary is still `pmd.exe`) | chocolatey.org account, human moderation of every version (no fee) |
 | AUR | `pmd-lang-bin` PKGBUILD ready in `packaging/aur/` (the name `pmd` belongs to an unrelated static analyzer on AUR/homebrew-core/nixpkgs, so registry packages use `pmd-lang`; the binary is still `pmd`) | AUR account + SSH key, push to aur.archlinux.org (no fee, no review) |
 | Snap | `packaging/snap/snapcraft.yaml` ready | Ubuntu One/Snapcraft account, register name, classic-confinement review (compiler category) |
 | nixpkgs | `packaging/nix/` derivation ready | PR to NixOS/nixpkgs, maintainer review (no fee) |
